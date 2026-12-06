@@ -38,6 +38,16 @@ function emitTenantUser(userId, evento, data) {
   return true;
 }
 
+/** Corta las pestañas abiertas de un usuario del tenant actual (al darlo de baja). */
+function disconnectTenantUser(userId) {
+  const t = currentTenant();
+  if (!t || !io || userId === null || userId === undefined) return false;
+  const room = userRoom(t.id, userId);
+  io.to(room).emit('tenant:estado', { estado: 'usuario_baja', mensaje: 'Tu usuario fue dado de baja' });
+  io.in(room).disconnectSockets(true);
+  return true;
+}
+
 /**
  * Corta todos los sockets de un tenant (al suspenderlo o darlo de baja).
  * Antes les avisa con 'tenant:estado' para que el front muestre el motivo.
@@ -81,6 +91,7 @@ function startSuspensionWatcher(ms = 30 * 1000) {
 }
 
 module.exports = {
+  disconnectTenantUser,
   setIO, getIO, emitTenant, emitTenantUser, tenantRoom, userRoom,
   disconnectTenant, startSuspensionWatcher,
 };

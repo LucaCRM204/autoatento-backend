@@ -1420,6 +1420,223 @@ describe('migración de Fiat (copia de prueba, nunca producción)', () => {
   });
 });
 
+describe('reparto, baja de usuarios, exportación y listados grandes', () => {
+  let D;
+  let tokD;
+  let tokSupD;
+  const comoD = (tk) => (r) => r.set('X-Tenant', D.slug).set('Authorization', `Bearer ${tk}`);
+  const binario = (res, cb) => {
+    const partes = [];
+    res.on('data', (c) => partes.push(c));
+    res.on('end', () => cb(null, Buffer.concat(partes)));
+  };
+  before(async () => {
+    D = await E.crearTenant('d');
+    tokD = (await login(D)).token;
+    tokSupD = (await login(D, 'super@test.local')).token;
+  });
+
+  it('alta sin vendedor: el reparto respeta las pausas de Distribución', async () => {
+    await E.enBase(D, "INSERT INTO distribucion_pesos (scope, user_id, peso, activo, pausado) VALUES (?, ?, 50, 1, 1)", [`lider:${D.ids.sup}`, D.ids.v2]);
+    for (const n of [1, 2]) {
+      const r = await comoD(tokD)(api().post('/api/leads')).send({ nombre: `Reparto ${n}`, telefono: `116000000${n}`, modelo: 'X' });
+      assert.equal(r.status, 200, txt(r));
+      assert.equal(r.body.lead.assigned_to, D.ids.v1, 'v2 está pausado: no recibe');
+    }
+    await E.enBase(D, 'DELETE FROM distribucion_pesos WHERE user_id = ?', [D.ids.v2]);
+    const r = await comoD(tokD)(api().post('/api/leads')).send({ nombre: 'Reparto 3', telefono: '1160000003', modelo: 'X' });
+    assert.equal(r.body.lead.assigned_to, D.ids.v2, 'sin pausa recibe el que hace más que no recibe');
+    const libre = await comoD(tokD)(api().post('/api/leads')).send({ nombre: 'Libre a propósito', telefono: '1160000004', modelo: 'X', sin_asignar: true });
+    assert.equal(libre.status, 200, txt(libre));
+    assert.equal(libre.body.lead.assigned_to, null, 'sin_asignar: queda sin vendedor');
+    await E.enBase(D, 'UPDATE users SET active = 0 WHERE id = ?', [D.ids.v2]);
+    try {
+      const inactivo = await comoD(tokD)(api().post('/api/leads')).send({ nombre: 'A inactivo', telefono: '1160000005', modelo: 'X', assigned_to: D.ids.v2 });
+      assert.equal(inactivo.status, 400, 'no se asigna a alguien dado de baja');
+    } finally {
+      await E.enBase(D, 'UPDATE users SET active = 1 WHERE id = ?', [D.ids.v2]);
+    }
+  });
+
+  it('dar de baja: vista previa, reparto de los leads abiertos, corte de sesión y aviso', async () => {
+    const prev = await comoD(tokD)(api().get(`/api/users/${D.ids.v1}/baja`));
+    assert.equal(prev.status, 200, txt(prev));
+    assert.ok(prev.body.leads_abiertos >= 3, txt(prev));
+    const tokV1 = (await login(D, 'vend1@test.local')).token;
+    const sock = await conectar(tokV1, D.slug);
+    assert.ok(sock.ok, sock.error);
+    // un vendedor no puede dar de baja a nadie
+    assert.equal((await comoD(tokV1)(api().post(`/api/users/${D.ids.v2}/baja`))).status, 403);
+
+    const r = await comoD(tokD)(api().post(`/api/users/${D.ids.v1}/baja`));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.reasignados, prev.body.leads_abiertos, txt(r));
+    assert.equal(r.body.sin_destino, 0);
+    const abiertos = await E.enBase(D, "SELECT COUNT(*) AS n FROM leads WHERE assigned_to = ? AND estado IN ('nuevo','contactado')", [D.ids.v1]);
+    assert.equal(Number(abiertos[0].n), 0, 'no le queda ningún lead abierto');
+    const hist = await E.enBase(D, "SELECT COUNT(*) AS n FROM lead_history WHERE action = 'reasignacion' AND new_value LIKE '%baja de%'");
+    assert.ok(Number(hist[0].n) >= 3);
+    const alertas = await E.enBase(D, "SELECT message FROM alertas WHERE user_id = ? AND type = 'lead_assigned' AND message LIKE 'Te pasaron%'", [D.ids.v2]);
+    assert.equal(alertas.length, 1, 'un solo aviso por persona, no uno por lead');
+    assert.ok(await E.esperar(() => sock.desconectado, { ms: 5000, cada: 100 }), 'se corta su conexión en tiempo real');
+    const reLogin = await api().post('/api/auth/login').set('X-Tenant', D.slug).send({ email: 'vend1@test.local', password: E.PASSWORD });
+    assert.ok([401, 403].includes(reLogin.status), txt(reLogin));
+    const viejo = await comoD(tokV1)(api().get('/api/leads'));
+    assert.equal(viejo.status, 401);
+    assert.equal(viejo.body.codigo, 'usuario_inactivo');
+    assert.equal((await comoD(tokD)(api().post(`/api/users/${D.ids.v1}/baja`))).status, 409, 'dos veces no');
+  });
+
+  it('dar de baja a un supervisor: su equipo pasa a su jefe', async () => {
+    const r = await comoD(tokD)(api().post(`/api/users/${D.ids.sup}/baja`));
+    assert.equal(r.status, 200, txt(r));
+    const [v2] = await E.enBase(D, 'SELECT reportsTo FROM users WHERE id = ?', [D.ids.v2]);
+    assert.equal(Number(v2.reportsTo), D.ids.owner);
+    assert.equal((await comoD(tokD)(api().post(`/api/users/${D.ids.owner}/baja`))).status, 400, 'no se da de baja a sí mismo');
+  });
+
+  it('activar el reparto por porcentaje desde el CRM', async () => {
+    assert.equal((await comoD(tokSupD)(api().post('/api/distribution/activar'))).status, 401, 'el supervisor dado de baja ya no entra');
+    const r = await comoD(tokD)(api().post('/api/distribution/activar')).send({});
+    assert.ok([200, 201].includes(r.status), txt(r));
+    assert.equal(r.body.lider_id, D.ids.owner);
+    const eq = await E.enBase(D, 'SELECT activo FROM distribucion_equipos WHERE lider_id = ?', [D.ids.owner]);
+    assert.equal(Number(eq[0].activo), 1);
+    const l = await comoD(tokD)(api().post('/api/leads')).send({ nombre: 'Con reparto', telefono: '1160000009', modelo: 'X' });
+    assert.equal(l.body.lead.assigned_to, D.ids.v2);
+  });
+
+  it('exportar a Excel: respeta permisos y filtros', async () => {
+    const tokV2 = (await login(D, 'vend2@test.local')).token;
+    assert.equal((await comoD(tokV2)(api().get('/api/leads/exportar'))).status, 403);
+    const r = await comoD(tokD)(api().get('/api/leads/exportar')).buffer(true).parse(binario);
+    assert.equal(r.status, 200);
+    assert.match(r.headers['content-type'], /spreadsheetml/);
+    assert.match(r.headers['content-disposition'], /leads-\d{4}-\d{2}-\d{2}\.xlsx/);
+    const ExcelJS = require('exceljs');
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(r.body);
+    const ws = wb.worksheets[0];
+    const cab = ws.getRow(1).values.filter(Boolean);
+    for (const c of ['ID', 'Nombre', 'Teléfono', 'Etapa', 'Calificación', 'Fuente', 'Vendedor']) assert.ok(cab.includes(c), `columna ${c}`);
+    const total = Number(r.headers['x-total-leads']);
+    assert.equal(ws.rowCount - 1, total);
+    const [{ n }] = await E.enBase(D, 'SELECT COUNT(*) AS n FROM leads');
+    assert.equal(total, Number(n), 'el dueño exporta todos');
+    const f = await comoD(tokD)(api().get('/api/leads/exportar').query({ q: 'Reparto' })).buffer(true).parse(binario);
+    assert.equal(Number(f.headers['x-total-leads']), 4, 'Reparto 1-3 y "Con reparto"');
+    assert.equal((await comoD(tokD)(api().get('/api/leads/exportar').query({ desde: '2026-13-45' }))).status, 400);
+  });
+
+  it('listado paginado con búsqueda: anda con 10.000 leads', async () => {
+    const filas = [];
+    for (let i = 0; i < 10000; i++) {
+      filas.push([`Masivo ${i}`, `11${String(70000000 + i)}`, 'Auto', i % 2 ? 'nuevo' : 'contactado', 'web', i % 3 ? D.ids.v2 : null]);
+    }
+    const c = await require('mysql2/promise').createConnection({ uri: D.dbUrl });
+    try {
+      for (let i = 0; i < filas.length; i += 2000) {
+        await c.query('INSERT INTO leads (nombre, telefono, modelo, estado, fuente, assigned_to) VALUES ?', [filas.slice(i, i + 2000)]);
+      }
+    } finally { await c.end(); }
+
+    const t0 = Date.now();
+    const r = await comoD(tokD)(api().get('/api/leads').query({ pagina: 3, por_pagina: 50 }));
+    const ms = Date.now() - t0;
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.leads.length, 50);
+    assert.ok(r.body.total >= 10000);
+    assert.equal(r.body.pagina, 3);
+    assert.ok(ms < 3000, `tardó ${ms} ms`);
+
+    const q = await comoD(tokD)(api().get('/api/leads').query({ pagina: 1, q: '70004321' }));
+    assert.equal(q.body.total, 1);
+    assert.equal(q.body.leads[0].nombre, 'Masivo 4321');
+    const porNombre = await comoD(tokD)(api().get('/api/leads').query({ pagina: 1, q: 'Masivo 999', por_pagina: 5 }));
+    assert.equal(porNombre.body.total, 11); // 999 y 9990..9999
+    const sin = await comoD(tokD)(api().get('/api/leads').query({ pagina: 1, vendedor: 'sin', estado: 'contactado' }));
+    assert.ok(sin.body.leads.every((l) => l.assigned_to === null && l.estado === 'contactado'));
+    const tokV2 = (await login(D, 'vend2@test.local')).token;
+    const v = await comoD(tokV2)(api().get('/api/leads').query({ pagina: 1, por_pagina: 500 }));
+    assert.equal(v.body.por_pagina, 200, 'tope por página');
+    assert.ok(v.body.leads.every((l) => l.assigned_to === null || l.assigned_to === D.ids.v2));
+    assert.equal((await comoD(tokD)(api().get('/api/leads').query({ pagina: 1, hasta: 'ayer' }))).status, 400);
+    // sin "pagina" sigue devolviendo la lista completa (pantallas viejas)
+    const todo = await comoD(tokD)(api().get('/api/leads'));
+    assert.equal(todo.body.total, undefined);
+    assert.ok(todo.body.leads.length >= 10000);
+  });
+
+  it('filtro por fecha: días del tenant, "hasta" inclusive', async () => {
+    const hoy = require('../tenancy/time').nowInTz('America/Argentina/Buenos_Aires').date;
+    const r = await comoD(tokD)(api().get('/api/leads').query({ pagina: 1, desde: hoy, hasta: hoy, q: 'Reparto' }));
+    assert.equal(r.body.total, 4, txt(r));
+    const ayer = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+    const r2 = await comoD(tokD)(api().get('/api/leads').query({ pagina: 1, hasta: ayer, q: 'Reparto' }));
+    assert.equal(r2.body.total, 0);
+  });
+
+  it('migración 009: índices para los listados', async () => {
+    const idx = await E.enBase(D, "SELECT DISTINCT INDEX_NAME AS i FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('leads','notas_internas')");
+    const nombres = idx.map((x) => x.i);
+    for (const n of ['idx_leads_telefono', 'idx_leads_status_change', 'idx_leads_assigned_created', 'idx_leads_estado_created', 'idx_notas_lead_user_ts']) assert.ok(nombres.includes(n), n);
+  });
+
+  it('bot sin vendedores activos: el lead lo recibe el dueño y le llega el aviso', async () => {
+    await E.enBase(D, "UPDATE users SET active = 0 WHERE role = 'vendedor'");
+    const r = await api().post('/api/webhooks/whatsapp-bot').set('X-Tenant', D.slug).set('x-api-key', D.keys['whatsapp-bot'])
+      .send({ nombre: 'Sin vendedores', telefono: '1160000077' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.assignedTo, D.ids.owner);
+    const al = await E.enBase(D, "SELECT COUNT(*) AS n FROM alertas WHERE user_id = ? AND type = 'lead_assigned' AND lead_id = ?", [D.ids.owner, r.body.leadId]);
+    assert.equal(Number(al[0].n), 1);
+  });
+
+  it('Meta Lead Ads por Zapier/Make: acepta full_name/phone_number y la fuente facebook', async () => {
+    const r = await api().post('/api/webhooks/zapier-formularios').set('X-Tenant', D.slug).set('x-api-key', D.keys['sheet-emanuel'])
+      .send({ full_name: 'Meta Lead', phone_number: '+5491160000088', email: 'meta@test.local', fuente: 'facebook' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.lead.nombre, 'Meta Lead');
+    assert.equal(r.body.lead.fuente, 'facebook');
+    assert.match(r.body.lead.notas, /meta@test\.local/);
+    const rep = await api().post('/api/webhooks/zapier-formularios').set('X-Tenant', D.slug).set('x-api-key', D.keys['sheet-emanuel'])
+      .send({ full_name: 'Meta Lead', phone_number: '+5491160000088', fuente: 'facebook' });
+    assert.equal(rep.body.duplicado, true, 'el reintento de Zapier no duplica');
+    assert.equal(rep.body.leadId, r.body.leadId);
+    const otra = await api().post('/api/webhooks/zapier-formularios').set('X-Tenant', D.slug).set('x-api-key', D.keys['sheet-emanuel'])
+      .send({ nombre: 'Fuente rara', telefono: '1160000089', fuente: 'inventada' });
+    assert.notEqual(otra.body.lead.fuente, 'inventada', 'una fuente que el rubro no tiene se ignora');
+    assert.equal((await api().post('/api/webhooks/zapier-formularios').set('X-Tenant', D.slug).send({ full_name: 'X', phone_number: '1' })).status, 401);
+  });
+});
+
+describe('tests: una corrida nunca borra las bases de otra que sigue viva', () => {
+  it('solo son "restos" las corridas de hace más de 3 horas (o del formato viejo)', () => {
+    assert.equal(E.esResto(E.RUN), false, 'la corrida actual no es resto');
+    const hace = (h) => `${(Date.now() - h * 3600e3).toString(36).padStart(8, '0')}ab`;
+    assert.equal(E.esResto(hace(0.5)), false, 'otra corrida de hace media hora sigue viva');
+    assert.equal(E.esResto(hace(4)), true);
+    assert.equal(E.esResto('a1b2c3'), true, 'formato viejo');
+  });
+});
+
+describe('ranking calculado en el servidor', () => {
+  it('el vendedor ve a sus compañeros de equipo con sus totales (no solo a él)', async () => {
+    const r = await api().get('/api/ranking').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.equal(r.status, 200, txt(r));
+    const ids = r.body.ranking.map((f) => f.id);
+    assert.ok(ids.includes(A.ids.v1) && ids.includes(A.ids.v2), txt(r));
+    assert.ok(r.body.ranking.every((f) => typeof f.ventas === 'number' && typeof f.leads === 'number' && f.puesto >= 1));
+    assert.ok(!('leads_detalle' in r.body) && !txt(r).includes('telefono'), 'solo totales, nunca leads ajenos');
+  });
+  it('mes inválido -> 400; módulo apagado no aplica en A', async () => {
+    const r = await comoA(api().get('/api/ranking').query({ mes: '2026-13' }));
+    assert.equal(r.status, 400);
+    const ok = await comoA(api().get('/api/ranking').query({ mes: '2026-12' }));
+    assert.equal(ok.status, 200);
+  });
+});
+
 describe('capa de tenancy (sin HTTP)', () => {
   it('el bot global (WA_BOT_URL) solo lo usan los tenants viejos, nunca uno con rubro', () => {
     const { puedeUsarBotGlobal } = require('../tenancy/settings');

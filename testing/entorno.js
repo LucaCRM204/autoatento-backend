@@ -6,8 +6,12 @@
  *   tenants  test-<run>-a, test-<run>-b   (dominio propio crm.test-<run>-a.test, ...)
  *   superadmin test-<run>@pymeatenta.test
  * y lo borra al terminar. Al arrancar también borra restos de corridas
- * anteriores que se hayan cortado (crm_test_* / test-*). Nunca toca otros
- * schemas ni tenants (demo-norte / demo-sur de dev:seed quedan intactos).
+ * anteriores que se hayan cortado (crm_test_* / test-*), pero SOLO si tienen
+ * más de RESTOS_HORAS: el id de la corrida empieza con la hora en que arrancó.
+ * Antes borraba todo crm_test_*, y si dos corridas se pisaban (una que quedó
+ * en segundo plano, o los E2E mientras corren los tests) la segunda le borraba
+ * las bases a la primera a mitad de camino: 503/404 "intermitentes".
+ * Nunca toca otros schemas ni tenants (demo-norte / demo-sur de dev:seed quedan intactos).
  *
  * No va dentro de test/ para que `node --test` no lo tome como archivo de tests.
  */
@@ -27,7 +31,16 @@ if (!process.env.DEV_MYSQL_URL && !process.env.TENANT_DB_SERVER_URL) {
   throw new Error('Los tests necesitan la MySQL de desarrollo (DEV_MYSQL_URL en el .env)');
 }
 
-const RUN = crypto.randomBytes(3).toString('hex');
+// <hora de arranque en base36, 8 caracteres><2 al azar>: así la limpieza sabe la edad de cada resto
+const RUN = `${Date.now().toString(36).padStart(8, '0')}${crypto.randomBytes(1).toString('hex')}`;
+const RESTOS_HORAS = 3;
+
+/** true si el id de corrida es de hace más de RESTOS_HORAS (o tiene el formato viejo). */
+function esResto(run) {
+  if (!/^[0-9a-z]{10}$/.test(run)) return true; // formato viejo (6 hex): de antes del cambio
+  const ts = parseInt(run.slice(0, 8), 36);
+  return !Number.isFinite(ts) || Date.now() - ts > RESTOS_HORAS * 3600 * 1000;
+}
 const PASSWORD = `Test-${crypto.randomBytes(8).toString('hex')}`;
 const SA_EMAIL = `test-${RUN}@pymeatenta.test`;
 const SA_PASSWORD = `Sa-${crypto.randomBytes(10).toString('hex')}`;
@@ -40,23 +53,49 @@ async function servidor() {
   return mysql.createConnection({ uri: env.tenantServerUrl() });
 }
 
-/** Borra restos de corridas anteriores: solo crm_test_* y tenants test-*. */
+/** Borra restos de corridas anteriores (crm_test_* y tenants test-*) que ya no pueden estar corriendo. */
 async function limpiarRestos() {
   const c = await servidor();
   try {
     const [dbs] = await c.query("SHOW DATABASES LIKE 'crm\\_test\\_%'");
+    for (const row of dbs) {
+      const nombre = Object.values(row)[0];
+      const run = /^crm_test_(.+)_[^_]+$/.exec(nombre)?.[1] || '';
+      if (run !== RUN && esResto(run)) await c.query(`DROP DATABASE IF EXISTS ${q(nombre)}`);
+    }
+  } finally {
+    await c.end();
+  }
+  const ctrl = getControlPool();
+  const [ts] = await ctrl.query("SELECT id, slug FROM tenants WHERE slug LIKE 'test-%'");
+  const viejos = ts.filter((t) => { const run = /^test-([^-]+)-/.exec(t.slug)?.[1] || ''; return run !== RUN && esResto(run); }).map((t) => t.id);
+  if (viejos.length) {
+    await ctrl.query('DELETE FROM audit_log WHERE tenant_id IN (?)', [viejos]);
+    await ctrl.query('DELETE FROM tenants WHERE id IN (?)', [viejos]);
+  }
+  const [sas] = await ctrl.query("SELECT id, email FROM superadmins WHERE email LIKE 'test-%@pymeatenta.test'");
+  const saViejos = sas.filter((x) => { const run = /^test-([^@]+)@/.exec(x.email)?.[1] || ''; return run !== RUN && esResto(run); }).map((x) => x.id);
+  if (saViejos.length) await ctrl.query('DELETE FROM superadmins WHERE id IN (?)', [saViejos]);
+}
+
+/** Borra lo de ESTA corrida (al terminar). */
+async function limpiarPropio() {
+  const c = await servidor();
+  try {
+    const [dbs] = await c.query('SHOW DATABASES LIKE ?', [`crm\\_test\\_${RUN}\\_%`]);
     for (const row of dbs) await c.query(`DROP DATABASE IF EXISTS ${q(Object.values(row)[0])}`);
   } finally {
     await c.end();
   }
   const ctrl = getControlPool();
-  const [ts] = await ctrl.query("SELECT id FROM tenants WHERE slug LIKE 'test-%'");
-  if (ts.length) await ctrl.query('DELETE FROM audit_log WHERE tenant_id IN (?)', [ts.map((t) => t.id)]);
-  await ctrl.query("DELETE FROM tenants WHERE slug LIKE 'test-%'");
-  await ctrl.query("DELETE FROM superadmins WHERE email LIKE 'test-%@pymeatenta.test'");
+  const [ts] = await ctrl.query('SELECT id FROM tenants WHERE slug LIKE ?', [`test-${RUN}-%`]);
+  if (ts.length) {
+    await ctrl.query('DELETE FROM audit_log WHERE tenant_id IN (?)', [ts.map((t) => t.id)]);
+    await ctrl.query('DELETE FROM tenants WHERE id IN (?)', [ts.map((t) => t.id)]);
+  }
+  await ctrl.query('DELETE FROM superadmins WHERE email = ?', [SA_EMAIL]);
 }
 
-/** Hora local del tenant N minutos desde ahora. */
 function local(tz, minutos) {
   const n = nowInTz(tz, new Date(Date.now() + minutos * 60 * 1000));
   return { fecha: n.date, hora: `${n.time}:00`, dt: `${n.date} ${n.time}:00` };
@@ -125,7 +164,7 @@ async function crearSuperadmin() {
 /** Borra todo lo de esta corrida. */
 async function limpiar() {
   try {
-    await limpiarRestos();
+    await limpiarPropio();
   } finally {
     await closeAll();
     await closeControlPool();
@@ -164,5 +203,5 @@ async function esperar(fn, { ms = 30000, cada = 500 } = {}) {
 
 module.exports = {
   RUN, PASSWORD, SA_EMAIL, SA_PASSWORD, PREFIJO,
-  preparar, crearTenant, crearSuperadmin, limpiar, enBase, esperar, schemaDe,
+  preparar, crearTenant, crearSuperadmin, limpiar, enBase, esperar, schemaDe, esResto,
 };

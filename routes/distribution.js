@@ -345,6 +345,38 @@ router.get('/gestionados', authenticateToken, soloAdmins, async (req, res) => {
   }
 });
 
+// POST /api/distribution/activar  { lider_id?, modo? }
+// Arma el reparto por porcentaje de un equipo que todavía no lo tiene.
+// Dueño/admin: por defecto el de toda la cuenta (líder = dueño). Gerente y
+// supervisor: el suyo. Desde ese momento todo lo que entra solo (web, Zapier,
+// Sheets, Meta, bot) respeta los porcentajes y las pausas de ese equipo.
+router.post('/activar', authenticateToken, soloAdmins, async (req, res) => {
+  try {
+    let liderId = Number(req.body?.lider_id) || null;
+    if (!liderId) {
+      if (['owner', 'director'].includes(req.user.role)) {
+        const [[o]] = await pool.query("SELECT id FROM users WHERE role = 'owner' AND active = 1 ORDER BY id LIMIT 1");
+        liderId = o ? o.id : req.user.id;
+      } else {
+        liderId = req.user.id;
+      }
+    }
+    if (!(await puedeAdministrar(req.user, liderId))) {
+      return res.status(403).json({ ok: false, error: 'No podés armar el reparto de ese equipo' });
+    }
+    const modo = req.body?.modo === 'cascada' ? 'cascada' : 'plano';
+    const [r] = await pool.query(
+      `INSERT INTO distribucion_equipos (lider_id, modo, nota, activo) VALUES (?, ?, 'Activado desde el CRM', 1)
+       ON DUPLICATE KEY UPDATE activo = 1, modo = VALUES(modo)`, [liderId, modo]);
+    await dist.sincronizarEquipo(liderId);
+    emitir(req, 'distribucion:actualizada', { equipoId: liderId });
+    res.status(r.affectedRows === 1 ? 201 : 200).json({ ok: true, lider_id: liderId, modo });
+  } catch (err) {
+    console.error('[distribution] activar:', err.message);
+    res.status(500).json({ ok: false, error: 'No se pudo activar el reparto' });
+  }
+});
+
 // GET /api/distribution/:supervisorId — contrato viejo.
 // Va ÚLTIMO para no comerse las rutas de arriba.
 // [AUTH-COMPAT] mismo criterio que el /all.

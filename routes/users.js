@@ -26,6 +26,8 @@ const pool = require('../db');
 const bcrypt = require('bcrypt');
 const dist = require('../services/distribucion.service'); // distribución ponderada
 const cuentas = require('../services/cuentas');
+const bajas = require('../services/bajas');
+const { disconnectTenantUser } = require('../tenancy/realtime');
 const { auditarUsuario } = require('../superadmin/audit');
 const router = express.Router();
 
@@ -168,7 +170,9 @@ router.put('/:id', responder(async (req, res) => {
   validarDatos(b, { nuevo: false });
 
   const propio = id === Number(req.user.id);
-  const cambia = (f) => f in b && String(b[f] ?? '') !== String(actual[f] ?? '');
+  // true/1, "3"/3 y null/"" son lo mismo (el front manda el usuario completo)
+  const norm = (f, v) => (f === 'active' ? (v ? 1 : 0) : f === 'reportsTo' ? (v === null || v === undefined || v === '' ? null : Number(v)) : String(v ?? '').trim().toLowerCase());
+  const cambia = (f) => f in b && norm(f, b[f]) !== norm(f, actual[f]);
   const sensibles = ['role', 'reportsTo', 'active', 'email'].filter(cambia);
 
   if (propio) {
@@ -208,6 +212,13 @@ router.put('/:id', responder(async (req, res) => {
   vals.push(id);
   await pool.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, vals);
 
+  // Desactivarlo desde "Editar" es una baja: se reparten sus leads abiertos
+  if (cambia('active') && !b.active) {
+    const r = await bajas.darDeBaja({ ...actual, reportsTo: 'reportsTo' in b ? b.reportsTo : actual.reportsTo }, req.user);
+    disconnectTenantUser(id);
+    await auditarUsuario(req, 'baja_usuario', { usuario_id: id, ...r });
+  }
+
   // Si lo desactivaron, lo reactivaron o lo cambiaron de equipo,
   // sale/entra del reparto en el acto y los demás se reacomodan.
   if (sensibles.some((f) => ['active', 'reportsTo', 'role'].includes(f))) {
@@ -218,6 +229,32 @@ router.put('/:id', responder(async (req, res) => {
     await auditarUsuario(req, 'editar_usuario', { usuario_id: id, campos: [...sensibles, ...(b.password ? ['password'] : [])] });
   }
   res.json(await fila(id));
+}));
+
+// GET /users/:id/baja  → qué pasa si se lo da de baja (leads abiertos, equipo)
+router.get('/:id/baja', responder(async (req, res) => {
+  const u = await fila(Number(req.params.id));
+  if (!u) throw err(404, 'Usuario inexistente');
+  if (!(await puedeGestionar(req.user, u))) throw err(403, 'No tenés permisos sobre este usuario');
+  res.json({ ok: true, ...(await bajas.previsualizar(u.id)) });
+}));
+
+// POST /users/:id/baja  → dar de baja: no entra más y sus leads abiertos se reparten
+router.post('/:id/baja', responder(async (req, res) => {
+  const id = Number(req.params.id);
+  const u = await fila(id);
+  if (!u) throw err(404, 'Usuario inexistente');
+  if (id === Number(req.user.id)) throw err(400, 'No podés darte de baja a vos mismo');
+  if (!(await puedeGestionar(req.user, u))) throw err(403, 'No tenés permisos sobre este usuario');
+  if (!u.active) throw err(409, 'El usuario ya estaba dado de baja');
+  if (esDueno(u)) {
+    const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role IN ('owner','dueño') AND active = 1 AND id <> ?", [id]);
+    if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
+  }
+  const r = await bajas.darDeBaja(u, req.user);
+  disconnectTenantUser(id);
+  await auditarUsuario(req, 'baja_usuario', { usuario_id: id, email: u.email, ...r });
+  res.json({ ok: true, ...r, usuario: await fila(id) });
 }));
 
 // DELETE /users/:id  → eliminar usuario (dueño o admin)
@@ -233,6 +270,9 @@ router.delete('/:id', responder(async (req, res) => {
     if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
   }
 
+  // Antes de borrarlo, sus leads abiertos y su equipo pasan a otros (igual que la baja)
+  if (prev.active) await bajas.darDeBaja(prev, req.user);
+  disconnectTenantUser(id);
   await pool.query('DELETE FROM users WHERE id = ?', [id]);
   await pool.query('DELETE FROM distribucion_pesos WHERE user_id = ?', [id]);
 

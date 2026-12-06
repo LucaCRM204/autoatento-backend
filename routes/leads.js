@@ -76,84 +76,165 @@ const mapLead = (row) => ({
   vendedor: row.assigned_to ?? null,
 });
 
-// Helper: Validar permisos de asignación
-const canAssignToVendor = async (userId, userRole, targetVendorId) => {
-  if (['owner', 'dueño', 'director'].includes(userRole)) {
-    return true;
+/**
+ * notas_count: notas internas guardadas; notas_sin_leer: notas de OTROS
+ * posteriores a la última vez que este usuario abrió las notas del lead
+ * (el botón 📝 muestra este número). Solo para los ids pedidos.
+ */
+async function contarNotas(ids, userId) {
+  if (!ids.length) return new Map();
+  const marcas = ids.map(() => '?').join(',');
+  const [total] = await pool.query(
+    `SELECT lead_id, COUNT(*) AS c FROM notas_internas WHERE lead_id IN (${marcas}) GROUP BY lead_id`, ids);
+  const [sinLeer] = await pool.query(
+    `SELECT ni.lead_id, COUNT(*) AS c
+       FROM notas_internas ni
+       LEFT JOIN notas_leidas nl ON nl.lead_id = ni.lead_id AND nl.user_id = ?
+      WHERE ni.lead_id IN (${marcas}) AND ni.user_id <> ? AND (nl.leido_hasta IS NULL OR ni.timestamp > nl.leido_hasta)
+      GROUP BY ni.lead_id`, [userId, ...ids, userId]);
+  const out = new Map();
+  for (const r of total) out.set(Number(r.lead_id), { notas_count: Number(r.c), notas_sin_leer: 0 });
+  for (const r of sinLeer) {
+    const x = out.get(Number(r.lead_id)) || { notas_count: 0, notas_sin_leer: 0 };
+    x.notas_sin_leer = Number(r.c);
+    out.set(Number(r.lead_id), x);
   }
+  return out;
+}
 
-  if (userId === targetVendorId) {
-    return true;
-  }
+const leadsQuery = require('../services/leadsQuery');
+const POR_PAGINA_MAX = 200;
 
-  const [targetUser] = await pool.execute(
-    'SELECT id, role, reportsTo FROM users WHERE id = ?',
-    [targetVendorId]
-  );
-
-  if (targetUser.length === 0) {
-    return false;
-  }
-
-  const target = targetUser[0];
-
-  if (userRole === 'gerente') {
-    if (target.reportsTo === userId) {
-      return true;
-    }
-
-    if (target.reportsTo) {
-      const [supervisor] = await pool.execute(
-        'SELECT reportsTo FROM users WHERE id = ?',
-        [target.reportsTo]
-      );
-      if (supervisor.length > 0 && supervisor[0].reportsTo === userId) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  if (userRole === 'supervisor') {
-    return target.reportsTo === userId;
-  }
-
-  return false;
-};
-
-// GET todos los leads
+/**
+ * GET /api/leads
+ * Sin `pagina`: la lista completa visible (compatibilidad con pantallas que
+ * todavía filtran en el navegador). Con `pagina`: paginado y filtrado del lado
+ * del servidor ({ leads, total, pagina, por_pagina }); ver services/leadsQuery.js.
+ * Cada rol ve solo los leads de su equipo y los sin asignar (services/acceso.js).
+ */
 router.get('/', authenticateToken, async (req, res) => {
   try {
-    // Para vendedores: no mostrar leads pendientes de aceptación de OTROS
-    // Solo mostrar sus propios leads aceptados
-    const { role, id: userId } = req.user;
-
-    // notas_count: notas internas guardadas
-    // notas_sin_leer: notas de OTROS posteriores a la última vez que este
-    // usuario abrió las notas del lead (el botón 📝 muestra este número)
-    const base = `
-      SELECT l.*, COALESCE(n.c, 0) AS notas_count, COALESCE(u.c, 0) AS notas_sin_leer
-        FROM leads l
-        LEFT JOIN (SELECT lead_id, COUNT(*) AS c FROM notas_internas GROUP BY lead_id) n ON n.lead_id = l.id
-        LEFT JOIN (
-          SELECT ni.lead_id, COUNT(*) AS c
-            FROM notas_internas ni
-            LEFT JOIN notas_leidas nl ON nl.lead_id = ni.lead_id AND nl.user_id = ?
-           WHERE ni.user_id <> ? AND (nl.leido_hasta IS NULL OR ni.timestamp > nl.leido_hasta)
-           GROUP BY ni.lead_id
-        ) u ON u.lead_id = l.id`;
-    // Cada rol ve solo los leads de su equipo (services/acceso.js) y los sin asignar
-    const f = await acceso.filtroSql(req.user);
-    const pend = role === 'vendedor' ? ' AND l.pending_acceptance = FALSE' : '';
-    const query = `${base} WHERE ${f.where}${pend} ORDER BY l.created_at DESC`;
-    const [rows] = await pool.execute(query, [userId, userId, ...f.params]);
-    const leads = rows.map(mapLead);
-    res.json({ ok: true, leads });
+    const userId = req.user.id;
+    const f = await leadsQuery.construir(req.user, req.query);
+    const paginado = req.query.pagina !== undefined;
+    let rows;
+    let total = null;
+    let pagina = 1;
+    let porPagina = null;
+    if (paginado) {
+      pagina = Math.max(1, parseInt(req.query.pagina, 10) || 1);
+      porPagina = Math.min(POR_PAGINA_MAX, Math.max(1, parseInt(req.query.por_pagina, 10) || 50));
+      const [[c]] = await pool.query(`SELECT COUNT(*) AS total FROM leads l WHERE ${f.where}`, f.params);
+      total = Number(c.total);
+      [rows] = await pool.query(
+        `SELECT l.* FROM leads l WHERE ${f.where} ORDER BY ${f.orden} LIMIT ? OFFSET ?`,
+        [...f.params, porPagina, (pagina - 1) * porPagina]);
+    } else {
+      [rows] = await pool.query(`SELECT l.* FROM leads l WHERE ${f.where} ORDER BY ${f.orden}`, f.params);
+    }
+    const notas = await contarNotas(rows.map((r) => r.id), userId);
+    const leads = rows.map((r) => ({ ...mapLead(r), notas_count: 0, notas_sin_leer: 0, ...(notas.get(Number(r.id)) || {}) }));
+    if (!paginado) return res.json({ ok: true, leads });
+    res.json({ ok: true, leads, total, pagina, por_pagina: porPagina, paginas: Math.max(1, Math.ceil(total / porPagina)) });
   } catch (error) {
+    if (error.status === 400) return res.status(400).json({ error: error.message });
     console.error('Error GET /leads:', error);
     res.status(500).json({ error: 'Error al obtener leads' });
   }
+});
+
+/**
+ * GET /api/leads/exportar → Excel (.xlsx) con los leads que el usuario ve y
+ * los mismos filtros que el listado. Dueño, admin, gerente y supervisor
+ * (cada uno su alcance). Tope de 50.000 filas por archivo.
+ */
+const EXPORTAN = ['owner', 'director', 'gerente', 'supervisor'];
+const { nowInTz } = require('../tenancy/time');
+/** Excel no tiene zona horaria: se escribe la hora local del tenant. */
+function horaLocal(v) {
+  if (!v) return null;
+  const p = nowInTz(undefined, new Date(v));
+  const [y, m, d] = p.date.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d, p.hour, p.minute));
+}
+const EXPORT_MAX = 50000;
+router.get('/exportar', authenticateToken, async (req, res) => {
+  if (!EXPORTAN.includes(req.user.role)) {
+    return res.status(403).json({ error: 'Solo dueño, admin, gerente o supervisor pueden exportar' });
+  }
+  let f;
+  try {
+    f = await leadsQuery.construir(req.user, req.query);
+  } catch (e) {
+    if (e.status === 400) return res.status(400).json({ error: e.message });
+    throw e;
+  }
+  const [[c]] = await pool.query(`SELECT COUNT(*) AS total FROM leads l WHERE ${f.where}`, f.params);
+  if (Number(c.total) > EXPORT_MAX) {
+    return res.status(400).json({ error: `Son ${c.total} leads: filtrá por fecha para exportar de a ${EXPORT_MAX.toLocaleString('es-AR')} como máximo` });
+  }
+  const [rows] = await pool.query(
+    `SELECT l.*, u.name AS vendedor_nombre FROM leads l LEFT JOIN users u ON u.id = l.assigned_to
+      WHERE ${f.where} ORDER BY ${f.orden}`, f.params);
+
+  const crm = crmTenant();
+  const etapas = new Map((crm.etapas || []).map((e) => [e.key, e.label]));
+  const etiquetas = new Map((crm.etiquetas || []).map((e) => [e.key, e.label]));
+  const fuentes = new Map((crm.fuentes || []).map((e) => [e.key, e.label]));
+  const camposExtra = (crm.campos || []).filter((cp) => !cp.columna);
+  const item = crm.vocabulario?.item || 'Item';
+
+  const ExcelJS = require('exceljs');
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'PymeAtenta';
+  const ws = wb.addWorksheet(crm.vocabulario?.leads || 'Leads');
+  ws.columns = [
+    { header: 'ID', key: 'id', width: 8 },
+    { header: 'Alta', key: 'alta', width: 18 },
+    { header: 'Nombre', key: 'nombre', width: 28 },
+    { header: 'Teléfono', key: 'telefono', width: 18 },
+    { header: item, key: 'modelo', width: 26 },
+    { header: 'Etapa', key: 'etapa', width: 18 },
+    { header: 'Calificación', key: 'etiqueta', width: 14 },
+    { header: 'Fuente', key: 'fuente', width: 18 },
+    { header: 'Vendedor', key: 'vendedor', width: 22 },
+    { header: 'Último cambio de etapa', key: 'cambio', width: 20 },
+    { header: 'Para atender', key: 'atender', width: 12 },
+    ...camposExtra.map((cp) => ({ header: cp.label, key: `c_${cp.key}`, width: 20 })),
+    { header: 'Observaciones', key: 'notas', width: 40 },
+  ];
+  ws.getRow(1).font = { bold: true };
+  ws.views = [{ state: 'frozen', ySplit: 1 }];
+  for (const l of rows) {
+    let campos = l.campos;
+    if (typeof campos === 'string') { try { campos = JSON.parse(campos); } catch { campos = {}; } }
+    campos = campos || {};
+    ws.addRow({
+      id: l.id,
+      alta: horaLocal(l.created_at),
+      nombre: l.nombre,
+      telefono: l.telefono,
+      modelo: l.modelo,
+      etapa: etapas.get(l.estado) || l.estado,
+      etiqueta: etiquetas.get(l.etiqueta) || l.etiqueta || '',
+      fuente: fuentes.get(l.fuente) || l.fuente,
+      vendedor: l.vendedor_nombre || 'Sin asignar',
+      cambio: horaLocal(l.last_status_change),
+      atender: Number(l.atender_humano) === 1 ? 'Sí' : '',
+      ...Object.fromEntries(camposExtra.map((cp) => [`c_${cp.key}`, Array.isArray(campos[cp.key]) ? campos[cp.key].join(', ') : (campos[cp.key] ?? '')])),
+      notas: l.notas || '',
+    });
+  }
+  ws.getColumn('alta').numFmt = 'dd/mm/yyyy hh:mm';
+  ws.getColumn('cambio').numFmt = 'dd/mm/yyyy hh:mm';
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: ws.columns.length } };
+
+  const hoy = nowInTz().date;
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="leads-${hoy}.xlsx"`);
+  res.setHeader('X-Total-Leads', String(rows.length));
+  await wb.xlsx.write(res);
+  res.end();
 });
 
 // GET estado del round-robin
@@ -336,64 +417,32 @@ router.post('/', authenticateToken, async (req, res) => {
     }
 
     // Determinar vendedor asignado
+    // sin_asignar: true → queda sin vendedor a propósito (no se reparte)
     let finalAssignedTo = assigned_to || vendedor;
     // (los leads del bot entran por /webhooks; acá siempre se valida a quién se asigna)
     if (finalAssignedTo) {
-      const hasPermission = await canAssignToVendor(req.user.id, req.user.role, finalAssignedTo);
-      if (!hasPermission) {
+      const ids = await acceso.idsVisibles(req.user);
+      if (ids !== null && !ids.has(Number(finalAssignedTo))) {
         return res.status(403).json({ error: 'No tenés permisos para asignar a este vendedor' });
       }
+      const [[destino]] = await pool.execute('SELECT id, active FROM users WHERE id = ?', [finalAssignedTo]);
+      if (!destino || !destino.active) {
+        return res.status(400).json({ error: 'El vendedor elegido no existe o está dado de baja' });
+      }
+    } else if (req.body.sin_asignar === true && req.user.role !== 'vendedor') {
+      finalAssignedTo = null;
     } else {
       if (req.user.role === 'vendedor') {
         finalAssignedTo = req.user.id;
       } else {
+        // Mismo reparto que los leads que entran solos (services/asignacion.js)
         try {
-          // Intentar distribución por porcentaje primero
-          const [vendedoresConPct] = await pool.execute(`
-            SELECT u.id, u.name, u.lead_percentage
-            FROM users u
-            WHERE u.role = 'vendedor' 
-            AND u.active = 1
-            AND u.lead_percentage > 0
-            ORDER BY u.id
-          `);
-
-          if (vendedoresConPct.length > 0) {
-            // Algoritmo de déficit
-            const vendorIds = vendedoresConPct.map(v => v.id);
-            const placeholders = vendorIds.map(() => '?').join(',');
-            const [counts] = await pool.execute(
-              `SELECT assigned_to, COUNT(*) as total
-               FROM leads 
-               WHERE assigned_to IN (${placeholders})
-                 AND created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
-               GROUP BY assigned_to`,
-              vendorIds
-            );
-            const countMap = new Map();
-            counts.forEach(c => countMap.set(c.assigned_to, c.total));
-            const totalLeads = counts.reduce((sum, c) => sum + c.total, 0) || 1;
-
-            let bestId = vendedoresConPct[0].id;
-            let maxDeficit = -Infinity;
-            for (const v of vendedoresConPct) {
-              const received = countMap.get(v.id) || 0;
-              const realPct = (received / totalLeads) * 100;
-              const deficit = v.lead_percentage - realPct;
-              if (deficit > maxDeficit) {
-                maxDeficit = deficit;
-                bestId = v.id;
-              }
-            }
-            finalAssignedTo = bestId;
-            console.log(`📊 Distribución por %: vendedor ${finalAssignedTo} (déficit: ${maxDeficit.toFixed(1)}%)`);
-          } else {
-            // Fallback: round-robin
-            finalAssignedTo = await getAssignedVendorByBrand(marca);
-          }
+          const r = await require('../services/asignacion').elegirVendedor({ fuente });
+          finalAssignedTo = r.userId;
+          console.log(`📊 Alta manual sin vendedor -> ${finalAssignedTo ?? 'sin asignar'} (${r.motivo})`);
         } catch (assignError) {
           console.error('Error en asignación:', assignError);
-          return res.status(500).json({ error: 'Error al asignar vendedor' });
+          return res.status(500).json({ error: 'No se pudo elegir un vendedor, probá de nuevo o elegilo a mano' });
         }
       }
     }
@@ -761,7 +810,8 @@ router.put('/:id', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: e.message });
     }
 
-    if (updates.marca && !updates.vendedor && !updates.assigned_to) {
+    // Cambiar la marca solo asigna vendedor si el lead no tenía (antes lo reasignaba siempre)
+    if (updates.marca && !updates.vendedor && !updates.assigned_to && !leadActual.assigned_to) {
       try {
         const autoVendor = await getAssignedVendorByBrand(updates.marca);
         if (autoVendor) {
@@ -779,10 +829,13 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
       if (newVendorId !== null && newVendorId !== undefined &&
           Number(newVendorId) !== Number(leadActual.assigned_to)) {
-        const hasPermission = await canAssignToVendor(req.user.id, req.user.role, newVendorId);
-
-        if (!hasPermission) {
+        const ids = await acceso.idsVisibles(req.user);
+        if (ids !== null && !ids.has(Number(newVendorId))) {
           return res.status(403).json({ error: 'No tenés permisos para asignar a este vendedor' });
+        }
+        const [[destino]] = await pool.execute('SELECT id, active FROM users WHERE id = ?', [newVendorId]);
+        if (!destino || !destino.active) {
+          return res.status(400).json({ error: 'El vendedor elegido no existe o está dado de baja' });
         }
       }
     }

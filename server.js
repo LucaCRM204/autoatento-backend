@@ -71,6 +71,7 @@ const corsOpts = {
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key', 'Accept', 'X-Tenant'],
+  exposedHeaders: ['Content-Disposition', 'X-Total-Leads'], // exportar a Excel (nombre del archivo y cantidad)
   optionsSuccessStatus: 200,
 };
 app.use(cors(corsOpts));
@@ -122,6 +123,7 @@ app.use('/api/webhooks', require('./routes/webhooks')); // whatsapp-bot y zapier
 app.use('/api/activity', activityRouter);
 // calls, metas y users no tenían auth: ahora piden token (el front ya lo manda)
 app.use('/api/metas', requireModulo('metas'), authenticateToken, metasRouter(pool));
+app.use('/api/ranking', requireModulo('ranking'), authenticateToken, require('./routes/ranking'));
 app.use('/api/distribution', require('./routes/distribution'));
 app.use('/api/calls', authenticateToken, require('./routes/calls'));
 app.use('/api/notas', require('./routes/notas'));

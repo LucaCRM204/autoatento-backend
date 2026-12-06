@@ -41,50 +41,22 @@ const intakeAuth = require('../middleware/intakeAuth');
 const dist = require('../services/distribucion.service');
 const acceso = require('../services/acceso');
 const { requireModulo } = require('../tenancy/middleware');
-const { perTenant } = require('../tenancy/state');
 const { tenantConfig, resolverMarca, crmTenant } = require('../tenancy/settings');
 const { fuenteEntrada, completar } = require('../rubros');
 const camposLead = require('../utils/camposLead');
 const usoIa = require('../services/usoIa');
 const ajustes = require('../services/ajustes');
 const derivacion = require('../services/derivacion');
+const asignacion = require('../services/asignacion');
 const router = express.Router();
 
-// Round-robin parejo de emergencia, para cuando no hay ningún equipo
-// configurado en distribucion_equipos todavía. Uno por tenant, junto con el
-// round-robin por equipo (cuando el equipo no usa distribución ponderada).
-const rr = perTenant('webhooks.roundRobin', () => ({ index: 0, porEquipo: new Map() }));
+// El reparto general (porcentajes, pausas, equipos) está en services/asignacion.js.
+// Si no hay vendedores, el lead lo recibe el dueño: nunca se pierde.
 
-async function getVendedoresActivos() {
-  const [rows] = await pool.execute(
-    `SELECT id, name FROM users WHERE role = 'vendedor' AND active = 1 ORDER BY id`
-  );
-  return rows;
-}
-
-/**
- * Elige un vendedor para el lead nuevo.
- * - Si existe un líder/equipo gestionado por distribucion_equipos con
- *   scope 'general' (ver nota abajo), reparte por porcentaje.
- * - Si no, round-robin parejo entre todos los vendedores activos.
- *
- * NOTA: a diferencia de GoldPlan (que tiene un gerente/equipo por cada
- * fuente de leads), acá todavía no hay esa jerarquía armada. Si en el
- * futuro se arma un equipo específico para leads de WhatsApp o de
- * formularios, lo más simple es registrar ese líder en
- * distribucion_equipos y reemplazar este fallback por
- * dist.siguienteVendedor(liderId, leadId, fuente).
- */
 async function asignarVendedor(leadId, fuente) {
-  const vendedores = await getVendedoresActivos();
-  if (vendedores.length === 0) return null;
-
-  const estado = rr();
-  const vendedor = vendedores[estado.index % vendedores.length];
-  estado.index = (estado.index + 1) % vendedores.length;
-
-  console.log(`[${fuente}] Lead #${leadId || '?'} -> ${vendedor.name} (${vendedor.id})`);
-  return vendedor.id;
+  const r = await asignacion.elegirConRespaldo({ fuente, leadId });
+  console.log(`[${fuente}] Lead #${leadId || '?'} -> usuario ${r.userId ?? 'ninguno'} (${r.motivo})`);
+  return r.userId;
 }
 
 
@@ -117,12 +89,11 @@ async function asignarLeadBot(ownerId) {
     console.error(`[whatsapp-bot] distribución ${owner.id}:`, e.message);
   }
 
-  const equipo = await dist.getVendedoresDeEquipo(owner.id);
+  const disponibles = new Set((await asignacion.vendedoresDisponibles()).map((v) => Number(v.id)));
+  const equipo = (await dist.getVendedoresDeEquipo(owner.id)).filter((v) => disponibles.has(Number(v.id)));
   if (equipo.length) {
-    const porEquipo = rr().porEquipo;
-    const i = (porEquipo.get(owner.id) || 0) % equipo.length;
-    porEquipo.set(owner.id, (i + 1) % equipo.length);
-    return { userId: equipo[i].id, motivo: `round-robin del equipo de ${owner.name}` };
+    const id = await asignacion.menosReciente(equipo.map((v) => v.id));
+    return { userId: id, motivo: `reparto parejo del equipo de ${owner.name}` };
   }
 
   console.warn(`[whatsapp-bot] ${owner.name} (${owner.id}) no tiene vendedores activos debajo — round-robin general`);
@@ -141,8 +112,12 @@ function extrasLead(body, canal) {
   try { campos = camposLead.mezclarCampos(crm, null, body.campos || undefined); } catch { campos = null; }
   let etiqueta = null;
   try { etiqueta = camposLead.validarEtiqueta(crm, body.etiqueta) ?? null; } catch { etiqueta = null; }
+  // Si el que manda (Zapier/Make con Meta Lead Ads, por ejemplo) indica una
+  // fuente que existe en el rubro del tenant ("facebook", "instagram"), se usa.
+  const fuentePedida = String(body.fuente || '').trim().toLowerCase();
+  const fuenteValida = (crm.fuentes || []).some((f) => f.key === fuentePedida);
   return {
-    fuente: fuenteEntrada(crm, canal),
+    fuente: fuenteValida ? fuentePedida : fuenteEntrada(crm, canal),
     campos: campos ? JSON.stringify(campos) : null,
     etiqueta,
     formaPago: body.formaPago || (crm.rubro === 'concesionaria' ? 'Consultar' : null),
@@ -157,7 +132,6 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
   try {
     const { nombre, telefono, modelo, notas, formaPago, ownerId, marca } = req.body;
 
-    console.log('[whatsapp-bot] Recibido:', JSON.stringify(req.body));
 
     if (!nombre || !telefono) {
       return res.status(400).json({
@@ -168,7 +142,7 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
 
     const { userId: assigned_to, motivo } = await asignarLeadBot(ownerId);
     if (!assigned_to) {
-      return res.status(500).json({ error: 'No hay vendedores activos para asignar' });
+      return res.status(503).json({ error: 'La cuenta no tiene usuarios activos para recibir el lead' });
     }
     console.log(`[whatsapp-bot] ${nombre} (${telefono}) -> usuario ${assigned_to} | ${motivo}`);
 
@@ -200,6 +174,7 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
     if (io && lead) {
       acceso.emitLead('lead:created', lead);
     }
+    await asignacion.notificarAsignado(lead, 'WhatsApp');
 
     res.json({
       ok: true,
@@ -221,9 +196,11 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
 // ========================================
 router.post('/zapier-formularios', intakeAuth, async (req, res) => {
   try {
-    const { nombre, telefono, modelo, notas, formaPago, email, marca } = req.body;
-
-    console.log('[zapier-formularios] Recibido:', JSON.stringify(req.body));
+    // Acepta también los nombres de campo de Meta Lead Ads (full_name, phone_number)
+    const b = req.body || {};
+    const nombre = b.nombre || b.full_name || [b.first_name, b.last_name].filter(Boolean).join(' ') || null;
+    const telefono = b.telefono || b.phone_number || b.phone || null;
+    const { modelo, notas, email, marca } = b;
 
     if (!nombre || !telefono) {
       return res.status(400).json({
@@ -232,14 +209,21 @@ router.post('/zapier-formularios', intakeAuth, async (req, res) => {
       });
     }
 
+    // Antiduplicado: el mismo teléfono por la misma fuente en las últimas 24 h
+    // (Zapier reintenta, Meta a veces manda dos veces el mismo formulario)
+    const extra = extrasLead(req.body, 'formulario');
+    const [dup] = await pool.execute(
+      `SELECT * FROM leads WHERE fuente = ? AND telefono = ? AND created_at >= NOW() - INTERVAL 1 DAY ORDER BY id DESC LIMIT 1`,
+      [extra.fuente, telefono]);
+    if (dup.length) return res.json({ ok: true, duplicado: true, lead: dup[0], leadId: dup[0].id, fuente: 'zapier-formularios' });
+
     const assigned_to = await asignarVendedor(null, 'zapier-formularios');
     if (!assigned_to) {
-      return res.status(500).json({ error: 'No hay vendedores activos para asignar' });
+      return res.status(503).json({ error: 'La cuenta no tiene usuarios activos para recibir el lead' });
     }
 
     const notasFinal = email ? `Mail: ${email}${notas ? ' | ' + notas : ''}` : (notas || '');
 
-    const extra = extrasLead(req.body, 'formulario');
     const [result] = await pool.execute(
       `INSERT INTO leads
         (nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos, assigned_to, created_at, assigned_at)
@@ -266,6 +250,7 @@ router.post('/zapier-formularios', intakeAuth, async (req, res) => {
     if (io && lead) {
       acceso.emitLead('lead:created', lead);
     }
+    await asignacion.notificarAsignado(lead, 'formulario');
 
     res.json({
       ok: true,
@@ -308,7 +293,6 @@ router.post('/sheets', intakeAuth, async (req, res) => {
     const { nombre, modelo, notas, formaPago, email, marca } = req.body;
     const telefono = limpiarTelefono(req.body.telefono);
 
-    console.log(`[sheets:${fuente}] Recibido:`, JSON.stringify(req.body));
 
     if (!nombre || !telefono) {
       return res.status(400).json({
@@ -330,7 +314,7 @@ router.post('/sheets', intakeAuth, async (req, res) => {
 
     const assigned_to = await asignarVendedor(null, `sheets:${fuente}`);
     if (!assigned_to) {
-      return res.status(500).json({ error: 'No hay vendedores activos para asignar' });
+      return res.status(503).json({ error: 'La cuenta no tiene usuarios activos para recibir el lead' });
     }
 
     const notasFinal = [email ? `Mail: ${email}` : '', notas || ''].filter(Boolean).join(' | ');
@@ -357,6 +341,7 @@ router.post('/sheets', intakeAuth, async (req, res) => {
 
     const io = req.app.get('io');
     if (io && lead) acceso.emitLead('lead:created', lead);
+    await asignacion.notificarAsignado(lead, fuente);
 
     res.json({ ok: true, leadId: result.insertId, assignedTo: assigned_to, fuente });
   } catch (error) {
@@ -463,7 +448,6 @@ router.get('/health', (req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
-    roundRobinIndex: rr().index
   });
 });
 

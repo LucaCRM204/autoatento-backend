@@ -112,7 +112,7 @@ function initSocketServer(httpServer, pool) {
       // no se registra en user_sessions para no contar como uso del cliente.
       socket.data.impersonado = !!decoded.imp;
       socket.userId = decoded.id || decoded.userId;
-      socket.userName = decoded.name;
+      socket.userName = decoded.name || decoded.email || `usuario ${decoded.id}`;
       socket.userRole = decoded.role;
       
       next();
