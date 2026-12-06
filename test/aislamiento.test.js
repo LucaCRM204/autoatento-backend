@@ -527,9 +527,13 @@ describe('consumo de IA por tenant', () => {
     assert.equal(r.status, 200, txt(r));
     const a = (await comoA(api().get('/api/configuracion'))).body.ia;
     const b = (await comoB(api().get('/api/configuracion'))).body.ia;
-    assert.equal(a.tokens_entrada, 100000);
-    assert.ok(Math.abs(a.gastado_usd - 0.027) < 0.0001, String(a.gastado_usd)); // 0.1M*0.15 + 0.02M*0.6
-    assert.equal(b.gastado_usd, 0);
+    assert.equal(a.usadas, 1, 'el dueño ve respuestas usadas');
+    assert.ok(!('gastado_usd' in a), 'el costo en USD lo ve solo el superadmin');
+    assert.equal(b.usadas, 0);
+    const sa = (await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).body.token;
+    const ia = (await api().get(`/api/superadmin/tenants/${A.id}/uso`).set('Authorization', `Bearer ${sa}`)).body.ia;
+    assert.equal(ia.tokens_entrada, 100000);
+    assert.ok(Math.abs(ia.gastado_usd - 0.027) < 0.0001, String(ia.gastado_usd)); // 0.1M*0.15 + 0.02M*0.6
     const vend = await api().get('/api/configuracion').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
     assert.ok(!('ia' in vend.body), 'el vendedor no ve el consumo');
   });
@@ -549,6 +553,176 @@ describe('consumo de IA por tenant', () => {
     const uso = await api().get(`/api/superadmin/tenants/${A.id}/uso`).set('Authorization', `Bearer ${sa}`);
     assert.equal(uso.body.ia.bloqueado, true);
     assert.equal((await patch(0)).status, 200);
+  });
+});
+
+describe('control de la IA: cupos, avisos, derivación y paquetes (superadmin)', () => {
+  const mysql = require('mysql2/promise');
+  let sa;
+  const comoSA = (r) => r.set('Authorization', `Bearer ${sa}`);
+  const bot = (t) => ({
+    uso: () => api().get(`/api/t/${t.slug}/webhooks/uso-ia`).set('x-api-key', t.keys['whatsapp-bot']),
+    respuesta: () => api().post(`/api/t/${t.slug}/webhooks/uso-ia`).set('x-api-key', t.keys['whatsapp-bot'])
+      .send({ modelo: 'gpt-4o-mini', tokens_entrada: 1000, tokens_salida: 200 }),
+    derivar: (body) => api().post(`/api/t/${t.slug}/webhooks/derivar`).set('x-api-key', t.keys['whatsapp-bot']).send(body),
+  });
+  let tokC;
+  const comoC = (r) => r.set('X-Tenant', C.slug).set('Authorization', `Bearer ${tokC}`);
+  const espera = () => new Promise((r) => setTimeout(r, 700)); // caché del registro de tenants
+  async function enC(sql, p = []) {
+    const db = await mysql.createConnection({ uri: C.dbUrl });
+    try { return (await db.execute(sql, p))[0]; } finally { await db.end(); }
+  }
+  const avisosDe = async (tenantId) => (await getControlPool().execute('SELECT tipo, estado, detalle FROM avisos WHERE tenant_id = ? ORDER BY id', [tenantId]))[0];
+
+  before(async () => {
+    sa = (await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).body.token;
+    tokC = (await login(C)).token;
+  });
+
+  it('el dueño ve sus respuestas del mes (sin costos en USD); el vendedor no puede', async () => {
+    const r = await comoC(api().get('/api/ia'));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.cupo, 1000, 'por defecto, 1.000 respuestas por mes');
+    assert.equal(r.body.activa, true);
+    assert.ok(!('gastado_usd' in r.body) && !/usd/i.test(Object.keys(r.body).join(',')), 'el dueño no ve el costo');
+    const v = await api().get('/api/ia').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.equal(v.status, 403);
+  });
+
+  it('solo el superadmin cambia el cupo: con 5 respuestas, avisa al 80 % y al 100 % y el bot recibe la derivación', async () => {
+    const p = await comoSA(api().patch(`/api/superadmin/tenants/${C.id}/ia`)).send({ cupo_mensual: 5 });
+    assert.equal(p.status, 200, txt(p));
+    await espera();
+    for (let i = 0; i < 3; i++) assert.equal((await bot(C).respuesta()).status, 200);
+    assert.deepEqual((await avisosDe(C.id)).map((a) => a.tipo), [], 'al 60 % todavía no avisa');
+    const r4 = await bot(C).respuesta();
+    assert.equal(r4.body.permitido, true);
+    assert.deepEqual((await avisosDe(C.id)).map((a) => a.tipo), ['ia_80']);
+    const r5 = await bot(C).respuesta();
+    assert.equal(r5.body.permitido, false);
+    assert.equal(r5.body.motivo, 'cupo');
+    assert.deepEqual((await avisosDe(C.id)).map((a) => a.tipo), ['ia_80', 'ia_100']);
+    const u = await bot(C).uso();
+    assert.equal(u.body.permitido, false);
+    assert.equal(u.body.mensaje_derivacion, 'Gracias, en breve te escribe una persona del equipo.');
+    const alertas = await enC("SELECT message FROM alertas WHERE type = 'ia_cupo' ORDER BY id");
+    assert.equal(alertas.length, 2, 'el dueño recibió los dos avisos en el CRM');
+    assert.match(alertas[1].message, /Se agotaron/);
+    // el dueño no puede tocar el cupo ni el modelo
+    const intento = await comoC(api().patch(`/api/superadmin/tenants/${C.id}/ia`)).send({ cupo_mensual: 9999 });
+    assert.equal(intento.status, 401);
+  });
+
+  it('derivar: crea o encuentra el lead, lo asigna, lo marca para atender y guarda el contexto', async () => {
+    const r = await bot(C).derivar({ telefono: '+54 9 341 555-7788', nombre: 'Cliente Bot', motivo: 'cupo', contexto: 'Preguntó por el abono mensual', ultimo_mensaje: '¿Cuánto sale?' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.creado, true);
+    assert.ok(r.body.asignado_a, 'quedó asignado');
+    assert.equal(r.body.mensaje, 'Gracias, en breve te escribe una persona del equipo.');
+    const [l] = await enC('SELECT * FROM leads WHERE id = ?', [r.body.lead_id]);
+    assert.equal(Number(l.atender_humano), 1);
+    assert.match(l.atender_motivo, /respuestas de IA/);
+    const notas = await enC('SELECT texto FROM notas_internas WHERE lead_id = ?', [l.id]);
+    assert.match(notas[0].texto, /abono mensual/);
+    const otra = await bot(C).derivar({ telefono: '3415557788', motivo: 'pedido_cliente' });
+    assert.equal(otra.body.lead_id, r.body.lead_id, 'mismo teléfono, mismo lead');
+    assert.equal(otra.body.creado, false);
+    assert.equal((await bot(C).derivar({})).status, 400);
+    // moverlo de etapa lo saca de "para atender"
+    const put = await comoC(api().put(`/api/leads/${l.id}`)).send({ estado: 'contactado' });
+    assert.equal(put.status, 200, txt(put));
+    assert.equal(Number(put.body.lead.atender_humano), 0);
+  });
+
+  it('"Pedir más respuestas": aviso en el panel; el superadmin habilita un paquete y el cupo sube', async () => {
+    const r = await comoC(api().post('/api/ia/pedir-mas')).send({ respuestas: 500, mensaje: 'Estamos con mucha demanda' });
+    assert.equal(r.status, 201, txt(r));
+    assert.equal((await comoC(api().post('/api/ia/pedir-mas')).send({})).status, 409, 'un pedido pendiente a la vez');
+    const av = await comoSA(api().get('/api/superadmin/avisos?estado=nuevo'));
+    const pedido = av.body.avisos.find((a) => a.tenant_id === C.id && a.tipo === 'ia_solicitud');
+    assert.ok(pedido, txt(av));
+    assert.equal(pedido.detalle.respuestas, 500);
+    const pq = await comoSA(api().post(`/api/superadmin/tenants/${C.id}/ia/paquetes`)).send({ respuestas: 10, precio: 15000, aviso_id: pedido.id });
+    assert.equal(pq.status, 201, txt(pq));
+    assert.equal(pq.body.estado.cupo, 15);
+    assert.equal(pq.body.estado.permitido, true);
+    const ia = await comoC(api().get('/api/ia'));
+    assert.equal(ia.body.extra, 10);
+    assert.equal(ia.body.pedido_pendiente, null, 'el pedido quedó resuelto');
+    assert.equal((await bot(C).uso()).body.permitido, true);
+    assert.equal((await comoSA(api().post(`/api/superadmin/tenants/${C.id}/ia/paquetes`)).send({ respuestas: 0 })).status, 400);
+  });
+
+  it('IA apagada por el superadmin: el bot deriva y el agente queda en off; el dueño no puede prenderla ni apagarla', async () => {
+    assert.equal((await comoSA(api().patch(`/api/superadmin/tenants/${C.id}/ia`)).send({ activa: false })).status, 200);
+    await espera();
+    const u = await bot(C).uso();
+    assert.equal(u.body.permitido, false);
+    assert.equal(u.body.motivo, 'apagada');
+    const cfg = await comoC(api().get('/api/agent/config'));
+    assert.equal(cfg.body.config.mode, 'off');
+    assert.equal(cfg.body.config.apagada_por_plataforma, true);
+    assert.equal((await comoC(api().put('/api/agent/config')).send({ mode: 'off' })).status, 403);
+    assert.equal((await comoSA(api().patch(`/api/superadmin/tenants/${C.id}/ia`)).send({ activa: true, modelo: 'gpt-4.1-mini' })).status, 200);
+    await espera();
+    const bc = await api().get(`/api/t/${C.slug}/webhooks/bot-config`).set('x-api-key', C.keys['whatsapp-bot']);
+    assert.deepEqual(bc.body.ia, { activa: true, modelo: 'gpt-4.1-mini' });
+  });
+
+  it('el dueño edita la información del negocio (la usa el bot) pero no los prompts', async () => {
+    const r = await comoC(api().put('/api/ia/negocio')).send({ horarios: 'Lunes a viernes de 9 a 18', precios: 'Abono desde $50.000' });
+    assert.equal(r.status, 200, txt(r));
+    await espera();
+    const bc = await api().get(`/api/t/${C.slug}/webhooks/bot-config`).set('x-api-key', C.keys['whatsapp-bot']);
+    assert.equal(bc.body.info_negocio.horarios, 'Lunes a viernes de 9 a 18');
+    assert.equal((await comoC(api().put('/api/ia/negocio')).send({ horarios: 'x'.repeat(4001) })).status, 400);
+    const pr = await comoC(api().put('/api/configuracion/crm')).send({ prompt_bot: 'Sos un bot' });
+    assert.equal(pr.status, 403);
+    const sp = await comoSA(api().patch(`/api/superadmin/tenants/${C.id}/ia`)).send({ prompt_bot: 'Prompt propio de {empresa}' });
+    assert.equal(sp.status, 200, txt(sp));
+    const det = await comoSA(api().get(`/api/superadmin/tenants/${C.id}/ia`));
+    assert.equal(det.body.prompts.prompt_bot, 'Prompt propio de {empresa}');
+    assert.equal(det.body.prompts.propio_bot, true);
+  });
+
+  it('planes: cupo y precio editables; validación', async () => {
+    const antes = (await comoSA(api().get('/api/superadmin/ia'))).body.planes.find((p) => p.plan === 'arm');
+    const r = await comoSA(api().put('/api/superadmin/ia/planes/arm')).send({ precio_mensual: 120000, ia_respuestas_mes: 3000 });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.plan.ia_respuestas_mes, 3000);
+    assert.equal((await comoSA(api().put('/api/superadmin/ia/planes/arm')).send({ ia_respuestas_mes: -1 })).status, 400);
+    assert.equal((await comoSA(api().put('/api/superadmin/ia/planes/nada')).send({ precio_mensual: 1 })).status, 404);
+    await comoSA(api().put('/api/superadmin/ia/planes/arm')).send({ precio_mensual: antes.precio_mensual, ia_respuestas_mes: antes.ia_respuestas_mes });
+  });
+
+  it('tope global de gasto: si se supera, frena la IA de todos y avisa al superadmin', async () => {
+    const ant = (await comoSA(api().get('/api/superadmin/ia'))).body.ajustes.ia_tope_global_usd;
+    try {
+      const r = await comoSA(api().put('/api/superadmin/ia/ajustes')).send({ ia_tope_global_usd: 0.000001 });
+      assert.equal(r.status, 200, txt(r));
+      assert.equal(r.body.global.superado, true);
+      const u = await bot(A).uso();
+      assert.equal(u.body.permitido, false);
+      assert.equal(u.body.motivo, 'tope_global');
+      const [[g]] = await getControlPool().execute("SELECT COUNT(*) AS n FROM avisos WHERE tipo = 'ia_tope_global'");
+      assert.ok(g.n >= 1);
+      assert.equal((await comoSA(api().put('/api/superadmin/ia/ajustes')).send({ ia_tope_global_usd: -5 })).status, 400);
+    } finally {
+      await comoSA(api().put('/api/superadmin/ia/ajustes')).send({ ia_tope_global_usd: ant });
+    }
+    assert.equal((await bot(A).uso()).body.permitido, true);
+  });
+
+  it('reporte: consumo y costo por tenant contra lo que paga, y costo promedio real por respuesta', async () => {
+    const r = await comoSA(api().get('/api/superadmin/ia/reporte'));
+    assert.equal(r.status, 200, txt(r));
+    const c = r.body.tenants.find((t) => t.id === C.id);
+    assert.equal(c.respuestas, 5);
+    assert.ok(c.costo_usd > 0);
+    assert.equal(c.paga_extra, 15000);
+    assert.ok(r.body.promedio.costo_por_respuesta_usd > 0);
+    assert.equal((await comoSA(api().get('/api/superadmin/ia/reporte?mes=2026-13'))).status, 400);
   });
 });
 

@@ -88,3 +88,61 @@ CREATE TABLE IF NOT EXISTS uso_ia (
   PRIMARY KEY (tenant_id, mes, origen, modelo),
   CONSTRAINT fk_uso_ia_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================
+-- Control de IA (cupos por plan, paquetes extra, avisos y ajustes globales)
+-- ============================================
+
+-- Planes: precio que paga el cliente y cupo de respuestas de IA por mes.
+-- Las claves son las de tenants.plan. Se editan desde el panel superadmin.
+CREATE TABLE IF NOT EXISTS planes (
+  plan VARCHAR(20) NOT NULL PRIMARY KEY,
+  nombre VARCHAR(60) NOT NULL,
+  precio_mensual DECIMAL(14,2) NOT NULL DEFAULT 0,   -- en la moneda de facturación (ajustes.moneda)
+  ia_respuestas_mes INT NOT NULL DEFAULT 1000,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+INSERT IGNORE INTO planes (plan, nombre) VALUES ('esencial', 'Esencial'), ('pro', 'Pro'), ('arm', 'A medida');
+
+-- Ajustes globales clave/valor (tope global de IA, mensaje de derivación,
+-- catálogo de paquetes extra, cotización del dólar para el reporte).
+CREATE TABLE IF NOT EXISTS ajustes (
+  clave VARCHAR(60) NOT NULL PRIMARY KEY,
+  valor TEXT NULL,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Paquetes extra de respuestas de IA habilitados a mano (se cobran aparte).
+-- Valen para el mes en que se habilitan (mes del tenant).
+CREATE TABLE IF NOT EXISTS ia_paquetes (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  tenant_id INT NOT NULL,
+  mes CHAR(7) NOT NULL,
+  respuestas INT NOT NULL,
+  precio DECIMAL(14,2) NOT NULL DEFAULT 0,
+  nota VARCHAR(300) NULL,
+  aviso_id INT NULL,                     -- la solicitud que resolvió, si vino de "Pedir más respuestas"
+  creado_por VARCHAR(120) NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_ia_paquetes_tenant (tenant_id, mes),
+  CONSTRAINT fk_ia_paquetes_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Avisos para el superadmin (cupo de IA al 80/100 %, tope global, pedidos
+-- de más respuestas). "clave" evita repetir el mismo aviso en el mes.
+CREATE TABLE IF NOT EXISTS avisos (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  tenant_id INT NULL,
+  tipo VARCHAR(40) NOT NULL,             -- ia_80 | ia_100 | ia_tope_global | ia_solicitud
+  nivel ENUM('info','alerta','critico') NOT NULL DEFAULT 'info',
+  titulo VARCHAR(200) NOT NULL,
+  detalle JSON NULL,
+  clave VARCHAR(120) NULL,
+  estado ENUM('nuevo','resuelto') NOT NULL DEFAULT 'nuevo',
+  resuelto_por VARCHAR(120) NULL,
+  resuelto_at DATETIME NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE KEY uq_avisos_clave (clave),
+  INDEX idx_avisos_estado (estado, created_at),
+  CONSTRAINT fk_avisos_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

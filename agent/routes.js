@@ -238,6 +238,11 @@ router.get('/config', requireRole(VEN), async (_req, res) => {
 
 router.put('/config', requireRole(ADMIN), async (req, res) => {
   try {
+    // Prender o apagar la IA lo decide el superadmin (panel > tenant > IA). El dueño elige
+    // cómo trabaja el agente: modo sombra (todo con aprobación) o automático.
+    if (req.body?.mode === 'off') {
+      return res.status(403).json({ ok: false, error: 'Prender o apagar la IA lo decide PymeAtenta. Podés elegir modo sombra (todo pasa por aprobación) o automático.' });
+    }
     const r = await config.set(req.body, req.user.id);
     if (r.ok) console.log(`🤖 Config del agente actualizada por ${req.user.name}:`, JSON.stringify(req.body));
     res.status(r.ok ? 200 : 400).json(r);
@@ -255,7 +260,7 @@ router.post('/run', requireRole(VEN), async (req, res) => {
     const [[lead]] = await pool.execute('SELECT id FROM leads WHERE id = ?', [leadId]);
     if (!lead) return res.status(404).json({ ok: false, error: 'Lead no encontrado' });
     const cfg = await config.get();
-    if (cfg.mode === 'off') return res.status(409).json({ ok: false, error: 'El agente está apagado' });
+    if (cfg.mode === 'off') return res.status(409).json({ ok: false, error: cfg.apagada_por_plataforma ? 'La IA está apagada para esta cuenta' : 'El agente está apagado' });
     const instruccion = req.body?.instruccion ? String(req.body.instruccion).slice(0, 500) : null;
     const id = await enqueue('manual', leadId, { instruccion, pedido_por: req.user.name }, `manual:${leadId}:${Date.now()}`, req.user.id);
     res.json({ ok: true, event_id: id });

@@ -23,6 +23,7 @@
  *   POST  /tenants/:id/impersonar       token de owner para soporte (auditado)
  *   GET   /uso?mes=YYYY-MM[&recalcular=1]   uso de todos los tenants (facturación)
  *   GET   /auditoria?tenant_id=&limit=
+ *   IA (cupos, paquetes extra, avisos, reporte de costos): ver superadmin/ia.js
  * Todo lo que cambia algo queda en audit_log.
  */
 const express = require('express');
@@ -337,5 +338,8 @@ router.get('/auditoria', h(async (req, res) => {
       ORDER BY a.id DESC LIMIT ${lim}`, params);
   res.json({ ok: true, eventos: rows.map((r) => ({ ...r, detalle: parseJSON(r.detalle, null) })) });
 }));
+
+// Control de la IA (cupos, paquetes, avisos, reporte): superadmin/ia.js
+router.use(require('./ia'));
 
 module.exports = router;

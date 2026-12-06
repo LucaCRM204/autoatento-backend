@@ -1,12 +1,30 @@
 /**
  * Consumo de IA por tenant (tabla uso_ia de la base de control).
  *
- *   registrar({ origen, modelo, entrada, salida })  suma tokens y costo estimado
- *   resumenMes(tenant)    { mes, gastado_usd, tope_usd, tokens, por_origen }
- *   puedeGastar(tenant)   false si el tenant llegó a su tope del mes
+ *   registrar({ origen, modelo, entrada, salida })  suma una respuesta, tokens y costo
+ *   estado(tenant)        cupo de respuestas del mes, usadas, extra, motivo de bloqueo
+ *   resumenMes(tenant)    lo anterior + tokens y costo en USD (solo superadmin)
+ *   puedeGastar(tenant)   false si la IA no puede responder (ver motivos)
  *
- * Tope: tenants.config.ia_tope_usd (USD por mes). Si no tiene, IA_TOPE_USD_DEFAULT.
- * 0 o vacío = sin tope.
+ * "Respuesta de IA" = una llamada al modelo (del agente del CRM o del bot de
+ * WhatsApp). Es lo que se cuenta contra el cupo; por dentro se mide además el
+ * costo real en tokens y USD.
+ *
+ * Cupo del mes = respuestas del plan (tabla planes, editable en el panel; o
+ * tenants.config.ia_respuestas_mes si el superadmin le puso uno propio)
+ * + paquetes extra habilitados ese mes (tabla ia_paquetes). Se reinicia cada
+ * mes (mes calendario en la zona horaria del tenant).
+ *
+ * La IA no responde (motivo) si:
+ *   apagada      tenants.config.ia_activa === false (lo decide el superadmin)
+ *   cupo         llegó al 100 % del cupo del mes
+ *   tope_global  el gasto de todos los tenants del mes superó ajustes.ia_tope_global_usd
+ *   tope_usd     tope en USD propio del tenant (config.ia_tope_usd o IA_TOPE_USD_DEFAULT;
+ *                opcional, de seguridad)
+ * En todos los casos el bot deriva a una persona (ver services/derivacion.js).
+ *
+ * Avisos: al 80 % y al 100 % del cupo, al dueño (CRM) y al superadmin (panel);
+ * tope global superado, al superadmin.
  *
  * Precios (USD por millón de tokens): estimación para mostrar el costo; se
  * pueden pisar con IA_PRECIOS='{"gpt-4o-mini":[0.15,0.6]}'.
@@ -15,6 +33,8 @@ const { getControlPool } = require('../tenancy/control');
 const { currentTenant } = require('../tenancy/context');
 const { nowInTz } = require('../tenancy/time');
 const { auditarSistema } = require('../superadmin/audit');
+const ajustes = require('./ajustes');
+const avisos = require('./avisos');
 
 const PRECIOS_BASE = {
   'gpt-4o-mini': [0.15, 0.6],
@@ -62,22 +82,151 @@ async function gastadoMes(tenant) {
   return Number(r.usd) || 0;
 }
 
-const avisados = new Set(); // "<tenantId>:<mes>": auditar el tope una sola vez por mes
+const TZ_GLOBAL = 'America/Argentina/Buenos_Aires';
+const mesGlobal = () => nowInTz(TZ_GLOBAL).monthKey;
 
-/** ¿Puede hacer otra llamada a la IA este mes? */
+/** Cupo de respuestas del plan (o el propio del tenant) sin los paquetes extra. */
+async function cupoBase(tenant) {
+  const propio = tenant?.config?.ia_respuestas_mes;
+  if (propio !== undefined && propio !== null && propio !== '' && Number.isInteger(Number(propio)) && Number(propio) >= 0) {
+    return { respuestas: Number(propio), origen: 'propio' };
+  }
+  const p = await ajustes.plan(tenant?.plan || 'esencial');
+  return { respuestas: p.ia_respuestas_mes, origen: 'plan' };
+}
+
+async function extraMes(tenant, mes) {
+  const [[r]] = await getControlPool().execute(
+    'SELECT COALESCE(SUM(respuestas), 0) AS n FROM ia_paquetes WHERE tenant_id = ? AND mes = ?', [tenant.id, mes]);
+  return Number(r.n) || 0;
+}
+
+async function usoMes(tenant, mes) {
+  const [[r]] = await getControlPool().execute(
+    'SELECT COALESCE(SUM(llamadas), 0) AS n, COALESCE(SUM(costo_usd), 0) AS usd FROM uso_ia WHERE tenant_id = ? AND mes = ?',
+    [tenant.id, mes]);
+  return { respuestas: Number(r.n) || 0, usd: Number(r.usd) || 0 };
+}
+
+let globalCache = null;
+let globalAt = 0;
+/** Gasto de IA del mes sumando todos los tenants, contra el tope global. */
+async function global({ fresco = false } = {}) {
+  if (!fresco && globalCache && Date.now() - globalAt < 15_000) return globalCache;
+  const mes = mesGlobal();
+  const [[r]] = await getControlPool().execute(
+    'SELECT COALESCE(SUM(costo_usd), 0) AS usd, COALESCE(SUM(llamadas), 0) AS n FROM uso_ia WHERE mes = ?', [mes]);
+  const tope = await ajustes.get('ia_tope_global_usd');
+  const usd = Number(r.usd) || 0;
+  globalCache = {
+    mes,
+    gastado_usd: Number(usd.toFixed(4)),
+    respuestas: Number(r.n) || 0,
+    tope_usd: tope,
+    porcentaje: tope ? Math.round((usd / tope) * 100) : null,
+    superado: !!tope && usd >= tope,
+  };
+  globalAt = Date.now();
+  return globalCache;
+}
+
+/**
+ * Estado de la IA del tenant en el mes. Lo que ve el dueño en el CRM es
+ * { activa, mes, cupo, usadas, extra, porcentaje, permitido, motivo };
+ * gastado_usd es solo para el superadmin.
+ */
+async function estado(tenant = currentTenant(), { fresco = false } = {}) {
+  const mes = mesDe(tenant);
+  const activa = tenant?.config?.ia_activa !== false;
+  const [base, extra, uso, g] = await Promise.all([cupoBase(tenant), extraMes(tenant, mes), usoMes(tenant, mes), global({ fresco })]);
+  const cupo = base.respuestas + extra;
+  const topeT = topeUsd(tenant);
+  let motivo = null;
+  if (!activa) motivo = 'apagada';
+  else if (uso.respuestas >= cupo) motivo = 'cupo';
+  else if (g.superado) motivo = 'tope_global';
+  else if (topeT && uso.usd >= topeT) motivo = 'tope_usd';
+  if (g.superado) await avisarTopeGlobal(g).catch((err) => console.error('[uso-ia] aviso de tope global:', err.message));
+  return {
+    activa,
+    mes,
+    cupo,
+    cupo_plan: base.respuestas,
+    cupo_origen: base.origen,
+    extra,
+    usadas: uso.respuestas,
+    restantes: Math.max(0, cupo - uso.respuestas),
+    porcentaje: cupo > 0 ? Math.min(100, Math.round((uso.respuestas / cupo) * 100)) : (uso.respuestas > 0 ? 100 : 0),
+    permitido: !motivo,
+    motivo,
+    gastado_usd: Number(uso.usd.toFixed(4)),
+    tope_usd: topeT,
+  };
+}
+
+const MOTIVOS = {
+  apagada: 'La IA está apagada para esta cuenta',
+  cupo: 'Se agotaron las respuestas de IA del mes',
+  tope_global: 'La IA está en pausa por el tope de gasto de la plataforma',
+  tope_usd: 'Se alcanzó el tope de consumo de IA del mes',
+};
+
+const avisadosGlobal = new Set();
+/** Si el tope global está superado, avisa al superadmin una vez por mes y por tope. */
+async function avisarTopeGlobal(g) {
+  const clave = `ia_tope_global:${g.mes}:${g.tope_usd}`;
+  if (!g.superado || avisadosGlobal.has(clave)) return;
+  avisadosGlobal.add(clave);
+  const r = await avisos.crear({
+    tipo: 'ia_tope_global', nivel: 'critico', clave,
+    titulo: `Tope global de IA superado: ${g.gastado_usd.toFixed(2)} de ${g.tope_usd} USD en ${g.mes}. La IA quedó en pausa para todos los tenants.`,
+    detalle: g,
+  });
+  if (r.nuevo) {
+    console.warn(`[uso-ia] tope global superado (${g.gastado_usd} / ${g.tope_usd} USD)`);
+    auditarSistema('tope_ia_global', null, g).catch(() => {});
+  }
+}
+
+/** Avisos al 80 % y 100 % del cupo (una vez por umbral, mes y cupo). */
+async function revisarUmbrales(tenant, e) {
+  for (const umbral of [80, 100]) {
+    if (e.cupo <= 0 || e.usadas < Math.ceil((e.cupo * umbral) / 100)) continue;
+    const r = await avisos.crear({
+      tenantId: tenant.id,
+      tipo: `ia_${umbral}`,
+      nivel: umbral === 100 ? 'critico' : 'alerta',
+      clave: `ia_${umbral}:${tenant.id}:${e.mes}:${e.cupo}`,
+      titulo: `${tenant.nombre} (${tenant.slug}) usó el ${umbral} % de las respuestas de IA de ${e.mes}: ${e.usadas} de ${e.cupo}`,
+      detalle: { mes: e.mes, usadas: e.usadas, cupo: e.cupo, gastado_usd: e.gastado_usd },
+    });
+    if (!r.nuevo) continue;
+    const mensaje = umbral === 100
+      ? `Se agotaron las ${e.cupo} respuestas de IA de este mes. El bot deriva los mensajes nuevos a una persona del equipo. Podés pedir más respuestas desde Configuración > IA.`
+      : `Ya usaste el 80 % de las respuestas de IA de este mes (${e.usadas} de ${e.cupo}). Si necesitás más, pedilas desde Configuración > IA.`;
+    await avisos.avisarDuenos(tenant, { tipo: 'ia_cupo', titulo: umbral === 100 ? 'Respuestas de IA agotadas' : 'Respuestas de IA al 80 %', mensaje })
+      .catch((err) => console.error(`[uso-ia] aviso a los dueños de ${tenant.slug}:`, err.message));
+    auditarSistema(umbral === 100 ? 'tope_ia_alcanzado' : 'ia_80', tenant.id, { mes: e.mes, usadas: e.usadas, cupo: e.cupo }).catch(() => {});
+  }
+}
+
+/** ¿Puede hacer otra llamada a la IA? */
 async function puedeGastar(tenant = currentTenant()) {
   if (!tenant) return true;
-  const tope = topeUsd(tenant);
-  if (!tope) return true;
-  const gastado = await gastadoMes(tenant);
-  if (gastado < tope) return true;
-  const clave = `${tenant.id}:${mesDe(tenant)}`;
-  if (!avisados.has(clave)) {
-    avisados.add(clave);
-    console.warn(`[uso-ia] ${tenant.slug} llegó al tope de IA del mes (${gastado.toFixed(2)} / ${tope} USD)`);
-    auditarSistema('tope_ia_alcanzado', tenant.id, { gastado_usd: Number(gastado.toFixed(4)), tope_usd: tope }).catch(() => {});
+  return (await motivoBloqueo(tenant)) === null;
+}
+
+/** null si puede responder; si no, el motivo (apagada | cupo | tope_global | tope_usd). */
+async function motivoBloqueo(tenant = currentTenant()) {
+  if (!tenant) return null;
+  try {
+    const e = await estado(tenant);
+    return e.motivo;
+  } catch (err) {
+    // Si no se puede medir, no se corta la atención
+    console.error(`[uso-ia] no se pudo calcular el cupo de ${tenant.slug}:`, err.message);
+    return null;
   }
-  return false;
 }
 
 /** Suma una llamada. Nunca tira: medir no puede romper al agente ni al bot. */
@@ -94,6 +243,14 @@ async function registrar({ tenant = currentTenant(), origen = 'agente', modelo, 
         Math.max(0, Math.round(entrada)), Math.max(0, Math.round(salida)), usd]);
   } catch (e) {
     console.error(`[uso-ia] no se pudo registrar (${tenant.slug}):`, e.message);
+    return;
+  }
+  try {
+    const e = await estado(tenant, { fresco: true });
+    await revisarUmbrales(tenant, e);
+    await avisarTopeGlobal(await global());
+  } catch (e) {
+    console.error(`[uso-ia] avisos de ${tenant.slug}:`, e.message);
   }
 }
 
@@ -108,12 +265,15 @@ async function resumenMes(tenant, mes = mesDe(tenant)) {
     usd: a.usd + Number(r.costo_usd),
   }), { llamadas: 0, entrada: 0, salida: 0, usd: 0 });
   const tope = topeUsd(tenant);
+  const e = mes === mesDe(tenant) ? await estado(tenant) : null;
   return {
+    ...(e || {}),
     mes,
     gastado_usd: Number(total.usd.toFixed(4)),
     tope_usd: tope,
-    porcentaje: tope ? Math.min(100, Math.round((total.usd / tope) * 100)) : null,
-    bloqueado: !!tope && total.usd >= tope,
+    porcentaje: e ? e.porcentaje : null, // del cupo de respuestas
+    porcentaje_usd: tope ? Math.min(100, Math.round((total.usd / tope) * 100)) : null,
+    bloqueado: e ? !e.permitido : (!!tope && total.usd >= tope),
     llamadas: total.llamadas,
     tokens_entrada: total.entrada,
     tokens_salida: total.salida,
@@ -133,4 +293,6 @@ async function usoTodos(mes) {
   }]));
 }
 
-module.exports = { registrar, resumenMes, usoTodos, puedeGastar, topeUsd, costo, precioModelo, mesDe };
+module.exports = {
+  registrar, resumenMes, usoTodos, puedeGastar, motivoBloqueo, estado, global, avisarTopeGlobal, topeUsd, costo, precioModelo, mesDe, MOTIVOS,
+};

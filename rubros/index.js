@@ -494,6 +494,6 @@ function etapasPorTipo(crm, ...tipos) {
 }
 
 module.exports = {
-  RUBROS, RUBRO_DEFAULT, COLORES, TIPOS_ETAPA, TIPOS_CAMPO, COLUMNAS_LEAD, SECCIONES, ETAPAS_SISTEMA,
+  RUBROS, RUBRO_DEFAULT, COLORES, TIPOS_ETAPA, TIPOS_CAMPO, COLUMNAS_LEAD, SECCIONES, SECCIONES_PRIVADAS, ETAPAS_SISTEMA,
   listaRubros, plantilla, modulosRubro, fuenteEntrada, configCrm, configCrmPublica, mergeCrm, completar, etapasPorTipo,
 };

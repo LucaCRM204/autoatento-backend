@@ -157,6 +157,7 @@ if (usersRouter) app.use('/api/users', authenticateToken, usersRouter);
 
 // Configuración del CRM del tenant (rubro, etapas, campos, etiquetas, prompts, marca)
 app.use('/api/configuracion', require('./routes/configuracion'));
+app.use('/api/ia', require('./routes/ia')); // consumo de IA y pedidos de más respuestas (dueño/admin)
 
 // Tareas que supervisores/gerentes asignan a vendedores
 app.use('/api/tareas', requireModulo('asignar_tareas'), require('./routes/tareas'));

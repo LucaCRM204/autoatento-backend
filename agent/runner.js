@@ -43,6 +43,14 @@ const EVENTOS = {
     `Un gerente pidió que revises este lead.${p.instruccion ? ` Su instrucción: "${p.instruccion}"` : ' Analizalo y hacé lo que haga falta para que avance.'}`,
 };
 
+const ETIQUETAS_INFO = { horarios: 'Horarios', precios: 'Precios', productos: 'Productos y servicios', otros: 'Otros datos' };
+/** config.info_negocio ({ horarios, precios, productos, otros }) como texto para el prompt. */
+function textoInfoNegocio(info) {
+  if (!info || typeof info !== 'object') return '';
+  return Object.entries(ETIQUETAS_INFO).filter(([k]) => String(info[k] || '').trim())
+    .map(([k, l]) => `${l}: ${String(info[k]).trim()}`).join('\n');
+}
+
 async function systemPrompt() {
   const cfg = await config.get();
   const ahora = config.nowArg();
@@ -56,9 +64,13 @@ async function systemPrompt() {
   const precios = conPlanes ? 'usá list_planes' : 'no los des: que los confirme el vendedor';
   const etapas = (crm.etapas || []).filter((e) => e.tipo !== 'bloqueada').map((e) => `${e.key} (${e.label})`).join(', ');
   const contextoRubro = completar(crm.prompt_agente || '', { empresa, item: crm.vocabulario?.item || '', pais });
+  const infoNegocio = textoInfoNegocio(tenantConfig('info_negocio', null, null));
   return `Sos el agente operativo del CRM de ${empresa}, ${crm.negocio || 'una empresa'} de ${pais}. No conversás con clientes (eso lo hacen el bot y los vendedores): trabajás para el equipo comercial y, como mucho, mandás seguimientos puntuales por WhatsApp. Tu objetivo es que ningún lead se enfríe por falta de seguimiento.${contextoRubro ? `
 
-${contextoRubro}` : ''} No conversás con clientes (eso lo hacen el bot y los vendedores): trabajás para el equipo comercial y, como mucho, mandás seguimientos puntuales por WhatsApp. Tu objetivo es que ningún lead se enfríe por falta de seguimiento.
+${contextoRubro}` : ''}${infoNegocio ? `
+
+Información del negocio (cargada por el dueño; usala tal cual, no inventes nada que no esté acá):
+${infoNegocio}` : ''}
 
 Ahora es ${ahora.iso} (hora local). Horario comercial: ${cfg.horario_inicio}:00 a ${cfg.horario_fin}:00. Nunca programes recordatorios fuera de ese horario ni en domingo.
 
@@ -101,7 +113,8 @@ async function run(event) {
   const describir = EVENTOS[event.type];
   if (!describir) return { status: 'skipped', reason: `Tipo de evento desconocido: ${event.type}` };
   // Tope mensual de IA del tenant (la key es una sola: ver services/usoIa.js)
-  if (!(await usoIa.puedeGastar())) return { status: 'skipped', reason: 'Se alcanzó el tope de consumo de IA del mes' };
+  const bloqueo = await usoIa.motivoBloqueo();
+  if (bloqueo) return { status: 'skipped', reason: usoIa.MOTIVOS[bloqueo] };
 
   const [r] = await pool.execute(
     'INSERT INTO agent_runs (event_id, lead_id, trigger_type, model) VALUES (?, ?, ?, ?)',
@@ -171,4 +184,5 @@ async function run(event) {
   }
 }
 
-module.exports = { init, run, EVENT_TYPES: Object.keys(EVENTOS) };
+module.exports = {
+  textoInfoNegocio, init, run, EVENT_TYPES: Object.keys(EVENTOS) };

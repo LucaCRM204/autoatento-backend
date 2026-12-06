@@ -838,6 +838,13 @@ router.put('/:id', authenticateToken, async (req, res) => {
       values.push(camposNuevos ? JSON.stringify(camposNuevos) : null);
     }
 
+    // "Para atender" (derivado por el bot): se limpia al marcarlo atendido o al moverlo de etapa
+    const atendido = updates.atender_humano === false || updates.atender_humano === 0 ||
+      (updates.estado && updates.estado !== leadActual.estado);
+    if (Number(leadActual.atender_humano) === 1 && atendido) {
+      setClause.push('atender_humano = 0', 'atender_motivo = NULL', 'atender_desde = NULL');
+    }
+
     if (setClause.length === 0) {
       // Nada cambió: no es un error
       return res.json({ ok: true, lead: mapLead(leadActual) });

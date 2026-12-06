@@ -31,7 +31,7 @@ const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([
 const CONFIG_KEYS = [
   'timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url',
   'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
-  'rubro', 'crm', 'ia_tope_usd',
+  'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos',
   ...SECRET_KEYS,
 ];
 const BRANDING_KEYS = ['nombre', 'logo_url', 'favicon_url', 'color_primario'];
@@ -239,6 +239,21 @@ function validarValorConfig(k, v) {
     case 'ia_tope_usd':
       if (typeof v !== 'number' || !(v >= 0) || v > 100000) fail('ia_tope_usd tiene que ser un monto en dólares (0 = sin IA de la plataforma)');
       break;
+    case 'ia_activa':
+    case 'leads_publicos':
+      if (typeof v !== 'boolean') fail(`${k} tiene que ser true o false`);
+      break;
+    case 'ia_respuestas_mes':
+      if (!Number.isInteger(v) || v < 0 || v > 1e7) fail('ia_respuestas_mes: un número entero entre 0 y 10.000.000 (vacío = el del plan)');
+      break;
+    case 'info_negocio': {
+      if (!v || typeof v !== 'object' || Array.isArray(v)) fail('info_negocio tiene que ser un objeto');
+      for (const [ik, iv] of Object.entries(v)) {
+        if (!['horarios', 'precios', 'productos', 'otros'].includes(ik)) fail(`info_negocio.${ik}: campo desconocido`);
+        if (typeof iv !== 'string' || iv.length > 4000) fail(`info_negocio.${ik}: texto de hasta 4000 caracteres`);
+      }
+      break;
+    }
     case 'wa_bot_url':
       if (!/^https?:\/\/\S+$/.test(v)) fail('wa_bot_url tiene que ser una URL http(s)');
       break;

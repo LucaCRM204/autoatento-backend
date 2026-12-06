@@ -44,21 +44,28 @@ const VALIDATORS = {
 const pool = require('../db');
 const { perTenant } = require('../tenancy/state');
 const { nowInTz } = require('../tenancy/time');
+const { currentTenant } = require('../tenancy/context');
 
 const cacheDe = perTenant('agent.config', () => ({ value: null, at: 0 }));
 const TTL = 15 * 1000;
 
 function init() { /* compatibilidad: ya no hace falta pasar el pool */ }
 
+/** La IA del tenant la prende o apaga el superadmin (tenants.config.ia_activa): apagada = modo off. */
+function conInterruptor(cfg) {
+  const apagada = currentTenant()?.config?.ia_activa === false;
+  return apagada ? { ...cfg, mode: 'off', apagada_por_plataforma: true } : { ...cfg, apagada_por_plataforma: false };
+}
+
 async function get() {
   const c = cacheDe();
-  if (c.value && Date.now() - c.at < TTL) return c.value;
+  if (c.value && Date.now() - c.at < TTL) return conInterruptor(c.value);
   const [rows] = await pool.query('SELECT k, v FROM agent_config');
   const cfg = { ...DEFAULTS };
   for (const r of rows) if (r.k in DEFAULTS && r.v !== null) cfg[r.k] = r.v;
   c.value = parse(cfg);
   c.at = Date.now();
-  return c.value;
+  return conInterruptor(c.value);
 }
 
 function parse(raw) {

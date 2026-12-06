@@ -52,8 +52,11 @@ function vista(req, tenant) {
 
 router.get('/', authenticateToken, async (req, res) => {
   const out = vista(req, req.tenant);
-  // Consumo de IA del mes (solo dueño/admin): tokens y costo estimado
-  if (esAdmin(req)) out.ia = await require('../services/usoIa').resumenMes(req.tenant).catch(() => null);
+  // Respuestas de IA del mes (solo dueño/admin). El costo en USD lo ve solo el superadmin.
+  if (esAdmin(req)) {
+    const e = await require('../services/usoIa').estado(req.tenant).catch(() => null);
+    out.ia = e && { activa: e.activa, mes: e.mes, cupo: e.cupo, usadas: e.usadas, extra: e.extra, porcentaje: e.porcentaje, permitido: e.permitido, motivo: e.motivo };
+  }
   res.json(out);
 });
 
@@ -67,6 +70,12 @@ router.put('/crm', authenticateToken, soloAdmin, async (req, res) => {
     const cambios = req.body || {};
     const secciones = Object.keys(cambios);
     if (!secciones.length) return res.status(400).json({ ok: false, error: 'Nada para guardar' });
+    // Los prompts del bot y del agente los configura PymeAtenta (panel superadmin).
+    // El dueño carga la información de su negocio en /api/ia/negocio.
+    const privadas = secciones.filter((s) => rubros.SECCIONES_PRIVADAS.includes(s));
+    if (privadas.length) {
+      return res.status(403).json({ ok: false, error: 'Los prompts de la IA los configura PymeAtenta. Cargá precios, horarios y productos en Información del negocio.' });
+    }
     await actualizarTenant(req.tenant.id, { config: { crm: cambios } });
     await auditarUsuario(req, 'config_crm', {
       secciones: secciones.map((s) => (cambios[s] === null ? `${s} (plantilla)` : s)),

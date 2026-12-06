@@ -46,6 +46,8 @@ const { tenantConfig, resolverMarca, crmTenant } = require('../tenancy/settings'
 const { fuenteEntrada, completar } = require('../rubros');
 const camposLead = require('../utils/camposLead');
 const usoIa = require('../services/usoIa');
+const ajustes = require('../services/ajustes');
+const derivacion = require('../services/derivacion');
 const router = express.Router();
 
 // Round-robin parejo de emergencia, para cuando no hay ningún equipo
@@ -388,20 +390,41 @@ router.get('/bot-config', intakeAuth, (req, res) => {
     etiquetas: crm.etiquetas,
     fuente: fuenteEntrada(crm, 'bot'),
     marcas: tenantConfig('marcas', null, null),
+    // Lo que carga el dueño en Configuración > Información del negocio (precios, horarios, productos)
+    info_negocio: tenantConfig('info_negocio', null, null),
+    // Lo decide el superadmin: si la IA está prendida y con qué modelo (null = el default del bot)
+    ia: { activa: tenant.config?.ia_activa !== false, modelo: tenant.config?.agent_model || null },
   });
 });
 
 // ========================================
 // Consumo de IA del bot de WhatsApp (la key de OpenAI es una sola)
-//   GET  /api/webhooks/uso-ia   -> { permitido, gastado_usd, tope_usd }  (el bot
-//                                  lo consulta antes de responder con IA)
-//   POST /api/webhooks/uso-ia   { modelo, tokens_entrada, tokens_salida }
+//   GET  /api/webhooks/uso-ia   -> { permitido, motivo, mensaje_derivacion, cupo, usadas, ... }
+//                                  El bot lo consulta ANTES de responder con IA.
+//                                  Si permitido = false: manda mensaje_derivacion al
+//                                  cliente y llama a POST /derivar (nunca lo deja sin respuesta).
+//   POST /api/webhooks/uso-ia   { modelo, tokens_entrada, tokens_salida }  después de cada respuesta
+//   POST /api/webhooks/derivar  { telefono, nombre?, motivo?, contexto?, ultimo_mensaje? }
 // ========================================
+async function estadoBot(tenant) {
+  const e = await usoIa.estado(tenant);
+  return {
+    permitido: e.permitido,
+    motivo: e.motivo,
+    mensaje_derivacion: e.permitido ? null : await ajustes.get('ia_mensaje_derivacion'),
+    cupo: e.cupo,
+    usadas: e.usadas,
+    restantes: e.restantes,
+    gastado_usd: e.gastado_usd,
+    tope_usd: e.tope_usd,
+    mes: e.mes,
+  };
+}
+
 router.get('/uso-ia', intakeAuth, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
-    const r = await usoIa.resumenMes(req.tenant);
-    res.set('Cache-Control', 'no-store');
-    res.json({ ok: true, permitido: !r.bloqueado, gastado_usd: r.gastado_usd, tope_usd: r.tope_usd, mes: r.mes });
+    res.json({ ok: true, ...(await estadoBot(req.tenant)) });
   } catch (e) {
     console.error('[webhooks] uso-ia GET:', e.message);
     // Si no se puede medir, no se corta la atención al cliente
@@ -417,8 +440,23 @@ router.post('/uso-ia', intakeAuth, async (req, res) => {
     return res.status(400).json({ ok: false, error: 'Mandá modelo, tokens_entrada y tokens_salida' });
   }
   await usoIa.registrar({ tenant: req.tenant, origen: 'bot', modelo: String(modelo), entrada: ent, salida: sal });
-  const r = await usoIa.resumenMes(req.tenant).catch(() => null);
-  res.json({ ok: true, permitido: r ? !r.bloqueado : true });
+  const r = await estadoBot(req.tenant).catch(() => null);
+  res.json({ ok: true, ...(r || { permitido: true }) });
+});
+
+router.post('/derivar', intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const r = await derivacion.derivarAHumano({
+      telefono: b.telefono, nombre: b.nombre, motivo: b.motivo, contexto: b.contexto, ultimo_mensaje: b.ultimo_mensaje,
+    });
+    console.log(`[derivar] ${req.tenant.slug}: lead #${r.lead.id} -> usuario ${r.asignado_a ?? 'sin asignar'} (${b.motivo || 'pedido_bot'})`);
+    res.json({ ok: true, lead_id: r.lead.id, creado: r.creado, asignado_a: r.asignado_a, mensaje: r.mensaje });
+  } catch (e) {
+    if (e.status) return res.status(e.status).json({ ok: false, error: e.message });
+    console.error('[webhooks] derivar:', e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo derivar el lead', mensaje: await ajustes.get('ia_mensaje_derivacion').catch(() => null) });
+  }
 });
 
 router.get('/health', (req, res) => {
