@@ -72,27 +72,26 @@ router.get('/:id/ficha', authenticateToken, async (req, res) => {
     const crm = crmTenant();
     const etapa = (k) => crm.etapas.find((e) => e.key === k)?.label || k;
 
-    const [[vend]] = lead.assigned_to
-      ? await pool.execute('SELECT id, name, role, active FROM users WHERE id = ?', [lead.assigned_to])
-      : [[null]];
-    const [[creador]] = lead.created_by
-      ? await pool.execute('SELECT name FROM users WHERE id = ?', [lead.created_by])
-      : [[null]];
-
-    const [historial] = await pool.execute(
-      'SELECT id, action, field_name, old_value, new_value, user_name, created_at FROM lead_history WHERE lead_id = ? ORDER BY id DESC LIMIT 300', [lead.id]);
-    const [notas] = await pool.execute(
-      'SELECT id, texto, usuario, user_id, timestamp FROM notas_internas WHERE lead_id = ? ORDER BY id DESC LIMIT 200', [lead.id]);
-    const [recordatorios] = await pool.execute(
-      `SELECT r.id, DATE_FORMAT(r.fecha, '%Y-%m-%d') AS fecha, TIME_FORMAT(r.hora, '%H:%i') AS hora, r.descripcion,
-              r.completado, r.created_at, u.name AS creado_por
-         FROM recordatorios r LEFT JOIN users u ON u.id = r.created_by
-        WHERE r.lead_id = ? ORDER BY r.fecha DESC, r.hora DESC LIMIT 100`, [lead.id]);
+    // Todo en paralelo: es una sola pantalla y cada consulta es independiente
     const k = clave(lead.telefono);
-    const [mensajes] = await pool.execute(
-      `SELECT id, direction, sent_by, message, media_type, media_url, timestamp, created_at
-         FROM wa_messages WHERE lead_id = ? ${k.length >= 8 ? 'OR phone LIKE ?' : ''}
-        ORDER BY id DESC LIMIT 500`, k.length >= 8 ? [lead.id, `%${k}`] : [lead.id]);
+    const [[[vend]], [[creador]], [historial], [notas], [recordatorios], [mensajes], datosOrigen] = await Promise.all([
+      lead.assigned_to ? pool.execute('SELECT id, name, role, active FROM users WHERE id = ?', [lead.assigned_to]) : [[null]],
+      lead.created_by ? pool.execute('SELECT name FROM users WHERE id = ?', [lead.created_by]) : [[null]],
+      pool.execute(
+        'SELECT id, action, field_name, old_value, new_value, user_name, created_at FROM lead_history WHERE lead_id = ? ORDER BY id DESC LIMIT 300', [lead.id]),
+      pool.execute(
+        'SELECT id, texto, usuario, user_id, timestamp FROM notas_internas WHERE lead_id = ? ORDER BY id DESC LIMIT 200', [lead.id]),
+      pool.execute(
+        `SELECT r.id, DATE_FORMAT(r.fecha, '%Y-%m-%d') AS fecha, TIME_FORMAT(r.hora, '%H:%i') AS hora, r.descripcion,
+                r.completado, r.created_at, u.name AS creado_por
+           FROM recordatorios r LEFT JOIN users u ON u.id = r.created_by
+          WHERE r.lead_id = ? ORDER BY r.fecha DESC, r.hora DESC LIMIT 100`, [lead.id]),
+      pool.execute(
+        `SELECT id, direction, sent_by, message, media_type, media_url, timestamp, created_at
+           FROM wa_messages WHERE lead_id = ? ${k.length >= 8 ? 'OR phone LIKE ?' : ''}
+          ORDER BY id DESC LIMIT 500`, k.length >= 8 ? [lead.id, `%${k}`] : [lead.id]),
+      origen.deLead(lead),
+    ]);
     mensajes.reverse();
 
     // Línea de tiempo: cambios de etapa, reasignaciones, notas, recordatorios y mensajes
@@ -139,7 +138,7 @@ router.get('/:id/ficha', authenticateToken, async (req, res) => {
         vendedor_activo: vend ? !!vend.active : null,
         creado_por_nombre: creador?.name || null,
       },
-      origen: await origen.deLead(lead),
+      origen: datosOrigen,
       ultima_actividad: ultimaActividad,
       eventos,
       notas,
