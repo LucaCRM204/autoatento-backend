@@ -30,8 +30,8 @@ function tenantServerUrl() {
 }
 
 /**
- * Dominio base de los subdominios automáticos: con BASE_DOMAIN=autoatento.com.ar,
- * <slug>.autoatento.com.ar resuelve el tenant por slug sin cargarlo en "dominios".
+ * Dominio base de los subdominios automáticos: con BASE_DOMAIN=pymeatenta.com.ar,
+ * <slug>.pymeatenta.com.ar resuelve el tenant por slug sin cargarlo en "dominios".
  * Se normaliza: minúsculas, sin "*." ni puntos sobrantes ni esquema.
  */
 const BASE_DOMAIN = String(process.env.BASE_DOMAIN || '').trim().toLowerCase()

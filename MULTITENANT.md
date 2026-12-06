@@ -1,4 +1,4 @@
-# AutoAtento — arquitectura multi-tenant
+# PymeAtenta — arquitectura multi-tenant
 
 Un solo backend y un solo frontend para todos los clientes (tenants), con
 **una base de datos por tenant**. Las queries de las rutas no cambian: cada
@@ -74,18 +74,18 @@ Después:
 
 - Sin tenant → **400** `Falta el tenant`.
 - Inexistente o en estado `baja` → **404** `Tenant inexistente`.
-- `suspendido` → **402** `{ error: 'Cuenta suspendida, contactá a AutoAtento' }`.
+- `suspendido` → **402** `{ error: 'Cuenta suspendida, contactá a PymeAtenta' }`.
 - Si el request trae un JWT nuestro (header `Authorization` o cookie `session_<slug>`), su `tid` tiene que ser el id del tenant. Si no coincide o no tiene `tid` → **401**.
 
 Las únicas rutas sin tenant son `/api/health`, `/api/public/*` y `/api/superadmin/*`.
 
 **`GET /api/public/tenant?host=<hostname>`** (o `?slug=`):
-- **Devuelve:** `slug`, `nombre`, `estado`, `branding` (si no hay nombre cargado, usa "AutoAtento"), `modulos` y la config no sensible (`timezone`, `pais`, `prefijo_telefonico`, `moneda`, `wa_bot_url`, `marcas`, `marca_default`). Nunca devuelve credenciales.
+- **Devuelve:** `slug`, `nombre`, `estado`, `branding` (si no hay nombre cargado, usa "PymeAtenta"), `modulos` y la config no sensible (`timezone`, `pais`, `prefijo_telefonico`, `moneda`, `wa_bot_url`, `marcas`, `marca_default`). Nunca devuelve credenciales.
 - **Caché:** va con `Cache-Control: no-cache` (el navegador revalida con ETag), así los cambios del panel se ven enseguida.
 
 **Cómo se resuelve el host** (`registry.getByHost`, en ese orden):
 1. **Dominio propio** cargado en `tenants.dominios` (ej. `crm5alluma.com.ar`), con o sin `www.`.
-2. **Subdominio automático** `<slug>.<BASE_DOMAIN>` (ej. `demo-norte.autoatento.com.ar`): no se carga en ningún lado, alcanza con que exista el tenant. Un solo nivel (`a.b.autoatento.com.ar` no resuelve). Sin `BASE_DOMAIN` no hay subdominios automáticos.
+2. **Subdominio automático** `<slug>.<BASE_DOMAIN>` (ej. `demo-norte.pymeatenta.com.ar`): no se carga en ningún lado, alcanza con que exista el tenant. Un solo nivel (`a.b.pymeatenta.com.ar` no resuelve). Sin `BASE_DOMAIN` no hay subdominios automáticos.
 3. **Desarrollo:** fuera de `NODE_ENV=production`, también `<slug>.localhost`.
 4. **No son tenants** (404): el dominio base, `www.<base>` y los subdominios reservados (`www`, `api`, `app`, `admin`, `superadmin`, `panel`, `mail`, ...; la lista está en `tenancy/subdominios.js`).
 
@@ -112,7 +112,7 @@ Ver `control/schema.sql`.
   - `plan`: `esencial` / `pro` / `arm`;
   - `db_url_cifrada`;
   - `dominios`, `modulos`, `branding` y `config` (JSON).
-- **`superadmins`:** usuarios del panel de AutoAtento (sección 10).
+- **`superadmins`:** usuarios del panel de PymeAtenta (sección 10).
 - **`uso_mensual`:** `(tenant_id, mes)` → usuarios activos y leads ingresados (sección 11).
 - **`audit_log`:** acciones de superadmins, incluido "entrar como owner".
 
@@ -274,7 +274,7 @@ Un solo build (`autoatento-frontend`) para todos los clientes:
 | `src/tenant/TenantContext.tsx` | Al cargar: `GET /api/public/tenant?host=<hostname>` (en localhost, `?tenant=` o `VITE_DEV_TENANT`). Pone título, favicon y color primario (`--color-primario`). Muestra "Cuenta no encontrada" o "Cuenta suspendida" si corresponde. Expone `useTenant()` → `{ tenant, modulo(m), nombreMarca }` |
 | `src/tenant/store.ts` | Tenant accesible fuera de React: `X-Tenant` en `api.ts`, `api/client.ts` y los `fetch` directos (`CallPanel`, `DistribucionLeads`, `LeadAcceptanceModal`) |
 | `src/hooks/useRealtime.ts` | El handshake lleva el slug. Escucha `tenant:estado` y se reconecta cuando cambia el token |
-| `src/CRM.tsx` | Cambios puntuales: branding en login y menú, "Powered by AutoAtento", menú, secciones y botones según módulos, bot desde `config.wa_bot_url`, plantillas de WhatsApp con el nombre del tenant |
+| `src/CRM.tsx` | Cambios puntuales: branding en login y menú, "Powered by PymeAtenta", menú, secciones y botones según módulos, bot desde `config.wa_bot_url`, plantillas de WhatsApp con el nombre del tenant |
 | `src/superadmin/` | Panel `/superadmin` (sección 10) |
 | `vercel.json` | Rewrite SPA: todas las rutas sirven `index.html` (para `/superadmin`) |
 
@@ -297,47 +297,47 @@ Un solo build (`autoatento-frontend`) para todos los clientes:
    - `VITE_API_URL=https://<backend>/api`.
    - No cargar `VITE_DEV_TENANT`.
 3. **Dominios** (*Settings → Domains*):
-   - Agregar el dominio de cada cliente (ej. `crm5alluma.com.ar`) y el del panel (`app.autoatento.com.ar`, o el wildcard `*.autoatento.com.ar`: ver abajo).
+   - Agregar el dominio de cada cliente (ej. `crm5alluma.com.ar`) y el del panel (`app.pymeatenta.com.ar`, o el wildcard `*.pymeatenta.com.ar`: ver abajo).
    - **Todos apuntan al mismo proyecto**; no hace falta un proyecto por cliente.
 4. **DNS de cada cliente:** cargar los registros que muestra Vercel al agregar el dominio:
    - **Dominio raíz** (`cliente.com.ar`): registro `A` a la IP que indique Vercel (hoy `76.76.21.21`).
    - **Subdominio** (`crm.cliente.com.ar`): `CNAME` a `cname.vercel-dns.com`.
    - El certificado HTTPS lo emite Vercel solo.
 5. **`www`:** si el cliente usa `www.`, agregarlo también en Vercel con *Redirect* al dominio principal. El front normaliza `www.`, pero conviene un solo host.
-6. **Registrar el dominio en el tenant:** en el panel, *General → Dominios propios*, cargar exactamente el mismo host. Sin eso el CRM muestra "Cuenta no encontrada". (Los subdominios `<slug>.autoatento.com.ar` no se cargan: ver abajo.)
-7. **Panel:** se entra por `https://app.autoatento.com.ar/superadmin`. Cualquier dominio del proyecto sirve, porque `/superadmin` no depende del tenant.
+6. **Registrar el dominio en el tenant:** en el panel, *General → Dominios propios*, cargar exactamente el mismo host. Sin eso el CRM muestra "Cuenta no encontrada". (Los subdominios `<slug>.pymeatenta.com.ar` no se cargan: ver abajo.)
+7. **Panel:** se entra por `https://app.pymeatenta.com.ar/superadmin`. Cualquier dominio del proyecto sirve, porque `/superadmin` no depende del tenant.
 8. **Deploys de preview** (`*.vercel.app`): no son dominios de ningún tenant y muestran "Cuenta no encontrada". Para probar un tenant en preview, agregar temporalmente el host de preview a sus dominios.
 9. **Backend:** no hace falta tocar nada al sumar un dominio. CORS acepta cualquier origen con credenciales y el tenant sale del dominio. Si en el futuro se restringe CORS, hay que sumar cada dominio.
 
-Agregar un cliente nuevo: alta en el panel y listo, entra por `https://<slug>.autoatento.com.ar` (con el wildcard de abajo ya configurado). Si además quiere su dominio propio: cargarlo en el panel → agregarlo en Vercel → DNS del cliente. No hay redeploy.
+Agregar un cliente nuevo: alta en el panel y listo, entra por `https://<slug>.pymeatenta.com.ar` (con el wildcard de abajo ya configurado). Si además quiere su dominio propio: cargarlo en el panel → agregarlo en Vercel → DNS del cliente. No hay redeploy.
 
-### Subdominios automáticos: wildcard `*.autoatento.com.ar` en Vercel
+### Subdominios automáticos: wildcard `*.pymeatenta.com.ar` en Vercel
 
-Se configura **una sola vez**. Después, cada tenant nuevo tiene `https://<slug>.autoatento.com.ar` con HTTPS sin tocar Vercel ni el DNS.
+Se configura **una sola vez**. Después, cada tenant nuevo tiene `https://<slug>.pymeatenta.com.ar` con HTTPS sin tocar Vercel ni el DNS.
 
-**Requisito de Vercel:** un dominio wildcard solo se puede verificar y certificar si **el DNS de `autoatento.com.ar` lo maneja Vercel** (método de nameservers). El certificado `*.autoatento.com.ar` sale por desafío DNS-01, y para eso Vercel tiene que poder escribir registros en la zona. Con un `CNAME` suelto no alcanza.
+**Requisito de Vercel:** un dominio wildcard solo se puede verificar y certificar si **el DNS de `pymeatenta.com.ar` lo maneja Vercel** (método de nameservers). El certificado `*.pymeatenta.com.ar` sale por desafío DNS-01, y para eso Vercel tiene que poder escribir registros en la zona. Con un `CNAME` suelto no alcanza.
 
-1. **Antes de mover el DNS, inventario de la zona actual.** En el proveedor de DNS de hoy, anotar todos los registros de `autoatento.com.ar`: `MX` y `TXT` (mail, SPF, DKIM, verificaciones de Google, etc.), el `CNAME` del backend (`api`) y cualquier otro. Si no se recrean en Vercel, **se corta el mail**.
-2. **Vercel → *Domains*** (del equipo, no del proyecto) → *Add* `autoatento.com.ar`. Vercel muestra sus nameservers: `ns1.vercel-dns.com` y `ns2.vercel-dns.com`.
-3. **Recrear los registros del paso 1** en *Domains → autoatento.com.ar → DNS Records*. En particular:
-   - `api` → `CNAME` al destino que indica Railway para el dominio propio del backend. Un registro explícito le gana al wildcard, así que `api.autoatento.com.ar` sigue yendo a Railway (y Railway emite su propio certificado).
+1. **Antes de mover el DNS, inventario de la zona actual.** En el proveedor de DNS de hoy, anotar todos los registros de `pymeatenta.com.ar`: `MX` y `TXT` (mail, SPF, DKIM, verificaciones de Google, etc.), el `CNAME` del backend (`api`) y cualquier otro. Si no se recrean en Vercel, **se corta el mail**.
+2. **Vercel → *Domains*** (del equipo, no del proyecto) → *Add* `pymeatenta.com.ar`. Vercel muestra sus nameservers: `ns1.vercel-dns.com` y `ns2.vercel-dns.com`.
+3. **Recrear los registros del paso 1** en *Domains → pymeatenta.com.ar → DNS Records*. En particular:
+   - `api` → `CNAME` al destino que indica Railway para el dominio propio del backend. Un registro explícito le gana al wildcard, así que `api.pymeatenta.com.ar` sigue yendo a Railway (y Railway emite su propio certificado).
    - `MX` / `TXT` del mail, tal cual estaban.
-4. **NIC Argentina** (`.com.ar`): en nic.ar → *Mis dominios → autoatento.com.ar → Delegaciones*, reemplazar los DNS actuales por `ns1.vercel-dns.com` y `ns2.vercel-dns.com`. La propagación puede tardar unas horas; mientras tanto conviven los DNS viejos y los nuevos (por eso el paso 3 va antes).
-5. **Proyecto `autoatento-frontend` → *Settings → Domains → Add*** `*.autoatento.com.ar`. Con los nameservers ya en Vercel, lo verifica solo y emite el certificado wildcard (Let's Encrypt). La renovación también es automática.
-6. **Panel:** agregar `app.autoatento.com.ar` al mismo proyecto (o usar cualquier subdominio) y entrar por `https://app.autoatento.com.ar/superadmin`. `app` es un slug reservado: la raíz de ese host dice "Cuenta no encontrada", pero `/superadmin` no depende del tenant.
-7. **Backend (Railway):** variable `BASE_DOMAIN=autoatento.com.ar` y redeploy. Sin esa variable el backend no resuelve los subdominios (responde "Cuenta no encontrada").
+4. **NIC Argentina** (`.com.ar`): en nic.ar → *Mis dominios → pymeatenta.com.ar → Delegaciones*, reemplazar los DNS actuales por `ns1.vercel-dns.com` y `ns2.vercel-dns.com`. La propagación puede tardar unas horas; mientras tanto conviven los DNS viejos y los nuevos (por eso el paso 3 va antes).
+5. **Proyecto `autoatento-frontend` → *Settings → Domains → Add*** `*.pymeatenta.com.ar`. Con los nameservers ya en Vercel, lo verifica solo y emite el certificado wildcard (Let's Encrypt). La renovación también es automática.
+6. **Panel:** agregar `app.pymeatenta.com.ar` al mismo proyecto (o usar cualquier subdominio) y entrar por `https://app.pymeatenta.com.ar/superadmin`. `app` es un slug reservado: la raíz de ese host dice "Cuenta no encontrada", pero `/superadmin` no depende del tenant.
+7. **Backend (Railway):** variable `BASE_DOMAIN=pymeatenta.com.ar` y redeploy. Sin esa variable el backend no resuelve los subdominios (responde "Cuenta no encontrada").
 8. **Verificar:**
 
 ```powershell
-Resolve-DnsName demo.autoatento.com.ar                       # IPs de Vercel
-Invoke-RestMethod "https://api.autoatento.com.ar/api/public/tenant?host=demo.autoatento.com.ar"   # slug demo
+Resolve-DnsName demo.pymeatenta.com.ar                       # IPs de Vercel
+Invoke-RestMethod "https://api.pymeatenta.com.ar/api/public/tenant?host=demo.pymeatenta.com.ar"   # slug demo
 ```
 
-   Y en el navegador, `https://demo.autoatento.com.ar`: el candado tiene que mostrar un certificado para `*.autoatento.com.ar`.
+   Y en el navegador, `https://demo.pymeatenta.com.ar`: el candado tiene que mostrar un certificado para `*.pymeatenta.com.ar`.
 
 **Notas:**
-- El wildcard cubre un solo nivel: `demo.autoatento.com.ar` sí, `x.demo.autoatento.com.ar` no (el backend tampoco los acepta).
-- La raíz `autoatento.com.ar` y `www` no son tenants. Si hay una landing, va en otro proyecto de Vercel con esos dos dominios; el wildcard puede quedar en el proyecto del CRM.
+- El wildcard cubre un solo nivel: `demo.pymeatenta.com.ar` sí, `x.demo.pymeatenta.com.ar` no (el backend tampoco los acepta).
+- La raíz `pymeatenta.com.ar` y `www` no son tenants. Si hay una landing, va en otro proyecto de Vercel con esos dos dominios; el wildcard puede quedar en el proyecto del CRM.
 - **Si no se quiere mover el DNS a Vercel:** no hay wildcard. Se puede cargar cada subdominio a mano como un dominio más (un `CNAME` a `cname.vercel-dns.com` por cliente en el DNS actual + *Add* en Vercel); el backend lo resuelve igual por `BASE_DOMAIN`, sin cargarlo en el tenant.
 
 ## 8. Crear un tenant
@@ -460,14 +460,14 @@ Está pensado para celular primero.
 - **Sin `SUPERADMIN_JWT_SECRET`** (o igual a `JWT_SECRET`): responde 503.
 
 ```bash
-SUPERADMIN_PASSWORD='...' npm run superadmin:add -- --email vos@autoatento.com --nombre "Luca"
-npm run superadmin:add -- --email alguien@autoatento.com --desactivar
+SUPERADMIN_PASSWORD='...' npm run superadmin:add -- --email vos@pymeatenta.com.ar --nombre "Luca"
+npm run superadmin:add -- --email alguien@pymeatenta.com.ar --desactivar
 ```
 
 ```powershell
-$env:SUPERADMIN_PASSWORD='...'; npm.cmd run superadmin:add -- --email vos@autoatento.com --nombre "Luca"
+$env:SUPERADMIN_PASSWORD='...'; npm.cmd run superadmin:add -- --email vos@pymeatenta.com.ar --nombre "Luca"
 Remove-Item Env:SUPERADMIN_PASSWORD
-npm.cmd run superadmin:add -- --email alguien@autoatento.com --desactivar
+npm.cmd run superadmin:add -- --email alguien@pymeatenta.com.ar --desactivar
 ```
 
 | Ruta | Qué hace |
@@ -579,14 +579,14 @@ Usa `TENANT_DB_KEY_ANTERIOR` como key vieja y `TENANT_DB_KEY` como nueva.
 `npm test` (`npm.cmd test` en PowerShell) corre `test/aislamiento.test.js` con `node:test` + `supertest` + `socket.io-client`.
 
 **Entorno propio** (`testing/entorno.js`):
-- **Qué crea:** `crm_test_<run>_a` y `crm_test_<run>_b` (slugs `test-<run>-a` / `-b`), con migraciones, owner y datos marcados con el id de la corrida, más un superadmin `test-<run>@autoatento.test`.
-- **Limpieza:** borra todo eso al terminar, y al arrancar limpia restos de corridas cortadas (solo `crm_test_*`, tenants `test-*` y superadmins `test-*@autoatento.test`).
+- **Qué crea:** `crm_test_<run>_a` y `crm_test_<run>_b` (slugs `test-<run>-a` / `-b`), con migraciones, owner y datos marcados con el id de la corrida, más un superadmin `test-<run>@pymeatenta.test`.
+- **Limpieza:** borra todo eso al terminar, y al arrancar limpia restos de corridas cortadas (solo `crm_test_*`, tenants `test-*` y superadmins `test-*@pymeatenta.test`).
 - **No toca** `demo-norte` ni `demo-sur`.
 
 **Server real:** se levanta en un puerto libre con estas variables (solo para tests):
 - `TENANTS_SOLO_PREFIJO=test-<run>-`: las tareas en segundo plano procesan solo los tenants de la corrida, no los de `dev:seed`;
 - `ACCEPTANCE_CHECK_MS=2000`: el checker de aceptación corre cada 2 s en vez de 30 s;
-- `BASE_DOMAIN=autoatento.test`: para probar los subdominios automáticos;
+- `BASE_DOMAIN=pymeatenta.test`: para probar los subdominios automáticos;
 - (ya no hace falta `TZ`: ver "Fechas y zonas horarias" más abajo).
 
 **Qué cubre (61 tests):**
@@ -668,7 +668,7 @@ git ls-files | Select-String -Pattern '(^|/)\.env($|\.(?!example$))|\.sql\.gz$|\
 | `OPENAI_API_KEY` | la key de OpenAI | Key global del Agente IA (cada tenant puede tener la suya) |
 | `JWT_EXPIRES_IN` | `7d` | Opcional |
 | `AUTO_MIGRATE` | `0` | Las migraciones de clientes con datos se corren a mano (14.4) |
-| `BASE_DOMAIN` | `autoatento.com.ar` | Subdominios automáticos `<slug>.autoatento.com.ar` (wildcard en Vercel: sección 7) |
+| `BASE_DOMAIN` | `pymeatenta.com.ar` | Subdominios automáticos `<slug>.pymeatenta.com.ar` (wildcard en Vercel: sección 7) |
 
    Opcionales: `AGENT_PROVIDER`, `AGENT_MODEL`, `ANTHROPIC_API_KEY`, `AGENT_CONCURRENCY`, `TENANT_POOL_LIMIT` (default 2, ver sección 15), `TENANT_CACHE_TTL_MS`.
 
@@ -688,7 +688,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"   # TEN
 node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"   # JWT_SECRET / SUPERADMIN_JWT_SECRET
 ```
 
-4. **Dominio del backend.** En *Settings → Networking*, *Generate Domain* o un dominio propio (ej. `api.autoatento.com.ar`, con el `CNAME` que indique Railway; si el DNS ya está en Vercel, ese `CNAME` se carga ahí).
+4. **Dominio del backend.** En *Settings → Networking*, *Generate Domain* o un dominio propio (ej. `api.pymeatenta.com.ar`, con el `CNAME` que indique Railway; si el DNS ya está en Vercel, ese `CNAME` se carga ahí).
 5. **Primer deploy y verificación.**
    - Los logs tienen que mostrar `Base de control "autoatento_control" creada` y `Base de control OK`.
    - La prueba:
@@ -708,7 +708,7 @@ railway ssh             # abre una shell (sh) dentro del contenedor
 ```
 ```sh
 # dentro del contenedor:
-SUPERADMIN_PASSWORD='<contraseña de 12+ caracteres>' npm run superadmin:add -- --email <vos@autoatento.com> --nombre "Luca"
+SUPERADMIN_PASSWORD='<contraseña de 12+ caracteres>' npm run superadmin:add -- --email <vos@pymeatenta.com.ar> --nombre "Luca"
 exit
 ```
 
@@ -717,7 +717,7 @@ exit
 ```powershell
 $env:CONTROL_DB_URL = '<MYSQL_PUBLIC_URL de mysql-control, cambiando /railway por /autoatento_control>'
 $env:SUPERADMIN_PASSWORD = '<contraseña>'
-npm.cmd run superadmin:add -- --email <vos@autoatento.com> --nombre "Luca"
+npm.cmd run superadmin:add -- --email <vos@pymeatenta.com.ar> --nombre "Luca"
 Remove-Item Env:CONTROL_DB_URL, Env:SUPERADMIN_PASSWORD
 ```
 
@@ -727,13 +727,13 @@ Remove-Item Env:CONTROL_DB_URL, Env:SUPERADMIN_PASSWORD
 2. **Variables** (*Production* y *Preview*):
    - `VITE_API_URL=https://<backend>/api`.
    - Nada más; **no** cargar `VITE_DEV_TENANT`.
-3. **Deploy.** Configurar el wildcard `*.autoatento.com.ar` y `app.autoatento.com.ar` (sección 7, "Subdominios automáticos") y entrar a `https://app.autoatento.com.ar/superadmin` con el superadmin. Mientras el DNS no esté listo, el panel también anda en `https://<proyecto>.vercel.app/superadmin`.
+3. **Deploy.** Configurar el wildcard `*.pymeatenta.com.ar` y `app.pymeatenta.com.ar` (sección 7, "Subdominios automáticos") y entrar a `https://app.pymeatenta.com.ar/superadmin` con el superadmin. Mientras el DNS no esté listo, el panel también anda en `https://<proyecto>.vercel.app/superadmin`.
 4. **Dominios propios de clientes** (opcional, además del subdominio): ver la sección 7.
    - En Vercel: *Settings → Domains → Add*.
    - DNS del cliente: `A` a la IP que indique Vercel para un dominio raíz, o `CNAME` a `cname.vercel-dns.com` para un subdominio.
    - En el panel: el mismo host en *General → Dominios propios*.
 5. **Prueba de punta a punta con un tenant demo** (recomendado antes del Día D):
-   1. En el panel, *Nuevo tenant → Base nueva*: slug `demo`, sin dominios propios. El panel muestra la URL: `https://demo.autoatento.com.ar`.
+   1. En el panel, *Nuevo tenant → Base nueva*: slug `demo`, sin dominios propios. El panel muestra la URL: `https://demo.pymeatenta.com.ar`.
    2. Nada que agregar en Vercel: lo cubre el wildcard.
    3. Entrar con el owner y probar login, alta de lead, sockets y "entrar como owner".
 
@@ -763,7 +763,7 @@ npm.cmd run comparar-esquema -- --clon '<MYSQL_PUBLIC_URL de Fiat>' --referencia
 
 4. **Registrar el tenant** en el panel: *Nuevo tenant → Base existente*.
    - slug `fiat-autodelsol`, nombre `Auto del Sol Fiat`, plan, zona `America/Argentina/Buenos_Aires`;
-   - dominio propio: `crm5alluma.com.ar` (para probar antes del cambio de dominio está el subdominio automático `https://fiat-autodelsol.autoatento.com.ar`);
+   - dominio propio: `crm5alluma.com.ar` (para probar antes del cambio de dominio está el subdominio automático `https://fiat-autodelsol.pymeatenta.com.ar`);
    - marcas `fiat`;
    - URL del bot = `WA_BOT_URL` viejo (o `https://api.crmalluma.com.ar/wa-fiat`);
    - connection string = `MYSQL_PUBLIC_URL` de Fiat;
@@ -809,7 +809,7 @@ npm run migrate -- --tenant fiat-autodelsol --incluir-suspendidos
    - El viejo sigue atendiendo al front viejo mientras dure el cambio de dominio.
    - Sus otras tareas en segundo plano son inofensivas en paralelo: el reparto es idempotente y el checker no tiene ofertas.
 4. **Reactivar `fiat-autodelsol`** en el panel. Desde acá, el backend nuevo procesa a Fiat.
-5. **Prueba en el subdominio** `https://fiat-autodelsol.autoatento.com.ar` (no hace falta agregarlo en Vercel): login como owner, ver los leads de siempre, *Mi Equipo*, chat de WhatsApp de un lead, alertas. "Entrar como owner" desde el panel también abre el subdominio.
+5. **Prueba en el subdominio** `https://fiat-autodelsol.pymeatenta.com.ar` (no hace falta agregarlo en Vercel): login como owner, ver los leads de siempre, *Mi Equipo*, chat de WhatsApp de un lead, alertas. "Entrar como owner" desde el panel también abre el subdominio.
 6. **Apuntar `crm5alluma.com.ar` al proyecto nuevo de Vercel:**
    - **Si el proyecto viejo está en la misma cuenta o equipo de Vercel:** *proyecto viejo → Settings → Domains → Remove `crm5alluma.com.ar`*, y después *proyecto nuevo → Domains → Add `crm5alluma.com.ar`*. Si el DNS ya apunta a Vercel, no hay que tocar DNS y el cambio es inmediato.
    - **Si está en otra cuenta:** Vercel pide verificarlo con un registro TXT; después cambiar el DNS a lo que indique.
@@ -819,7 +819,7 @@ npm run migrate -- --tenant fiat-autodelsol --incluir-suspendidos
    - **Bot de WhatsApp** (`.env` del droplet): la URL del webhook del CRM pasa a `https://<backend>/api/t/fiat-autodelsol/webhooks/whatsapp-bot`; después reiniciar el bot (ej. `pm2 restart <bot-fiat>`). El bot sigue escribiendo en la misma base, sin cambios.
    - Mientras no se cambien, las URLs viejas siguen funcionando contra el backend viejo, en la misma base: no se pierden leads.
 8. **Checklist post-migración** (con dos navegadores: owner y un vendedor):
-   - [ ] `https://crm5alluma.com.ar` muestra el branding de Fiat y "Powered by AutoAtento".
+   - [ ] `https://crm5alluma.com.ar` muestra el branding de Fiat y "Powered by PymeAtenta".
    - [ ] Login de owner, gerente, supervisor y vendedor (todos tienen que volver a loguearse).
    - [ ] La cantidad de leads coincide con la del sistema viejo (filtros iguales).
    - [ ] Alta manual de un lead de prueba: le llega en vivo al otro navegador.
@@ -881,11 +881,11 @@ npm.cmd run comparar-esquema -- --clon '<MYSQL_PUBLIC_URL del clon>' --referenci
 | Estados, fuentes o roles en uso que el CRM base no conoce | Estados y fuentes en el front (`CRM.tsx`) o como config del tenant; nunca hardcodeados a un cliente |
 | Marcas en uso | Cargar `config.marcas` y `marca_default` del tenant |
 
-**Código (manual, comparando el repo del clon contra `fiat-autodelsol-crm-backend`/`-react` en el commit desde el que se copió AutoAtento):**
-- [ ] `git diff --stat` de `routes/`, `services/`, `agent/` y `socket-server.js`: cada archivo distinto, ¿es mejora general (se porta a AutoAtento para todos) o del cliente (módulo)?
+**Código (manual, comparando el repo del clon contra `fiat-autodelsol-crm-backend`/`-react` en el commit desde el que se copió PymeAtenta):**
+- [ ] `git diff --stat` de `routes/`, `services/`, `agent/` y `socket-server.js`: cada archivo distinto, ¿es mejora general (se porta a PymeAtenta para todos) o del cliente (módulo)?
 - [ ] Rutas que existen solo en el clon → módulo o ruta nueva.
 - [ ] `CRM.tsx`: secciones del menú, botones y textos propios (marca, plantillas de WhatsApp, modelos) → módulos y branding, nunca hardcodeado.
-- [ ] Variables de entorno del deploy del clon que no existen en AutoAtento → config del tenant (o secreto cifrado) o variable global.
+- [ ] Variables de entorno del deploy del clon que no existen en PymeAtenta → config del tenant (o secreto cifrado) o variable global.
 - [ ] Webhooks y fuentes (`FUENTE_POR_PROVIDER`, `LEAD_API_KEYS`) → `sheet_fuentes` y `lead_api_keys` del tenant.
 - [ ] Bot de WhatsApp del clon: ¿misma API que el de Fiat? (`WhatsApp Admin` muestra los modelos de Fiat; revisar.)
 - [ ] Roles y jerarquía (equipos, `reportsTo`, ids de líderes hardcodeados como los de GoldPlan) → datos, no código.
@@ -980,7 +980,7 @@ Para pasar a un bot multi-tenant haría falta:
 - `DistribucionLeads.tsx` llamaba a `/api/api/distribution` (el panel de reparto de "Mi Equipo" daba 404).
 - `LeadAcceptanceModal.tsx` usaba URLs relativas (`/api/leads/...`), que iban al dominio del front. Ojo: ese componente no está montado en el CRM, así que el flujo de aceptar/rechazar ofertas no se usa hoy.
 
-**Corregidos solo en autoatento:**
+**Corregidos solo en pymeatenta:**
 - `POST /api/leads` sin `modelo` respondía 500; ahora responde 400 "Faltan datos obligatorios: modelo".
 - Un login con contraseña mala recargaba la página (`api.ts` recargaba ante cualquier 401) y el error casi no se veía; ahora se muestra "Credenciales inválidas".
 

@@ -42,7 +42,7 @@ async function handle(msg) {
       return ok(id, {
         protocolVersion: PROTOCOLOS.includes(params.protocolVersion) ? params.protocolVersion : PROTOCOLOS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'autoatento-crm', version: '2.0.0' },
+        serverInfo: { name: 'pymeatenta-crm', version: '2.0.0' },
         instructions: `CRM de ${tenantNombre()}. Consultá con get_lead / search_leads / list_vendedores / list_planes. Las acciones de escritura pueden quedar pendientes de aprobación de un gerente: si la respuesta trae queued: true, avisalo así.`,
       });
     case 'ping':

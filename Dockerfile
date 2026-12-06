@@ -1,4 +1,4 @@
-# AutoAtento backend — imagen para Railway (railway.json la usa)
+# PymeAtenta backend — imagen para Railway (railway.json la usa)
 # Node 22 LTS (Node 18 ya no tiene soporte de seguridad).
 FROM node:22-alpine
 WORKDIR /app

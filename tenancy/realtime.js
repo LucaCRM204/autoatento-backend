@@ -51,7 +51,7 @@ async function disconnectTenant(tenantId, estado = 'suspendido') {
   if (!sockets.length) return 0;
   io.to(room).emit('tenant:estado', {
     estado,
-    mensaje: estado === 'suspendido' ? 'Cuenta suspendida, contactá a AutoAtento' : 'Cuenta dada de baja',
+    mensaje: estado === 'suspendido' ? 'Cuenta suspendida, contactá a PymeAtenta' : 'Cuenta dada de baja',
   });
   io.in(room).disconnectSockets(true);
   return sockets.length;

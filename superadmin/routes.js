@@ -2,7 +2,7 @@
  * ============================================
  * PANEL SUPERADMIN — /api/superadmin/*
  * ============================================
- * Para el equipo de AutoAtento (no para los clientes). Login propio
+ * Para el equipo de PymeAtenta (no para los clientes). Login propio
  * (tabla superadmins, SUPERADMIN_JWT_SECRET, scope 'superadmin').
  *
  *   POST  /login

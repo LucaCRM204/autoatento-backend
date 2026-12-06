@@ -1,5 +1,5 @@
 -- ============================================
--- AUTOATENTO — Base de control (autoatento_control)
+-- PYMEATENTA — Base de control (autoatento_control)
 -- ============================================
 -- Una sola por instalación. Guarda los tenants (clientes), los usuarios del
 -- panel superadmin, el uso mensual para facturar y el log de auditoría.

@@ -1,7 +1,7 @@
 /**
  * Subdominios automáticos: <slug>.<BASE_DOMAIN>.
  *
- * Con BASE_DOMAIN=autoatento.com.ar, demo-norte.autoatento.com.ar abre el CRM
+ * Con BASE_DOMAIN=pymeatenta.com.ar, demo-norte.pymeatenta.com.ar abre el CRM
  * del tenant "demo-norte" sin cargarlo en tenants.dominios. Los dominios
  * propios de cada cliente (crm.cliente.com.ar) siguen yendo por "dominios" y
  * tienen prioridad.
@@ -10,7 +10,7 @@
  *
  * Por eso un slug nuevo tiene que servir como subdominio: minúsculas, números
  * y guiones, sin guion al principio ni al final ni dos seguidos, y no puede
- * ser uno de los nombres reservados para AutoAtento (www, api, app, ...).
+ * ser uno de los nombres reservados para PymeAtenta (www, api, app, ...).
  */
 const env = require('./env');
 
@@ -68,7 +68,7 @@ function problemaSlug(slug) {
     return 'Slug inválido: solo minúsculas, números y guiones (máx. 60), sin guion al principio ni al final';
   }
   if (s.includes('--')) return 'Slug inválido: no puede tener dos guiones seguidos';
-  if (reservados.has(s)) return `El slug "${s}" está reservado para AutoAtento`;
+  if (reservados.has(s)) return `El slug "${s}" está reservado para PymeAtenta`;
   return null;
 }
 

@@ -2,8 +2,8 @@
 /**
  * Crea un usuario del panel superadmin o le cambia la contraseña.
  *
- *   SUPERADMIN_PASSWORD='...' npm run superadmin:add -- --email vos@autoatento.com [--nombre "Luca"]
- *   npm run superadmin:add -- --email vos@autoatento.com --desactivar
+ *   SUPERADMIN_PASSWORD='...' npm run superadmin:add -- --email vos@pymeatenta.com.ar [--nombre "Luca"]
+ *   npm run superadmin:add -- --email vos@pymeatenta.com.ar --desactivar
  *
  * La contraseña va por variable de entorno (no por argumento) para que no
  * quede en el historial de la terminal. Mínimo 12 caracteres.

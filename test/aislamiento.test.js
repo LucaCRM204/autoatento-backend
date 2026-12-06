@@ -18,7 +18,7 @@ const { levantarServer } = require('../scripts/lib/test-server');
 const { listMigrations } = require('../tenancy/migrate');
 
 let srv;
-const BASE = 'autoatento.test'; // BASE_DOMAIN del server de prueba
+const BASE = 'pymeatenta.test'; // BASE_DOMAIN del server de prueba
 let A; // tenant con todos los módulos
 let B; // tenant con el módulo metas apagado
 const tok = {}; // tokens: tok.A, tok.B, tok.vendA, ...

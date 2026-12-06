@@ -173,7 +173,7 @@ function publicView(tenant) {
     slug: tenant.slug,
     nombre: tenant.nombre,
     estado: tenant.estado,
-    branding: { nombre: 'AutoAtento', ...tenant.branding, nombre: tenant.branding?.nombre || 'AutoAtento' },
+    branding: { nombre: 'PymeAtenta', ...tenant.branding, nombre: tenant.branding?.nombre || 'PymeAtenta' },
     modulos: tenant.modulos,
     config,
   };

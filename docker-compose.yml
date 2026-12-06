@@ -1,4 +1,4 @@
-# AutoAtento — entorno local con Docker (para cuando haya Docker disponible).
+# PymeAtenta — entorno local con Docker (para cuando haya Docker disponible).
 # Hoy el desarrollo se prueba contra una MySQL de desarrollo en Railway
 # (DEV_MYSQL_URL en el .env); ver MULTITENANT.md.
 #

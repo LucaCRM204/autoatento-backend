@@ -4,7 +4,7 @@
  * Cada corrida usa su propio espacio en la base de desarrollo:
  *   schemas  crm_test_<run>_a, crm_test_<run>_b
  *   tenants  test-<run>-a, test-<run>-b   (dominio propio crm.test-<run>-a.test, ...)
- *   superadmin test-<run>@autoatento.test
+ *   superadmin test-<run>@pymeatenta.test
  * y lo borra al terminar. Al arrancar también borra restos de corridas
  * anteriores que se hayan cortado (crm_test_* / test-*). Nunca toca otros
  * schemas ni tenants (demo-norte / demo-sur de dev:seed quedan intactos).
@@ -29,7 +29,7 @@ if (!process.env.DEV_MYSQL_URL && !process.env.TENANT_DB_SERVER_URL) {
 
 const RUN = crypto.randomBytes(3).toString('hex');
 const PASSWORD = `Test-${crypto.randomBytes(8).toString('hex')}`;
-const SA_EMAIL = `test-${RUN}@autoatento.test`;
+const SA_EMAIL = `test-${RUN}@pymeatenta.test`;
 const SA_PASSWORD = `Sa-${crypto.randomBytes(10).toString('hex')}`;
 const PREFIJO = `test-${RUN}-`;
 
@@ -53,7 +53,7 @@ async function limpiarRestos() {
   const [ts] = await ctrl.query("SELECT id FROM tenants WHERE slug LIKE 'test-%'");
   if (ts.length) await ctrl.query('DELETE FROM audit_log WHERE tenant_id IN (?)', [ts.map((t) => t.id)]);
   await ctrl.query("DELETE FROM tenants WHERE slug LIKE 'test-%'");
-  await ctrl.query("DELETE FROM superadmins WHERE email LIKE 'test-%@autoatento.test'");
+  await ctrl.query("DELETE FROM superadmins WHERE email LIKE 'test-%@pymeatenta.test'");
 }
 
 /** Hora local del tenant N minutos desde ahora. */

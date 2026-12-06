@@ -1,7 +1,7 @@
 {
-  "name": "autoatento-backend",
+  "name": "pymeatenta-backend",
   "version": "2.0.0",
-  "description": "AutoAtento: backend multi-tenant del CRM para concesionarias (CRM + bot de WhatsApp con IA + Agente IA)",
+  "description": "PymeAtenta: backend multi-tenant del CRM para PyMEs de cualquier rubro (CRM + bot de WhatsApp con IA + Agente IA)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -47,9 +47,9 @@
     "crm",
     "leads",
     "sales",
-    "concesionaria",
+    "pyme",
     "multi-tenant",
-    "autoatento"
+    "pymeatenta"
   ],
   "author": "Alluma Publicidad SRL",
   "license": "MIT"

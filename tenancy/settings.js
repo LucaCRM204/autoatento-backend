@@ -69,9 +69,9 @@ function resolverMarca(m) {
   return marcaDefault();
 }
 
-/** Nombre visible del tenant (branding), con fallback a AutoAtento. */
+/** Nombre visible del tenant (branding), con fallback a PymeAtenta. */
 function tenantNombre(tenant = currentTenant()) {
-  return tenant?.branding?.nombre || tenant?.nombre || 'AutoAtento';
+  return tenant?.branding?.nombre || tenant?.nombre || 'PymeAtenta';
 }
 
 module.exports = {

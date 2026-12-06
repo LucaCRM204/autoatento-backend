@@ -1,5 +1,5 @@
 /**
- * Autenticación del panel superadmin (usuarios de AutoAtento, tabla
+ * Autenticación del panel superadmin (usuarios de PymeAtenta, tabla
  * autoatento_control.superadmins). Separada de los usuarios de cada CRM:
  * otro secreto (SUPERADMIN_JWT_SECRET) y scope 'superadmin' en el token.
  */

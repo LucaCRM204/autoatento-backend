@@ -1,6 +1,6 @@
 /**
  * ============================================
- * SERVER.JS — AUTOATENTO (CRM multi-tenant)
+ * SERVER.JS — PYMEATENTA (CRM multi-tenant)
  * Con WebSockets en tiempo real, sin módulo de scoring
  * + Agente IA (carpeta agent/): eventos, bandeja de aprobación y MCP
  *
@@ -75,7 +75,7 @@ app.options('*', cors(corsOpts));
 app.get('/api/health', (_req, res) => res.json({ ok: true, ts: new Date().toISOString() }));
 app.use('/api/public', publicTenantRouter);
 
-// Panel superadmin de AutoAtento (login propio, sin tenant)
+// Panel superadmin de PymeAtenta (login propio, sin tenant)
 app.use('/api/superadmin', require('./superadmin/routes'));
 
 // De acá en adelante todo /api corre dentro del contexto de un tenant
@@ -166,7 +166,7 @@ agent.mount(app);
 
 // Ruta raíz
 app.get('/', (_req, res) => res.json({
-  message: 'AutoAtento Backend API',
+  message: 'PymeAtenta Backend API',
   version: '2.0.0',
   features: ['multi-tenant', 'realtime', 'presence', 'activity-tracking', 'auto-reassignment', 'metas', 'distribucion-ponderada']
 }));
@@ -221,7 +221,7 @@ const PORT = process.env.PORT || 3001;
 require('./bootstrap')()
   .finally(() => agent.start({ pool, io }))
   .finally(() => server.listen(PORT, () => {
-    console.log(`\n🚀 AutoAtento backend escuchando en puerto ${PORT}`);
+    console.log(`\n🚀 PymeAtenta backend escuchando en puerto ${PORT}`);
     console.log(`🏢 Multi-tenant: header X-Tenant o /api/t/<slug>/...`);
     console.log(`⚡ WebSockets habilitados (rooms por tenant)`);
     console.log(`⚖️  Distribución ponderada activa`);

@@ -1,10 +1,11 @@
-# AutoAtento — backend
+# PymeAtenta — backend
 
-CRM multi-tenant para concesionarias (CRM + bot de WhatsApp con IA + Agente IA).
+CRM multi-tenant para PyMEs de cualquier rubro (concesionarias, inmobiliarias,
+consultorios, comercios, estudios) con bot de WhatsApp con IA y Agente IA.
 Un solo backend y un solo frontend para todos los clientes, con una base de
 datos por cliente. La arquitectura completa está en [MULTITENANT.md](MULTITENANT.md).
 
-Repos: `autoatento-backend` (este) y `autoatento-frontend`.
+Repos: `autoatento-backend` (este) y `autoatento-frontend` (todavía con el nombre viejo: renombrarlos en GitHub es un paso manual, ver PENDIENTES.md).
 
 > En **Windows PowerShell 5** usá `npm.cmd` en vez de `npm`: con `npm` a secas,
 > PowerShell pierde los argumentos que van después de `--`.
@@ -41,10 +42,10 @@ Usuarios (en los dos tenants, con la contraseña `DEV_TENANT_PASSWORD`):
 Superadmin para el panel:
 
 ```bash
-SUPERADMIN_PASSWORD='...' npm run superadmin:add -- --email vos@autoatento.com
+SUPERADMIN_PASSWORD='...' npm run superadmin:add -- --email vos@pymeatenta.com.ar
 ```
 ```powershell
-$env:SUPERADMIN_PASSWORD='...'; npm.cmd run superadmin:add -- --email vos@autoatento.com; Remove-Item Env:SUPERADMIN_PASSWORD
+$env:SUPERADMIN_PASSWORD='...'; npm.cmd run superadmin:add -- --email vos@pymeatenta.com.ar; Remove-Item Env:SUPERADMIN_PASSWORD
 ```
 
 ## Frontend
@@ -71,13 +72,13 @@ VITE_DEV_TENANT=demo-norte
 |---|---|
 | http://localhost:5173 | CRM de `demo-norte` (también http://demo-norte.localhost:5173) |
 | http://demo-sur.localhost:5173 | CRM de `demo-sur` (también http://localhost:5173/?tenant=demo-sur) |
-| http://localhost:5173/superadmin | Panel de AutoAtento |
+| http://localhost:5173/superadmin | Panel de PymeAtenta |
 
 Chequeo de tipos y build: `npm run build` (o `npm.cmd run build`).
 
 ## Dominios
 
-- **Subdominio automático:** con `BASE_DOMAIN=autoatento.com.ar`, cada tenant abre en `https://<slug>.autoatento.com.ar` sin cargar nada (hace falta el wildcard `*.autoatento.com.ar` en Vercel: [MULTITENANT.md, sección 7](MULTITENANT.md)). Por eso el slug de un tenant nuevo tiene que servir como subdominio.
+- **Subdominio automático:** con `BASE_DOMAIN=pymeatenta.com.ar`, cada tenant abre en `https://<slug>.pymeatenta.com.ar` sin cargar nada (hace falta el wildcard `*.pymeatenta.com.ar` en Vercel: [MULTITENANT.md, sección 7](MULTITENANT.md)). Por eso el slug de un tenant nuevo tiene que servir como subdominio.
 - **Dominio propio del cliente** (ej. `crm5alluma.com.ar`): se carga en *Dominios propios* del panel, como antes.
 - **En desarrollo:** `<slug>.localhost` anda para cualquier tenant.
 
