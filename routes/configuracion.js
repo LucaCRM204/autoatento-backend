@@ -50,8 +50,11 @@ function vista(req, tenant) {
   };
 }
 
-router.get('/', authenticateToken, (req, res) => {
-  res.json(vista(req, req.tenant));
+router.get('/', authenticateToken, async (req, res) => {
+  const out = vista(req, req.tenant);
+  // Consumo de IA del mes (solo dueño/admin): tokens y costo estimado
+  if (esAdmin(req)) out.ia = await require('../services/usoIa').resumenMes(req.tenant).catch(() => null);
+  res.json(out);
 });
 
 router.get('/plantilla', authenticateToken, soloAdmin, (req, res) => {

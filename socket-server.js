@@ -101,6 +101,12 @@ function initSocketServer(httpServer, pool) {
         return next(new Error('Token de otra cuenta: volvé a iniciar sesión'));
       }
 
+      // Usuario desactivado (o borrado) después de recibir el token: no conecta
+      const uid = decoded.id || decoded.uid;
+      const [filas] = await new Promise((resolve, reject) =>
+        runWithTenant(tenant, () => pool.query('SELECT active, name FROM users WHERE id = ? LIMIT 1', [uid]).then(resolve, reject)));
+      if (!filas.length || !filas[0].active) return next(new Error('Usuario desactivado'));
+
       socket.data.tenant = tenant;
       // Sesión de soporte ("entrar como owner" desde el panel superadmin):
       // no se registra en user_sessions para no contar como uso del cliente.

@@ -417,6 +417,8 @@ npm.cmd run tenant:add -- --slug fiat-autodelsol --nombre "Auto del Sol Fiat" --
 | `003_leads_marca_varchar` | `leads.marca` de `ENUM('fiat')` a `VARCHAR(30)`, sin default (la marca la pone el backend). Solo si sigue siendo ENUM; conserva los valores. **Reconstruye la tabla `leads`: correrla fuera de horario** |
 | `004_user_logins` | Registro de logins, para el uso mensual |
 | `005_recordatorios_completed_at` | Columna `recordatorios.completed_at` si no existe (la usa "completar recordatorio"; en una base nueva fallaba) |
+| `006_leads_campos_etiqueta` | Columnas `leads.campos` (JSON) y `leads.etiqueta` + índice (multi-rubro). Solo agrega |
+| `007_password_resets` | Tabla `password_resets` (invitaciones y recuperación de contraseña). Solo crea la tabla |
 
 ```bash
 npm run migrate                                        # tenants activos
@@ -761,7 +763,27 @@ npm.cmd run comparar-esquema -- --clon '<MYSQL_PUBLIC_URL de Fiat>' --referencia
 
    Se espera que le falten `schema_migrations` y `user_logins`, y quizás `recordatorios.completed_at` (las agregan las migraciones), y que `leads.marca` sea ENUM (lo cambia la 003). Cualquier otra diferencia: revisarla antes del Día D. **No subas `fiat-vs-autoatento.md` al repo.**
 
-4. **Registrar el tenant** en el panel: *Nuevo tenant → Base existente*.
+   **Alternativa con script** (`scripts/migrar-fiat.js`, probado en los tests
+   contra una copia del esquema de Fiat en `crm_test_*`; nunca se corrió contra
+   la base real). Hace los pasos 3 (inspección), 4 y 5 (registro suspendido y sin
+   migrar, con las etapas y fuentes que la base usa) y, el Día D, el paso 2 con
+   verificación de filas. La URL va por variable de entorno y no se imprime:
+
+```powershell
+$env:FIAT_DB_URL = '<MYSQL_PUBLIC_URL de Fiat>'
+npm.cmd run migrar:fiat                                         # solo lectura
+npm.cmd run migrar:fiat -- --registrar --confirmo-produccion    # paso 4 y 5
+# Día D, después del backup:
+npm.cmd run migrar:fiat -- --migrar --backup C:\backups\fiat-<fecha>.sql --confirmo-produccion
+```
+
+   Guardas: en producción (NODE_ENV=production o base en otro servidor MySQL)
+   exige `--confirmo-produccion`; `--migrar` exige el backup (con `INSERT INTO
+   \`leads\``), que el tenant exista, esté suspendido y apunte a esa misma base.
+   Fuera de producción solo acepta bases `crm_test_*`. No borra nada. Si después
+   de migrar alguna tabla tiene menos filas, lo dice y pide no reactivar.
+
+4. **Registrar el tenant** en el panel (si no se usó el script): *Nuevo tenant → Base existente*.
    - slug `fiat-autodelsol`, nombre `Auto del Sol Fiat`, plan, zona `America/Argentina/Buenos_Aires`;
    - dominio propio: `crm5alluma.com.ar` (para probar antes del cambio de dominio está el subdominio automático `https://fiat-autodelsol.pymeatenta.com.ar`);
    - marcas `fiat`;
@@ -1012,6 +1034,72 @@ fuentes, plantillas de WhatsApp, prompt del bot y contexto del agente IA.
 Los tenants existentes no tienen `config.rubro`: quedan como concesionaria,
 exactamente como antes.
 
+**Datos de ejemplo por rubro** (para demos de venta):
+
+```sh
+npm run demo:rubros -- --tenant <slug> [--rubro inmobiliaria] [--reemplazar]
+```
+
+Carga 6 o 7 leads del rubro (etapas, etiquetas, campos y fuentes de su
+plantilla), una nota por lead y dos recordatorios, repartidos entre los
+vendedores activos. Solo inserta; `--reemplazar` borra únicamente los leads que
+cargó antes el script (marcados con `campos._demo`). Con `NODE_ENV=production`
+pide `--confirmo`. Para tener un demo por rubro: crear desde el panel un tenant
+por rubro (ej. `demo-inmobiliaria`) y correr el script contra cada uno.
+
+## 16 ter. Cuentas, URLs, IA y WhatsApp por tenant (Fase 3)
+
+**URLs por variable de entorno** (`tenancy/urls.js`). Nada de URLs fijas en el código.
+- `APP_URL`: el frontend compartido (ej. `https://pymeatenta-app.vercel.app`).
+  La URL de un tenant es, en este orden: su dominio propio, `https://<slug>.<BASE_DOMAIN>`
+  o `APP_URL/t/<slug>`. Con esa URL se arman los links de los emails.
+- `CORS_ORIGINS`: lista extra de orígenes. Siempre se permiten `APP_URL`, los
+  subdominios de `BASE_DOMAIN`, los dominios propios de los tenants,
+  `https://autoatento.vercel.app` (hasta terminar la migración; está en
+  `ORIGENES_LEGADO`) y localhost fuera de producción. **Si `CORS_ORIGINS` está
+  vacía se acepta cualquier origen, como antes**: cargarla es lo que activa la restricción.
+- Frontend en host compartido: `/t/<slug>/...` elige el tenant (`src/tenant/rutas.ts`).
+  Si alguien entra a la raíz, se lo manda al último tenant usado o se le pide el código.
+
+**Usuarios y roles** (`routes/users.js`). Roles: owner (Dueño), director (Admin),
+gerente, supervisor y vendedor.
+- El dueño gestiona a todos; el director (admin), a todos menos a los dueños; el
+  gerente, solo supervisores y vendedores de su equipo. Supervisores y vendedores
+  solo pueden cambiar su nombre y su contraseña.
+- Siempre queda al menos un dueño activo. Nadie se borra a sí mismo.
+- Alta sin contraseña = **invitación por email** (link para elegir la contraseña,
+  vence en 72 h). Cualquier usuario pide **recuperar contraseña** desde el login
+  (link de 1 h; la respuesta no dice si el email existe).
+- Los tokens se guardan hasheados (sha256) en `password_resets` (migración
+  `007_password_resets.sql`, solo crea la tabla). Un usuario desactivado no
+  puede usar los links, ni entrar, ni conectar el socket.
+- Límite de intentos de login: 10 por email y 50 por IP cada 15 minutos (429).
+- Emails (`services/mailer.js`): por la API de Resend con `RESEND_API_KEY` y
+  `MAIL_FROM`, con la marca PymeAtenta. Sin key, en desarrollo se imprimen en la consola.
+- Panel superadmin: *Acciones → Invitar usuario* (crea o reusa el usuario y le
+  manda el link) y, en el alta, *Invitar al dueño por email* (no hace falta
+  inventarle una contraseña).
+
+**Consumo de IA por tenant** (`services/usoIa.js`, tabla `uso_ia` en la base de
+control, que se crea sola al arrancar).
+- Cada llamada del agente con la key global suma tokens y costo estimado (USD)
+  por tenant, mes, origen y modelo. El bot externo reporta lo suyo con
+  `POST /api/t/<slug>/webhooks/uso-ia` y consulta si puede gastar con `GET .../uso-ia`.
+- Tope mensual: `config.ia_tope_usd` del tenant (editable en el panel) o
+  `IA_TOPE_USD_DEFAULT`. Al llegar, el agente se saltea (sin reintentos) y se
+  audita `tope_ia_alcanzado` una vez por mes. 0 = sin tope.
+- Precios en `PRECIOS_BASE` (USD por millón de tokens), modificables con `IA_PRECIOS`.
+- Se ve en el panel (*Uso*) y en *Configuración* del dueño.
+
+**Estado de WhatsApp visible** (`GET /api/whatsapp/estado`): conectado,
+desconectado, sin respuesta o sin configurar, en la barra lateral del CRM.
+Nunca expone la URL del bot.
+
+**Bot global de respaldo:** `WA_BOT_URL`/`WA_BOT_KEY` solo los usan los
+tenants de `WA_BOT_FALLBACK_TENANTS` (o, sin la lista, los tenants sin
+`config.rubro`, es decir, los anteriores al multi-rubro). Así un tenant nuevo
+nunca cae en el bot de otro.
+
 ## 17. Bugs previos detectados
 
 **Corregidos en autoatento y en el repo de producción de Fiat:**
@@ -1034,3 +1122,5 @@ exactamente como antes.
 
 - **`multi_marca`, `motos` y `scoring`:** los flags existen, pero el CRM base no tiene pantallas para eso (por ejemplo, un selector de marca al cargar un lead). **Decisión: se definen cuando se migre GoldPlan.**
 - **Admin del bot por tenant** (sección 16).
+- **"Dar de baja usuario" con redistribución automática de sus leads:** pedido, sin implementar.
+- **Facturación automática:** el plan sigue siendo informativo; la suspensión por falta de pago es manual desde el panel.

@@ -70,3 +70,21 @@ SET @sql := IF(@tipo NOT LIKE '%usuario%',
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+-- Consumo de IA por tenant y mes (agente IA del CRM y bot de WhatsApp).
+-- La key de OpenAI es una sola (de PymeAtenta): esto mide cuánto gasta cada
+-- cliente y permite cortarlo con un tope (tenants.config.ia_tope_usd).
+-- costo_usd es una estimación con los precios de services/usoIa.js.
+CREATE TABLE IF NOT EXISTS uso_ia (
+  tenant_id INT NOT NULL,
+  mes CHAR(7) NOT NULL,                -- YYYY-MM (zona horaria del tenant)
+  origen VARCHAR(20) NOT NULL,         -- agente | bot
+  modelo VARCHAR(60) NOT NULL,
+  llamadas INT NOT NULL DEFAULT 0,
+  tokens_entrada BIGINT NOT NULL DEFAULT 0,
+  tokens_salida BIGINT NOT NULL DEFAULT 0,
+  costo_usd DECIMAL(12,6) NOT NULL DEFAULT 0,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (tenant_id, mes, origen, modelo),
+  CONSTRAINT fk_uso_ia_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

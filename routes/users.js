@@ -1,108 +1,231 @@
+/**
+ * ============================================
+ * USUARIOS DEL TENANT (/api/users)
+ * ============================================
+ * Va detrás de authenticateToken (server.js). Antes cualquier usuario logueado
+ * (incluso un vendedor) podía crear dueños, cambiar roles o borrar usuarios. Ahora:
+ *
+ *   GET     /            cualquier usuario logueado (sin contraseñas)
+ *   POST    /            dueño, admin (director) o gerente
+ *                        { name, email, role, reportsTo, password? }
+ *                        sin password -> se manda invitación por email
+ *   POST    /:id/invitar reenvía la invitación / link para elegir contraseña
+ *   PUT     /:id         gestores según su alcance; cada uno puede cambiar
+ *                        su propio nombre y contraseña
+ *   DELETE  /:id         dueño o admin (nunca a sí mismo ni al último dueño)
+ *
+ * Alcance:
+ *   - owner (dueño): todo.
+ *   - director (admin): todo menos crear, editar o borrar dueños.
+ *   - gerente: solo supervisores y vendedores de su equipo (que le reportan
+ *     directo o a través de un supervisor suyo).
+ */
 const express = require('express');
+const crypto = require('crypto');
 const pool = require('../db');
 const bcrypt = require('bcrypt');
 const dist = require('../services/distribucion.service'); // distribución ponderada
+const cuentas = require('../services/cuentas');
+const { auditarUsuario } = require('../superadmin/audit');
 const router = express.Router();
 
-// NOTA: estas rutas no llevan authenticateToken, igual que en el CRM original
-// (GoldPlan). Si querés protegerlas, agregar el middleware acá:
-// const { authenticateToken, requireRole } = require('../middleware/auth');
-// router.use(authenticateToken);
+const ROLES = ['owner', 'director', 'gerente', 'supervisor', 'vendedor'];
+const MIN_PASSWORD = 8;
+const esDueno = (u) => u.role === 'owner' || u.role === 'dueño';
+
+function err(status, msg) {
+  const e = new Error(msg);
+  e.status = status;
+  return e;
+}
+
+const responder = (fn) => (req, res) => fn(req, res).catch((e) => {
+  if (e.status) return res.status(e.status).json({ ok: false, error: e.message });
+  if (e.code === 'ER_DUP_ENTRY') return res.status(409).json({ ok: false, error: 'Ya hay un usuario con ese email' });
+  console.error(`[USERS] ${req.method} ${req.path}:`, e);
+  res.status(500).json({ ok: false, error: 'No se pudo completar la operación' });
+});
+
+/** Ids del equipo de un gerente (supervisores y vendedores debajo de él). */
+async function equipoDe(liderId) {
+  const [rows] = await pool.query('SELECT id, reportsTo FROM users');
+  const hijos = new Map();
+  for (const r of rows) {
+    if (!hijos.has(r.reportsTo)) hijos.set(r.reportsTo, []);
+    hijos.get(r.reportsTo).push(r.id);
+  }
+  const out = new Set();
+  const pila = [...(hijos.get(liderId) || [])];
+  while (pila.length) {
+    const id = pila.pop();
+    if (out.has(id)) continue;
+    out.add(id);
+    pila.push(...(hijos.get(id) || []));
+  }
+  return out;
+}
+
+/** ¿El actor puede gestionar (crear/editar) a un usuario con este rol y jefe? */
+async function puedeGestionar(actor, { role, reportsTo, id = null }) {
+  if (esDueno(actor)) return true;
+  if (actor.role === 'director') return !['owner', 'dueño'].includes(role);
+  if (actor.role === 'gerente') {
+    if (!['supervisor', 'vendedor'].includes(role)) return false;
+    const equipo = await equipoDe(actor.id);
+    if (id !== null && !equipo.has(Number(id))) return false;
+    return reportsTo == null ? false : Number(reportsTo) === Number(actor.id) || equipo.has(Number(reportsTo));
+  }
+  return false;
+}
+
+function validarDatos({ name, email, role, password }, { nuevo }) {
+  if (nuevo || name !== undefined) {
+    if (!String(name || '').trim() || String(name).length > 100) throw err(400, 'El nombre es obligatorio (máx. 100 caracteres)');
+  }
+  if (nuevo || email !== undefined) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim())) throw err(400, 'Email inválido');
+  }
+  if (nuevo || role !== undefined) {
+    if (!ROLES.includes(role)) throw err(400, `Rol inválido (${ROLES.join(', ')})`);
+  }
+  if (password !== undefined && password !== null && password !== '' && String(password).length < MIN_PASSWORD) {
+    throw err(400, `La contraseña tiene que tener al menos ${MIN_PASSWORD} caracteres`);
+  }
+}
+
+const COLS = 'id, name, email, role, reportsTo, active, created_at, updated_at';
+const fila = async (id) => (await pool.query(`SELECT ${COLS} FROM users WHERE id = ?`, [id]))[0][0] || null;
 
 // GET /users  → lista usuarios
-router.get('/', async (_req, res) => {
-  try {
-    const [rows] = await pool.query(
-      'SELECT id, name, email, role, reportsTo, active, created_at, updated_at FROM users ORDER BY id ASC'
-    );
-    res.json(rows);
-  } catch (e) {
-    console.error('[USERS LIST]', e);
-    res.status(500).json({ error: 'Users list failed' });
+router.get('/', responder(async (_req, res) => {
+  const [rows] = await pool.query(`SELECT ${COLS} FROM users ORDER BY id ASC`);
+  res.json(rows);
+}));
+
+// POST /users  → crear usuario (con contraseña o invitación por email)
+router.post('/', responder(async (req, res) => {
+  const b = req.body || {};
+  const role = b.role || 'vendedor';
+  const reportsTo = role === 'owner' ? null : (b.reportsTo ?? null);
+  validarDatos({ ...b, role }, { nuevo: true });
+  if (!(await puedeGestionar(req.user, { role, reportsTo }))) throw err(403, 'No tenés permisos para crear un usuario con ese rol o en ese equipo');
+
+  const invitar = !b.password;
+  // Sin contraseña: una aleatoria que nadie conoce hasta que use el link de la invitación
+  const password = invitar ? crypto.randomBytes(24).toString('base64url') : String(b.password);
+  const hashed = await bcrypt.hash(password, 10);
+  const [r] = await pool.query(
+    'INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, ?, ?, ?, ?, ?)',
+    [String(b.name).trim(), String(b.email).trim().toLowerCase(), hashed, role, reportsTo, b.active === 0 || b.active === false ? 0 : 1]);
+
+  // Entra al reparto de su equipo y los porcentajes se reacomodan solos.
+  try { await dist.invalidarPorUsuario(r.insertId); }
+  catch (e) { console.error('[USERS CREATE] resync distribucion:', e.message); }
+
+  const creado = await fila(r.insertId);
+  let invitacion = null;
+  if (invitar) {
+    const inv = await cuentas.enviarInvitacion(req.tenant, creado, { invitadoPor: req.user, ip: req.ip });
+    invitacion = { enviada: inv.ok, via: inv.via };
   }
-});
+  await auditarUsuario(req, 'crear_usuario', { usuario_id: creado.id, email: creado.email, role, invitacion: !!invitar });
+  res.status(201).json({ ...creado, invitacion });
+}));
 
-// POST /users  → crear usuario
-router.post('/', async (req, res) => {
-  try {
-    const { name, email, password = '123456', role = 'vendedor', reportsTo = null, active = 1 } = req.body || {};
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const [r] = await pool.query(
-      'INSERT INTO users (name,email,password,role,reportsTo,active) VALUES (?,?,?,?,?,?)',
-      [name, email, hashedPassword, role, reportsTo, active ? 1 : 0]
-    );
-    const [row] = await pool.query('SELECT id, name, email, role, reportsTo, active FROM users WHERE id=?', [r.insertId]);
-
-    // Entra al reparto de su equipo y los porcentajes se reacomodan solos.
-    try { await dist.invalidarPorUsuario(r.insertId); }
-    catch (e) { console.error('[USERS CREATE] resync distribucion:', e.message); }
-
-    res.status(201).json(row[0]);
-  } catch (e) {
-    console.error('[USERS CREATE]', e);
-    res.status(500).json({ error: 'User create failed' });
-  }
-});
+// POST /users/:id/invitar  → reenvía el link para elegir contraseña
+router.post('/:id/invitar', responder(async (req, res) => {
+  const u = await fila(req.params.id);
+  if (!u) throw err(404, 'Usuario inexistente');
+  if (!(await puedeGestionar(req.user, { role: u.role, reportsTo: u.reportsTo, id: u.id }))) throw err(403, 'No tenés permisos sobre este usuario');
+  if (!u.active) throw err(400, 'El usuario está desactivado');
+  const inv = await cuentas.enviarInvitacion(req.tenant, u, { invitadoPor: req.user, ip: req.ip });
+  await auditarUsuario(req, 'invitar_usuario', { usuario_id: u.id, email: u.email });
+  res.json({ ok: true, enviada: inv.ok, via: inv.via });
+}));
 
 // PUT /users/:id  → actualizar usuario
-router.put('/:id', async (req, res) => {
-  try {
-    const id = req.params.id;
-    const fields = ['name', 'email', 'password', 'role', 'reportsTo', 'active'];
-    const sets = [];
-    const vals = [];
+router.put('/:id', responder(async (req, res) => {
+  const id = Number(req.params.id);
+  const actual = await fila(id);
+  if (!actual) throw err(404, 'Usuario inexistente');
+  const b = req.body || {};
+  validarDatos(b, { nuevo: false });
 
-    for (const f of fields) {
-      if (f in req.body) {
-        sets.push(`${f}=?`);
-        if (f === 'password') {
-          vals.push(await bcrypt.hash(req.body[f], 10));
-        } else {
-          vals.push(req.body[f]);
-        }
-      }
-    }
+  const propio = id === Number(req.user.id);
+  const cambia = (f) => f in b && String(b[f] ?? '') !== String(actual[f] ?? '');
+  const sensibles = ['role', 'reportsTo', 'active', 'email'].filter(cambia);
 
-    if (!sets.length) return res.status(400).json({ error: 'Nada para actualizar' });
-    vals.push(id);
-    await pool.query(`UPDATE users SET ${sets.join(',')} WHERE id=?`, vals);
-
-    // Si lo desactivaron, lo reactivaron o lo cambiaron de equipo,
-    // sale/entra del reparto en el acto y los demás se reacomodan.
-    if ('active' in req.body || 'reportsTo' in req.body || 'role' in req.body) {
-      try { await dist.invalidarPorUsuario(id); }
-      catch (e) { console.error('[USERS UPDATE] resync distribucion:', e.message); }
-    }
-
-    const [row] = await pool.query('SELECT id, name, email, role, reportsTo, active FROM users WHERE id=?', [id]);
-    res.json(row[0]);
-  } catch (e) {
-    console.error('[USERS UPDATE]', e);
-    res.status(500).json({ error: 'User update failed' });
+  if (propio) {
+    // Cada uno puede cambiar su nombre y su contraseña. Para lo demás hace
+    // falta otro gestor (así nadie se desactiva ni se cambia el rol solo),
+    // salvo el dueño, que puede editarse el email.
+    const prohibidos = sensibles.filter((f) => !(f === 'email' && esDueno(req.user)));
+    if (prohibidos.length) throw err(403, 'No podés cambiar tu propio rol, equipo o estado');
+  } else {
+    const destino = { role: b.role ?? actual.role, reportsTo: 'reportsTo' in b ? b.reportsTo : actual.reportsTo, id };
+    const sobreActual = await puedeGestionar(req.user, { role: actual.role, reportsTo: actual.reportsTo, id });
+    const sobreDestino = await puedeGestionar(req.user, destino);
+    if (!sobreActual || !sobreDestino) throw err(403, 'No tenés permisos sobre este usuario');
   }
-});
 
-// DELETE /users/:id  → eliminar usuario
-router.delete('/:id', async (req, res) => {
-  try {
-    // Hay que leer su equipo ANTES de borrarlo, después ya no existe.
-    const [[prev]] = await pool.query('SELECT reportsTo FROM users WHERE id=?', [req.params.id]);
-
-    await pool.query('DELETE FROM users WHERE id=?', [req.params.id]);
-    await pool.query('DELETE FROM distribucion_pesos WHERE user_id=?', [req.params.id]);
-
-    if (prev?.reportsTo) {
-      try { await dist.sincronizarEquipo(prev.reportsTo); }
-      catch (e) { console.error('[USERS DELETE] resync distribucion:', e.message); }
-    }
-
-    res.json({ ok: true });
-  } catch (e) {
-    console.error('[USERS DELETE]', e);
-    res.status(500).json({ error: 'User delete failed' });
+  // No dejar la cuenta sin dueño activo
+  if (esDueno(actual) && (cambia('role') || (cambia('active') && !Number(b.active)))) {
+    const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role IN ('owner','dueño') AND active = 1 AND id <> ?", [id]);
+    if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
   }
-});
+
+  const sets = [];
+  const vals = [];
+  for (const f of ['name', 'email', 'role', 'reportsTo', 'active']) {
+    if (!(f in b)) continue;
+    sets.push(`${f} = ?`);
+    if (f === 'email') vals.push(String(b.email).trim().toLowerCase());
+    else if (f === 'active') vals.push(b.active ? 1 : 0);
+    else if (f === 'reportsTo') vals.push((b.role ?? actual.role) === 'owner' ? null : b.reportsTo ?? null);
+    else vals.push(f === 'name' ? String(b.name).trim() : b[f]);
+  }
+  if (b.password) {
+    sets.push('password = ?');
+    vals.push(await bcrypt.hash(String(b.password), 10));
+  }
+  if (!sets.length) return res.status(400).json({ ok: false, error: 'Nada para actualizar' });
+  vals.push(id);
+  await pool.query(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, vals);
+
+  // Si lo desactivaron, lo reactivaron o lo cambiaron de equipo,
+  // sale/entra del reparto en el acto y los demás se reacomodan.
+  if (sensibles.some((f) => ['active', 'reportsTo', 'role'].includes(f))) {
+    try { await dist.invalidarPorUsuario(id); }
+    catch (e) { console.error('[USERS UPDATE] resync distribucion:', e.message); }
+  }
+  if (sensibles.length || b.password) {
+    await auditarUsuario(req, 'editar_usuario', { usuario_id: id, campos: [...sensibles, ...(b.password ? ['password'] : [])] });
+  }
+  res.json(await fila(id));
+}));
+
+// DELETE /users/:id  → eliminar usuario (dueño o admin)
+router.delete('/:id', responder(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!esDueno(req.user) && req.user.role !== 'director') throw err(403, 'Solo el dueño o un admin pueden eliminar usuarios');
+  if (id === Number(req.user.id)) throw err(400, 'No podés eliminarte a vos mismo');
+  const prev = await fila(id);
+  if (!prev) throw err(404, 'Usuario inexistente');
+  if (esDueno(prev) && !esDueno(req.user)) throw err(403, 'Solo un dueño puede eliminar a otro dueño');
+  if (esDueno(prev)) {
+    const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role IN ('owner','dueño') AND active = 1 AND id <> ?", [id]);
+    if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
+  }
+
+  await pool.query('DELETE FROM users WHERE id = ?', [id]);
+  await pool.query('DELETE FROM distribucion_pesos WHERE user_id = ?', [id]);
+
+  if (prev.reportsTo) {
+    try { await dist.sincronizarEquipo(prev.reportsTo); }
+    catch (e) { console.error('[USERS DELETE] resync distribucion:', e.message); }
+  }
+  await auditarUsuario(req, 'eliminar_usuario', { usuario_id: id, email: prev.email, role: prev.role });
+  res.json({ ok: true });
+}));
 
 module.exports = router;

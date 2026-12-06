@@ -7,7 +7,8 @@
  * Todo con el login del CRM: cada usuario ve solo los leads que le tocan.
  *
  * Bot por tenant (los mismos datos que usa el Agente IA):
- *   tenants.config.wa_bot_url / wa_bot_key  (fallback: WA_BOT_URL / WA_BOT_KEY)
+ *   tenants.config.wa_bot_url / wa_bot_key  (fallback WA_BOT_URL / WA_BOT_KEY solo
+ *   para los tenants de tenancy/settings.puedeUsarBotGlobal)
  *   wa_bot_key = AGENT_BOT_KEY del .env del bot
  */
 const express = require('express');
@@ -75,6 +76,42 @@ async function charlaDelLead(lead) {
 }
 
 // GET charla completa del lead
+/**
+ * GET /api/whatsapp/estado — estado de la conexión de WhatsApp del tenant.
+ *   resumen: 'conectado' (al menos un número conectado), 'desconectado'
+ *   (bot andando pero ningún número conectado), 'sin_respuesta' (el bot no
+ *   contesta), 'sin_configurar' (el tenant no tiene bot).
+ * Dueño, admin y gerentes ven el detalle por número; el resto solo el resumen.
+ */
+router.get('/estado', authenticateToken, async (req, res) => {
+  try {
+    const e = await require('../superadmin/uso').estadoBot();
+    const conectadas = (e.sesiones || []).filter((x) => /^(connected|conectad|open|ready)/i.test(String(x.status || ''))).length;
+    let resumen;
+    if (!e.url) resumen = 'sin_configurar';
+    else if (e.alcanzable === false) resumen = 'sin_respuesta';
+    else resumen = conectadas ? 'conectado' : 'desconectado';
+    const gestor = ['owner', 'dueño', 'director', 'gerente'].includes(req.user.role);
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      resumen,
+      conectadas,
+      total: (e.sesiones || []).length,
+      // Sin key el CRM no puede mandar mensajes por el bot (mini-chat, agente)
+      falta_key: !!e.url && !e.configurado,
+      ...(gestor ? {
+        sesiones: (e.sesiones || []).map((x) => ({
+          nombre: x.supervisor_name, telefono: x.phone, estado: x.status, bot_activo: !!x.bot_enabled, actualizado: x.updated_at,
+        })),
+      } : {}),
+    });
+  } catch (err) {
+    console.error('[whatsapp] estado:', err.message);
+    res.status(500).json({ ok: false, error: 'No se pudo consultar el estado de WhatsApp' });
+  }
+});
+
 router.get('/leads/:leadId', authenticateToken, async (req, res) => {
   try {
     const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));

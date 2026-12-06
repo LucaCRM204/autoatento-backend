@@ -146,6 +146,13 @@ function peekById(id) {
   return cache?.byId.get(Number(id)) || null;
 }
 
+/** ¿Algún tenant tiene este dominio propio? (solo caché; para CORS) */
+function tieneDominio(host) {
+  const h = normHost(host);
+  if (!cache) { ensure().catch(() => {}); return false; }
+  return cache.byHost.has(h) || cache.byHost.has(h.replace(/^www./, ''));
+}
+
 function invalidate() {
   if (cache) cache.at = 0;
 }
@@ -193,7 +200,7 @@ function publicView(tenant) {
 }
 
 module.exports = {
-  getBySlug, getById, getByHost, listActive, listAll, peekById, invalidate,
+  getBySlug, getById, getByHost, listActive, listAll, peekById, invalidate, tieneDominio,
   dbUrlOf, secretsOf, publicView, normHost,
   SECRET_KEYS, PUBLIC_CONFIG_KEYS, DEFAULT_TIMEZONE,
 };

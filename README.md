@@ -80,11 +80,14 @@ Chequeo de tipos y build: `npm run build` (o `npm.cmd run build`).
 
 - **Subdominio automático:** con `BASE_DOMAIN=pymeatenta.com.ar`, cada tenant abre en `https://<slug>.pymeatenta.com.ar` sin cargar nada (hace falta el wildcard `*.pymeatenta.com.ar` en Vercel: [MULTITENANT.md, sección 7](MULTITENANT.md)). Por eso el slug de un tenant nuevo tiene que servir como subdominio.
 - **Dominio propio del cliente** (ej. `crm5alluma.com.ar`): se carga en *Dominios propios* del panel, como antes.
+- **Host compartido:** `APP_URL/t/<slug>` (ej. `https://pymeatenta-app.vercel.app/t/demo`). Con `APP_URL` se arman los links de invitación y de recuperación de contraseña; `CORS_ORIGINS` restringe los orígenes ([MULTITENANT.md, sección 16 ter](MULTITENANT.md)).
 - **En desarrollo:** `<slug>.localhost` anda para cualquier tenant.
 
 ## Producción y migración de clientes
 
 - **Deploy** (GitHub, Railway y Vercel), **Día D de Fiat** con rollback, y checklist para migrar otros clones: [MULTITENANT.md, sección 14](MULTITENANT.md).
+- **Migrar Fiat (crm5) como tenant:** `npm run migrar:fiat` (solo lectura por defecto; guardas de producción y backup): [MULTITENANT.md, 14.4](MULTITENANT.md).
+- **Datos de ejemplo por rubro:** `npm run demo:rubros -- --tenant <slug>` ([MULTITENANT.md, 16 bis](MULTITENANT.md)).
 - **Comparar el esquema de otro clon** (solo lectura): `npm.cmd run comparar-esquema -- --clon '<mysql://...>' --referencia <slug> --salida informe.md`.
 - **Capacidad** (conexiones a MySQL según la cantidad de tenants, `TENANT_POOL_LIMIT`): [MULTITENANT.md, sección 15](MULTITENANT.md).
 - **Archivos de Railway:** `railway.json` (Dockerfile, healthcheck `/api/health`, 1 réplica) y `Dockerfile` (Node 22).
@@ -93,7 +96,7 @@ Chequeo de tipos y build: `npm run build` (o `npm.cmd run build`).
 
 | bash | PowerShell 5 | Qué prueba | Duración |
 |---|---|---|---|
-| `npm test` | `npm.cmd test` | **Tests de aislamiento** (node:test + supertest, 61 tests) | ~1,5 min |
+| `npm test` | `npm.cmd test` | **Tests de aislamiento** (node:test + supertest, 103 tests: aislamiento, multi-rubro, roles, invitaciones, IA, CORS, demo por rubro y migración de Fiat) | ~5 min |
 | `npm run smoke` | `npm.cmd run smoke` | Smoke de la Fase 1 (54 checks). Correrlo después de `dev:seed` | ~1 min |
 | `npm run smoke:fase2` | `npm.cmd run smoke:fase2` | Smoke de la Fase 2 (50 checks). Al final deja todo como `dev:seed` | ~2 min |
 

@@ -60,9 +60,10 @@ app.use(cookieParser());
 app.use(compression());
 app.use(morgan('dev'));
 
-// CORS configuration
+// CORS: orígenes de CORS_ORIGINS + APP_URL + subdominios y dominios de tenants
+// (ver tenancy/urls.js). Sin CORS_ORIGINS se acepta cualquier origen, como antes.
 const corsOpts = {
-  origin: true,
+  origin: require('./tenancy/urls').corsOrigin,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-API-Key', 'Accept', 'X-Tenant'],

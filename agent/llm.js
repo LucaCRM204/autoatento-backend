@@ -18,6 +18,7 @@
  */
 const axios = require('axios');
 const { tenantConfig, tenantSecret } = require('../tenancy/settings');
+const usoIa = require('../services/usoIa');
 
 const KEY_VARS = { openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY' };
 const SECRETOS = { openai: 'openai_api_key', anthropic: 'anthropic_api_key' };
@@ -132,16 +133,28 @@ async function openai({ system, messages, tools, maxTokens }, s) {
   return fromOpenAI(data);
 }
 
-async function createMessage({ system, messages, tools, maxTokens = 1500 }) {
+/** Error cuando el tenant llegó a su tope mensual de IA (no se reintenta). */
+class TopeIaError extends Error {
+  constructor() {
+    super('El tenant llegó al tope de consumo de IA del mes');
+    this.code = 'TOPE_IA';
+  }
+}
+
+async function createMessage({ system, messages, tools, maxTokens = 1500, origen = 'agente' }) {
   const s = settings();
-  return s.provider === 'anthropic'
-    ? anthropic({ system, messages, tools, maxTokens }, s)
-    : openai({ system, messages, tools, maxTokens }, s);
+  if (!(await usoIa.puedeGastar())) throw new TopeIaError();
+  const r = s.provider === 'anthropic'
+    ? await anthropic({ system, messages, tools, maxTokens }, s)
+    : await openai({ system, messages, tools, maxTokens }, s);
+  // Medición por tenant (tokens y costo estimado): ver services/usoIa.js
+  await usoIa.registrar({ origen, modelo: r.model || s.model, entrada: r.usage?.input_tokens, salida: r.usage?.output_tokens });
+  return r;
 }
 
 // MODEL / PROVIDER / KEY_VAR se calculan para el tenant del contexto en cada acceso.
 module.exports = {
-  createMessage, hasKey, settings,
+  createMessage, hasKey, settings, TopeIaError,
   get MODEL() { return settings().model; },
   get PROVIDER() { return settings().provider; },
   get KEY_VAR() { return settings().keyVar; },

@@ -149,4 +149,94 @@ Lo estructural está bien resuelto (ver sección 1). Riesgos concretos:
 
 ## 6. Qué se hizo y qué quedó
 
-_(se completa al cerrar cada fase)_
+Commits locales en `main` de los dos repos, **sin push** (hacer push dispara el
+deploy; ver "Pasos manuales").
+
+### Fase 0 — auditoría
+Este archivo (back `ba255a1`, front `8134b0a`).
+
+### Fase 1 — PymeAtenta (back `0fa32e7`, front `c160cca`)
+- Textos, docs, paquete y MCP renombrados a PymeAtenta. Lo de la sección 5 quedó como estaba.
+- Identidad visual clara: Geist, acento `#ff4f00`, logo nuevo.
+- Branding por tenant (nombre, logo, color) y "con tecnología de PymeAtenta" en el login y en los emails.
+
+### Fase 2 — multi-rubro (back `fa8add5`, front `4e22fcf`)
+- Plantillas: concesionaria, inmobiliaria, consultorio, comercio/distribuidora y estudio/servicios.
+  Cada una trae vocabulario, roles, etapas, campos, etiquetas caliente/tibio/frío, fuentes,
+  plantillas de WhatsApp y los prompts del bot y del agente. El dueño edita todo desde *Configuración*.
+- `leads.campos` (JSON) y `leads.etiqueta` (migración 006). Agente IA, scanner y webhooks usan las
+  etapas y campos del rubro. `GET /webhooks/bot-config` le pasa la config al bot.
+- Resuelto de la sección 3: estados, fuentes, campos, plantillas y prompts de concesionaria ya no
+  están fijos en el código. El alta de lead no exige un gerente. Cotizar depende del módulo `presupuestos`.
+
+### Fase 3 — operación (este commit)
+- **Panel superadmin:** alta con rubro y plan; *Invitar al dueño por email* en el alta;
+  *Invitar usuario* en cada tenant. *Suspender* (por ejemplo, por falta de pago) y reactivar
+  ya existían. Consumo de IA por tenant y tope editable.
+- **Roles y cuentas:** dueño/admin/gerente/supervisor/vendedor con permisos reales en
+  `/api/users` (antes cualquier vendedor podía crear o editar usuarios). Las invitaciones y la
+  recuperación de contraseña van por email (Resend). Hay límite de intentos de login. Un usuario
+  desactivado no entra, no usa los links ni conecta el socket. Si la base falla, auth responde
+  503 (antes dejaba pasar).
+- **WhatsApp por tenant:** el estado es visible en el CRM. El bot global de respaldo queda
+  limitado a los tenants viejos o a `WA_BOT_FALLBACK_TENANTS` (riesgo 4.1).
+- **Consumo de OpenAI por tenant:** tokens y costo estimado por mes, con tope (`ia_tope_usd` o
+  `IA_TOPE_USD_DEFAULT`). El bot reporta su consumo por webhook (riesgo 4.2).
+- **URLs por variable de entorno:** `APP_URL` (front y links de los emails) y `CORS_ORIGINS`.
+  `autoatento.vercel.app` sigue permitido. El front acepta `/t/<slug>` en un host compartido.
+- **Datos demo por rubro:** `npm run demo:rubros -- --tenant <slug>`.
+- **Script de Fiat:** `npm run migrar:fiat` hace la inspección (solo lectura), el registro
+  (suspendido, sin migrar) y la migración con verificación de filas. Probado contra una copia del
+  esquema de Fiat en `crm_test_*`. **Nunca se corrió contra la base real.**
+- Se sacaron los `console.log` con datos de leads de `getAccessibleUserIds` (CRM.tsx).
+- Tests: `npm test` 103/103 (aislamiento, multi-rubro, permisos por rol, invitaciones, IA,
+  WhatsApp, CORS, alta con invitación, datos demo y migración de Fiat). Front: `tsc` + `vite build` OK.
+
+### Lo que quedó
+- **"Dar de baja usuario" con redistribución automática de leads:** pedido, sin código. Hoy
+  existe desactivar o borrar el usuario, pero sus leads no se reparten solos.
+- **Deploy de esta versión** (ver los pasos de abajo). Requiere aplicar las migraciones 006 y 007
+  en producción, con tu aprobación y un backup.
+- **Front en `pymeatenta-app.vercel.app`:** no se creó el proyecto todavía, porque el front nuevo
+  necesita el backend nuevo. Si ese nombre está tomado, Vercel asigna otro: avisar cuál quedó y
+  cargarlo en `APP_URL`.
+- **Test de suspensión intermitente:** falló una vez en una corrida y pasó en las siguientes.
+  Probablemente es de timing (`SUSPENSION_WATCH_MS`). Vigilarlo.
+- **Facturación:** el plan sigue siendo informativo y la suspensión por falta de pago es manual.
+- Sin tocar de la sección 2: lint del front (258 errores heredados), PDF de presupuestos (501),
+  "+ Agregar cuota", `initiateLeadOffer` sin uso, componentes muertos y calendario en memoria.
+- Sin tocar de la sección 4: puntos 3 (`ultimaSync`), 6 (`notification` a todo el room),
+  7 (uploads compartidos), 8 (`localStorage` sin namespace; `/superadmin` en cualquier dominio)
+  y 9 (`wa_bot_url` en el endpoint público).
+- Fiat: el Día D sigue pendiente, como se pidió (MULTITENANT.md 14.4).
+
+### Pasos manuales
+1. **Antes del deploy (producción):**
+   - Backup de la base del tenant `demo` (y de cualquier otro tenant activo).
+   - Aplicar las migraciones: `npm run migrate -- --tenant demo --dry-run` y después sin `--dry-run`.
+     La 006 agrega `leads.campos` y `leads.etiqueta` + índice. La 007 crea `password_resets`.
+     Las dos solo agregan.
+   - La tabla `uso_ia` de la base de control la crea el backend solo al arrancar
+     (`CREATE TABLE IF NOT EXISTS`).
+2. **Variables nuevas en Railway (backend):**
+   - `APP_URL=https://pymeatenta-app.vercel.app` (o la URL que asigne Vercel).
+   - `RESEND_API_KEY` y `MAIL_FROM`, con el dominio verificado en Resend.
+   - Opcionales: `IA_TOPE_USD_DEFAULT` (ej. 20) e `IA_PRECIOS`.
+   - `CORS_ORIGINS`: dejarla vacía al principio (acepta todo, como hoy). Cargarla cuando estén
+     todos los dominios. `autoatento.vercel.app` ya está permitido igual.
+   - Si `WA_BOT_URL` está cargada en Railway: `WA_BOT_FALLBACK_TENANTS=demo` (o los tenants que la usen).
+   - No hay que cambiar ninguna variable existente.
+3. **Push y deploy:** `git push` de los dos repos (Railway y Vercel deployan desde `main`).
+   Verificar que `autoatento.vercel.app` siga andando con el tenant demo.
+4. **Vercel, front nuevo:** proyecto nuevo `pymeatenta-app`, importando el repo
+   `autoatento-frontend`, con `VITE_API_URL` igual al del proyecto actual. Si el nombre está
+   tomado, usar el que asigne Vercel y actualizar `APP_URL`. No tocar `pymeatenta.vercel.app` (landing).
+5. **Renombres (cuando quieras, a mano):**
+   - Repos de GitHub `autoatento-backend` y `autoatento-frontend` → `pymeatenta-*`. GitHub
+     redirige, pero hay que actualizar el remoto local (`git remote set-url`) y reconectar
+     Railway y Vercel si lo piden.
+   - Proyecto de Vercel `autoatento` y servicio de Railway `autoatento-backend`.
+   - Si cambia la URL del backend, actualizar `VITE_API_URL` en Vercel y las URLs de los
+     webhooks (bot, Sheets, Zapier).
+   - `autoatento_control`, los schemas `crm_<slug>` y las claves `aa_*` se quedan como están
+     (sección 5).

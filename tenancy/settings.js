@@ -33,10 +33,27 @@ function tenantSecret(key, envVar = null, def = undefined) {
  * (wa_bot_url / wa_bot_key cifrada) con fallback a WA_BOT_URL / WA_BOT_KEY.
  * Sin default hardcodeado: antes caía al bot de Fiat.
  */
+/**
+ * ¿Este tenant puede usar el bot global (WA_BOT_URL / WA_BOT_KEY)?
+ * Antes lo usaba cualquier tenant sin bot propio: un cliente nuevo terminaba
+ * mandando WhatsApp por el bot de otro. Ahora solo:
+ *   - los slugs de WA_BOT_FALLBACK_TENANTS (separados por coma), o
+ *   - si esa variable no está, los tenants de antes del multi-rubro (sin
+ *     config.rubro: el demo y la migración), para no romper lo que anda.
+ * Los tenants que se crean desde el panel siempre tienen rubro: nunca caen acá.
+ */
+function puedeUsarBotGlobal(t = currentTenant()) {
+  if (!t) return false;
+  const lista = String(process.env.WA_BOT_FALLBACK_TENANTS || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean);
+  if (lista.length) return lista.includes(t.slug);
+  return !t.config?.rubro;
+}
+
 function waBot() {
+  const global = puedeUsarBotGlobal();
   return {
-    url: String(tenantConfig('wa_bot_url', 'WA_BOT_URL', '') || '').replace(/\/$/, ''),
-    key: tenantSecret('wa_bot_key', 'WA_BOT_KEY', '') || '',
+    url: String(tenantConfig('wa_bot_url', global ? 'WA_BOT_URL' : null, '') || '').replace(/\/$/, ''),
+    key: tenantSecret('wa_bot_key', global ? 'WA_BOT_KEY' : null, '') || '',
   };
 }
 
@@ -89,6 +106,7 @@ function etapasTenant(...tipos) {
 }
 
 module.exports = {
+  puedeUsarBotGlobal,
   tenantConfig, tenantSecret, tenantNombre, waBot, crmTenant, etapasTenant,
   normMarca, marcasTenant, marcaDefault, marcaPermitida, resolverMarca,
 };

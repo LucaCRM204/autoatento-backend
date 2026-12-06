@@ -45,6 +45,7 @@ const { perTenant } = require('../tenancy/state');
 const { tenantConfig, resolverMarca, crmTenant } = require('../tenancy/settings');
 const { fuenteEntrada, completar } = require('../rubros');
 const camposLead = require('../utils/camposLead');
+const usoIa = require('../services/usoIa');
 const router = express.Router();
 
 // Round-robin parejo de emergencia, para cuando no hay ningún equipo
@@ -388,6 +389,36 @@ router.get('/bot-config', intakeAuth, (req, res) => {
     fuente: fuenteEntrada(crm, 'bot'),
     marcas: tenantConfig('marcas', null, null),
   });
+});
+
+// ========================================
+// Consumo de IA del bot de WhatsApp (la key de OpenAI es una sola)
+//   GET  /api/webhooks/uso-ia   -> { permitido, gastado_usd, tope_usd }  (el bot
+//                                  lo consulta antes de responder con IA)
+//   POST /api/webhooks/uso-ia   { modelo, tokens_entrada, tokens_salida }
+// ========================================
+router.get('/uso-ia', intakeAuth, async (req, res) => {
+  try {
+    const r = await usoIa.resumenMes(req.tenant);
+    res.set('Cache-Control', 'no-store');
+    res.json({ ok: true, permitido: !r.bloqueado, gastado_usd: r.gastado_usd, tope_usd: r.tope_usd, mes: r.mes });
+  } catch (e) {
+    console.error('[webhooks] uso-ia GET:', e.message);
+    // Si no se puede medir, no se corta la atención al cliente
+    res.json({ ok: false, permitido: true });
+  }
+});
+
+router.post('/uso-ia', intakeAuth, async (req, res) => {
+  const { modelo, tokens_entrada, tokens_salida } = req.body || {};
+  const ent = Number(tokens_entrada);
+  const sal = Number(tokens_salida);
+  if (!modelo || !Number.isFinite(ent) || !Number.isFinite(sal) || ent < 0 || sal < 0 || ent > 5e6 || sal > 5e6) {
+    return res.status(400).json({ ok: false, error: 'Mandá modelo, tokens_entrada y tokens_salida' });
+  }
+  await usoIa.registrar({ tenant: req.tenant, origen: 'bot', modelo: String(modelo), entrada: ent, salida: sal });
+  const r = await usoIa.resumenMes(req.tenant).catch(() => null);
+  res.json({ ok: true, permitido: r ? !r.bloqueado : true });
 });
 
 router.get('/health', (req, res) => {

@@ -42,6 +42,8 @@ async function procesar(ev) {
     const r = await runner.run(ev);
     await finish(ev.id, r.status, { runId: r.runId, error: r.reason });
   } catch (e) {
+    // Tope mensual de IA: no se reintenta (la corrida queda con lo que alcanzó a hacer)
+    if (e.code === 'TOPE_IA') return finish(ev.id, 'skipped', { error: e.message });
     console.error(`[agente] evento #${ev.id} (${ev.type}):`, e.message);
     if (ev.attempts + 1 >= 3) return finish(ev.id, 'error', { error: e.message });
     await pool.execute(

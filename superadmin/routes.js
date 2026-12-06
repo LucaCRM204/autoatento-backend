@@ -18,7 +18,8 @@
  *   POST  /tenants/:id/baja             estado baja (404 para todo) + corta sus sockets
  *   GET   /tenants/:id/secretos/:clave  ver un secreto (queda auditado)
  *   POST  /tenants/:id/migrar           aplica migraciones pendientes a ese tenant
- *   GET   /tenants/:id/uso              uso por mes + estado del bot
+ *   GET   /tenants/:id/uso              uso por mes + estado del bot + consumo de IA del mes
+ *   POST  /tenants/:id/invitar          { email, name, role } crea el usuario y le manda la invitación
  *   POST  /tenants/:id/impersonar       token de owner para soporte (auditado)
  *   GET   /uso?mes=YYYY-MM[&recalcular=1]   uso de todos los tenants (facturación)
  *   GET   /auditoria?tenant_id=&limit=
@@ -42,6 +43,7 @@ const env = require('../tenancy/env');
 const subdominios = require('../tenancy/subdominios');
 const db = require('../db');
 const rubros = require('../rubros');
+const usoIa = require('../services/usoIa');
 
 const router = express.Router();
 
@@ -143,9 +145,12 @@ router.get('/tenants', h(async (_req, res) => {
 
 router.post('/tenants', h(async (req, res) => {
   const b = req.body || {};
+  // owner.invitar (sin contraseña): se crea con una contraseña aleatoria y le
+  // llega un email para elegir la suya.
+  const invitarOwner = !!(b.owner && b.owner.email && !b.owner.password && b.owner.invitar);
   const owner = b.owner && b.owner.email ? {
     email: String(b.owner.email).trim().toLowerCase(),
-    password: b.owner.password,
+    password: invitarOwner ? require('crypto').randomBytes(24).toString('base64url') : b.owner.password,
     name: b.owner.name || b.owner.nombre,
   } : null;
   const r = await provision.crearTenant({
@@ -161,11 +166,19 @@ router.post('/tenants', h(async (req, res) => {
     migrar: b.migrar !== false,
     owner,
   });
+  let invitacion = null;
+  if (invitarOwner && r.owner?.creado) {
+    const t = await tenantVivo(r.id);
+    invitacion = await runWithTenant(t, () => require('../services/cuentas')
+      .enviarInvitacion(t, { id: r.owner.id, email: owner.email, name: owner.name || 'Owner' }, { invitadoPor: { name: 'PymeAtenta' } }))
+      .then((x) => ({ enviada: x.ok, via: x.via }))
+      .catch((e) => ({ enviada: false, error: e.message }));
+  }
   await auditar(req, 'crear_tenant', r.id, {
     slug: r.slug, rubro: b.rubro || b.config?.rubro || null, base_existente: !!b.db_url, schema_creado: r.schemaCreado,
-    migraciones: r.migraciones.aplicadas, owner: owner?.email || null,
+    migraciones: r.migraciones.aplicadas, owner: owner?.email || null, invitacion: !!invitacion,
   });
-  res.status(201).json({ ok: true, ...r, tenant: vistaTenant(await filaTenant(r.id)) });
+  res.status(201).json({ ok: true, ...r, invitacion, tenant: vistaTenant(await filaTenant(r.id)) });
 }));
 
 router.get('/tenants/:id', h(async (req, res) => {
@@ -238,7 +251,35 @@ router.get('/tenants/:id/uso', h(async (req, res) => {
   } catch (e) {
     error = `No se pudo leer la base del tenant: ${e.code || e.message}`;
   }
-  res.json({ ok: true, slug: t.slug, actual, historial, bot, error });
+  const ia = await usoIa.resumenMes(t).catch(() => null);
+  res.json({ ok: true, slug: t.slug, actual, historial, bot, ia, error });
+}));
+
+// Invitar un usuario a un tenant (ej. el dueño, al dar de alta un cliente)
+router.post('/tenants/:id/invitar', h(async (req, res) => {
+  const t = await tenantVivo(req.params.id);
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const name = String(req.body?.name || req.body?.nombre || '').trim() || email.split('@')[0];
+  const role = req.body?.role || 'owner';
+  if (!/^[^s@]+@[^s@]+.[^s@]+$/.test(email)) return res.status(400).json({ ok: false, error: 'Email inválido' });
+  if (!['owner', 'director', 'gerente', 'supervisor', 'vendedor'].includes(role)) return res.status(400).json({ ok: false, error: 'Rol inválido' });
+  const r = await runWithTenant(t, async () => {
+    const [[existe]] = await db.execute('SELECT id, name, email, active FROM users WHERE LOWER(email) = ?', [email]);
+    let user = existe;
+    if (!user) {
+      const hash = await require('bcrypt').hash(require('crypto').randomBytes(24).toString('base64url'), 10);
+      const [ins] = await db.execute('INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, ?, ?, ?, NULL, 1)', [name, email, hash, role]);
+      user = { id: ins.insertId, name, email, active: 1 };
+    } else if (!user.active) {
+      const e = new Error('Ese usuario existe y está desactivado: reactivalo desde el CRM');
+      e.status = 409;
+      throw e;
+    }
+    const inv = await require('../services/cuentas').enviarInvitacion(t, user, { invitadoPor: { name: 'PymeAtenta' } });
+    return { user, creado: !existe, enviada: inv.ok, via: inv.via };
+  });
+  await auditar(req, 'invitar_usuario', t.id, { slug: t.slug, email, role, creado: r.creado });
+  res.json({ ok: true, ...r });
 }));
 
 router.post('/tenants/:id/impersonar', h(async (req, res) => {
@@ -282,7 +323,8 @@ router.get('/uso', h(async (req, res) => {
     `SELECT t.id, t.slug, t.nombre, t.plan, t.estado, u.usuarios_activos, u.leads_ingresados, u.updated_at
        FROM tenants t LEFT JOIN uso_mensual u ON u.tenant_id = t.id AND u.mes = ?
       WHERE t.estado <> 'baja' ORDER BY t.nombre`, [mes]);
-  res.json({ ok: true, mes, tenants: rows, errores });
+  const ia = await usoIa.usoTodos(mes);
+  res.json({ ok: true, mes, tenants: rows.map((r) => ({ ...r, ia: ia.get(r.id) || null })), errores });
 }));
 
 router.get('/auditoria', h(async (req, res) => {

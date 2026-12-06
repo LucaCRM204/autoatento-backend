@@ -3,7 +3,17 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcrypt');
 const pool = require('../db');
 const { cookieName } = require('../tenancy/middleware');
+const { crearLimite } = require('../utils/limite');
+const cuentas = require('../services/cuentas');
 const router = express.Router();
+
+// Intentos fallidos cada 15 minutos: 10 por tenant + email y 50 por tenant + IP
+// (una oficina entera sale por la misma IP: el de IP es más generoso)
+const limiteEmail = crearLimite({ max: 10, ventanaMs: 15 * 60 * 1000 });
+const limiteIp = crearLimite({ max: 50, ventanaMs: 15 * 60 * 1000 });
+// 5 pedidos de recuperación por tenant + IP por hora
+const limiteOlvide = crearLimite({ max: 5, ventanaMs: 60 * 60 * 1000 });
+const MIN_PASSWORD = 8;
 
 // Middleware: valida token desde header o cookie del tenant.
 // (resolveTenant ya rechazó con 401 los tokens de otro tenant o sin tid)
@@ -25,14 +35,28 @@ router.post('/login', async (req, res) => {
     const { email, password } = req.body || {};
     if (!email || !password) return res.status(400).json({ error: 'missing_fields' });
 
+    const kEmail = `${req.tenant.id}:${String(email).toLowerCase()}`;
+    const kIp = `${req.tenant.id}:${req.ip}`;
+    const lim = limiteEmail.bloqueado(kEmail) ? [limiteEmail, kEmail] : limiteIp.bloqueado(kIp) ? [limiteIp, kIp] : null;
+    if (lim) {
+      res.set('Retry-After', String(lim[0].segundosRestantes(lim[1])));
+      return res.status(429).json({ error: 'Demasiados intentos. Esperá unos minutos o recuperá tu contraseña.' });
+    }
+    const fallo = () => {
+      limiteEmail.sumar(kEmail);
+      limiteIp.sumar(kIp);
+      return res.status(401).json({ error: 'Credenciales inválidas' });
+    };
+
     const [rows] = await pool.execute('SELECT * FROM users WHERE email = ? LIMIT 1', [email]);
     const user = rows[0];
-
-    // Solo verificar si el usuario existe, no el estado active (se valida en el middleware de auth)
-    if (!user) return res.status(401).json({ error: 'Credenciales inválidas' });
+    if (!user || !user.password) return fallo();
 
     const ok = await bcrypt.compare(password, user.password);
-    if (!ok) return res.status(401).json({ error: 'Credenciales inválidas' });
+    if (!ok) return fallo();
+    // Usuario dado de baja: no entra (antes recibía un token que fallaba en cada request)
+    if (!user.active) return res.status(403).json({ error: 'Tu usuario está desactivado. Hablá con el administrador de tu cuenta.' });
+    limiteEmail.limpiar(kEmail);
 
     const token = jwt.sign(
       // tid: tenant de la sesión (se valida en cada request y en el handshake del socket)
@@ -82,6 +106,58 @@ router.get('/me', requireAuth, (req, res) => {
     email: req.user.email,
     active: req.user.active
   });
+});
+
+// POST /api/auth/olvide  { email }
+// Siempre responde lo mismo (no revela si el email existe).
+router.post('/olvide', async (req, res) => {
+  const generico = { ok: true, mensaje: 'Si el email está registrado, te mandamos un link para elegir una contraseña nueva.' };
+  try {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    if (!email) return res.status(400).json({ error: 'Falta el email' });
+    const clave = `${req.tenant.id}:${req.ip}`;
+    if (limiteOlvide.bloqueado(clave)) return res.status(429).json({ error: 'Demasiados pedidos. Probá en una hora.' });
+    limiteOlvide.sumar(clave);
+    const [[user]] = await pool.execute('SELECT id, email, name, active FROM users WHERE LOWER(email) = ? LIMIT 1', [email]);
+    if (user && user.active) await cuentas.enviarReset(req.tenant, user, { ip: req.ip });
+    res.json(generico);
+  } catch (e) {
+    console.error(`[auth] olvide [${req.tenant?.slug}]:`, e.message);
+    res.json(generico);
+  }
+});
+
+// GET /api/auth/restablecer/:token  -> { ok, email, nombre, tipo } si el link sirve
+router.get('/restablecer/:token', async (req, res) => {
+  try {
+    const t = await cuentas.buscarToken(req.params.token);
+    if (!t) return res.status(404).json({ ok: false, error: 'El link venció o ya se usó. Pedí uno nuevo.' });
+    res.json({ ok: true, email: t.email, nombre: t.name, tipo: t.tipo });
+  } catch (e) {
+    console.error('[auth] restablecer GET:', e.message);
+    res.status(500).json({ ok: false, error: 'Error interno' });
+  }
+});
+
+// POST /api/auth/restablecer  { token, password }
+router.post('/restablecer', async (req, res) => {
+  try {
+    const { token, password } = req.body || {};
+    if (!password || String(password).length < MIN_PASSWORD) {
+      return res.status(400).json({ ok: false, error: `La contraseña tiene que tener al menos ${MIN_PASSWORD} caracteres` });
+    }
+    const t = await cuentas.buscarToken(token);
+    if (!t) return res.status(404).json({ ok: false, error: 'El link venció o ya se usó. Pedí uno nuevo.' });
+    // Si lo desactivaron después de mandarle el link, el link no sirve
+    if (!t.active) return res.status(403).json({ ok: false, error: 'Tu usuario está desactivado' });
+    const hash = await bcrypt.hash(String(password), 10);
+    await pool.execute('UPDATE users SET password = ? WHERE id = ?', [hash, t.user_id]);
+    await cuentas.marcarUsado(t.id);
+    res.json({ ok: true, email: t.email });
+  } catch (e) {
+    console.error('[auth] restablecer POST:', e.message);
+    res.status(500).json({ ok: false, error: 'Error interno' });
+  }
 });
 
 // POST /api/auth/logout

@@ -17,6 +17,15 @@ const E = require('../testing/entorno');
 const { levantarServer } = require('../scripts/lib/test-server');
 const { listMigrations } = require('../tenancy/migrate');
 const { getControlPool } = require('../tenancy/control');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+// Emails del server de prueba (MAIL_TRANSPORT=archivo): una línea JSON por email
+const MAILS = path.join(os.tmpdir(), `pymeatenta-mails-${process.pid}.jsonl`);
+const mails = () => (fs.existsSync(MAILS) ? fs.readFileSync(MAILS, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const ultimoMail = (para) => mails().filter((m) => m.para === para).pop();
+const tokenDe = (link) => new URL(link).searchParams.get('token');
 
 let srv;
 const BASE = 'pymeatenta.test'; // BASE_DOMAIN del server de prueba
@@ -60,6 +69,11 @@ before(async () => {
     TENANT_CACHE_TTL_MS: '500',
     AGENT_DISABLED: '0',
     BASE_DOMAIN: BASE,
+    MAIL_TRANSPORT: 'archivo',
+    MAIL_ARCHIVO: MAILS,
+    CORS_ORIGINS: 'https://permitido.test',
+    RESEND_API_KEY: '',
+    IA_TOPE_USD_DEFAULT: '',
   });
   tok.A = (await login(A)).token;
   tok.B = (await login(B)).token;
@@ -70,6 +84,7 @@ before(async () => {
 
 after(async () => {
   if (srv) await srv.stop();
+  try { fs.unlinkSync(MAILS); } catch { /* no estaba */ }
   await E.limpiar();
 });
 
@@ -410,6 +425,155 @@ describe('multi-rubro (A concesionaria, B inmobiliaria)', () => {
   });
 });
 
+describe('usuarios: permisos por rol', () => {
+  const comoVend = (r) => r.set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+  it('un vendedor no puede crear usuarios (ni dueños)', async () => {
+    const r = await comoVend(api().post('/api/users')).send({ name: 'Intruso', email: 'intruso@test.local', role: 'owner', password: 'clave-larga-123' });
+    assert.equal(r.status, 403, txt(r));
+  });
+  it('un supervisor tampoco', async () => {
+    const sup = await login(A, 'super@test.local');
+    const r = await api().post('/api/users').set('X-Tenant', A.slug).set('Authorization', `Bearer ${sup.token}`)
+      .send({ name: 'X', email: 'x@test.local', role: 'vendedor', reportsTo: A.ids.sup, password: 'clave-larga-123' });
+    assert.equal(r.status, 403);
+  });
+  it('el vendedor cambia su nombre pero no su rol ni su estado', async () => {
+    assert.equal((await comoVend(api().put(`/api/users/${A.ids.v1}`)).send({ role: 'owner' })).status, 403);
+    assert.equal((await comoVend(api().put(`/api/users/${A.ids.v1}`)).send({ active: 0 })).status, 403);
+    assert.equal((await comoVend(api().put(`/api/users/${A.ids.v2}`)).send({ name: 'Otro' })).status, 403);
+    const ok = await comoVend(api().put(`/api/users/${A.ids.v1}`)).send({ name: `Vend1 ${A.marca}` });
+    assert.equal(ok.status, 200, txt(ok));
+  });
+  it('la lista de usuarios no trae contraseñas', async () => {
+    const r = await comoVend(api().get('/api/users'));
+    assert.equal(r.status, 200);
+    assert.ok(!/password|\$2[aby]\$/.test(txt(r)));
+  });
+  it('no se puede dejar la cuenta sin dueño ni borrarse a uno mismo', async () => {
+    assert.equal((await comoA(api().put(`/api/users/${A.ids.owner}`)).send({ active: 0 })).status, 403);
+    assert.equal((await comoA(api().delete(`/api/users/${A.ids.owner}`))).status, 400);
+  });
+  it('usuario desactivado: no hace login ni conecta el socket', async () => {
+    const v2 = await login(A, 'vend2@test.local');
+    assert.equal((await comoA(api().put(`/api/users/${A.ids.v2}`)).send({ active: 0 })).status, 200);
+    const r = await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email: 'vend2@test.local', password: E.PASSWORD });
+    assert.equal(r.status, 403, txt(r));
+    const s = await conectar(v2.token, A.slug);
+    assert.ok(!s.ok, 'el socket de un usuario desactivado no conecta');
+    s.s.close();
+    assert.equal((await api().get('/api/leads').set('X-Tenant', A.slug).set('Authorization', `Bearer ${v2.token}`)).status, 403);
+    assert.equal((await comoA(api().put(`/api/users/${A.ids.v2}`)).send({ active: 1 })).status, 200);
+  });
+});
+
+describe('invitaciones y recuperación de contraseña', () => {
+  const email = 'nuevo@test.local';
+  let token;
+  it('el dueño crea un usuario sin contraseña y le llega la invitación al CRM de su tenant', async () => {
+    const r = await comoA(api().post('/api/users')).send({ name: 'Nuevo', email, role: 'vendedor', reportsTo: A.ids.sup });
+    assert.equal(r.status, 201, txt(r));
+    assert.equal(r.body.invitacion.enviada, true);
+    const m = ultimoMail(email);
+    assert.ok(m, 'mandó el email');
+    assert.ok(m.link.startsWith(`https://crm.${A.slug}.test/restablecer?token=`), m.link);
+    token = tokenDe(m.link);
+  });
+  it('el link sirve en su tenant y no en otro', async () => {
+    assert.equal((await api().get(`/api/auth/restablecer/${token}`).set('X-Tenant', B.slug)).status, 404);
+    const r = await api().get(`/api/auth/restablecer/${token}`).set('X-Tenant', A.slug);
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.tipo, 'invitacion');
+    assert.equal(r.body.email, email);
+  });
+  it('elige contraseña (mínimo 8), entra, y el link no se puede volver a usar', async () => {
+    assert.equal((await api().post('/api/auth/restablecer').set('X-Tenant', A.slug).send({ token, password: 'corta' })).status, 400);
+    const ok = await api().post('/api/auth/restablecer').set('X-Tenant', A.slug).send({ token, password: 'una-clave-nueva' });
+    assert.equal(ok.status, 200, txt(ok));
+    const l = await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email, password: 'una-clave-nueva' });
+    assert.equal(l.status, 200);
+    assert.equal((await api().post('/api/auth/restablecer').set('X-Tenant', A.slug).send({ token, password: 'otra-clave-mas' })).status, 404);
+  });
+  it('"olvidé mi contraseña" responde igual exista o no el email, y solo manda si existe', async () => {
+    const antes = mails().length;
+    const r1 = await api().post('/api/auth/olvide').set('X-Tenant', A.slug).send({ email: 'no-existe@test.local' });
+    const r2 = await api().post('/api/auth/olvide').set('X-Tenant', A.slug).send({ email });
+    assert.equal(r1.status, 200);
+    assert.deepEqual(r1.body, r2.body);
+    assert.equal(mails().length, antes + 1);
+    const t2 = tokenDe(ultimoMail(email).link);
+    const ok = await api().post('/api/auth/restablecer').set('X-Tenant', A.slug).send({ token: t2, password: 'clave-recuperada' });
+    assert.equal(ok.status, 200);
+    assert.equal((await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email, password: 'clave-recuperada' })).status, 200);
+  });
+  it('login: 10 intentos fallidos bloquean ese email y no al resto', async () => {
+    let ultimo;
+    for (let i = 0; i < 11; i++) {
+      ultimo = await api().post('/api/auth/login').set('X-Tenant', B.slug).send({ email: 'fuerza@bruta.test', password: `mala-${i}` });
+    }
+    assert.equal(ultimo.status, 429);
+    assert.equal((await api().post('/api/auth/login').set('X-Tenant', B.slug).send({ email: 'owner@test.local', password: E.PASSWORD })).status, 200);
+  });
+});
+
+describe('consumo de IA por tenant', () => {
+  it('el bot reporta tokens y se suman solo a su tenant, con costo estimado', async () => {
+    const r = await api().post(`/api/t/${A.slug}/webhooks/uso-ia`).set('x-api-key', A.keys['whatsapp-bot'])
+      .send({ modelo: 'gpt-4o-mini', tokens_entrada: 100000, tokens_salida: 20000 });
+    assert.equal(r.status, 200, txt(r));
+    const a = (await comoA(api().get('/api/configuracion'))).body.ia;
+    const b = (await comoB(api().get('/api/configuracion'))).body.ia;
+    assert.equal(a.tokens_entrada, 100000);
+    assert.ok(Math.abs(a.gastado_usd - 0.027) < 0.0001, String(a.gastado_usd)); // 0.1M*0.15 + 0.02M*0.6
+    assert.equal(b.gastado_usd, 0);
+    const vend = await api().get('/api/configuracion').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.ok(!('ia' in vend.body), 'el vendedor no ve el consumo');
+  });
+  it('datos inválidos -> 400; key de otro tenant -> 401', async () => {
+    assert.equal((await api().post(`/api/t/${A.slug}/webhooks/uso-ia`).set('x-api-key', A.keys['whatsapp-bot']).send({ modelo: 'x', tokens_entrada: -1, tokens_salida: 1 })).status, 400);
+    assert.equal((await api().post(`/api/t/${A.slug}/webhooks/uso-ia`).set('x-api-key', B.keys['whatsapp-bot']).send({ modelo: 'x', tokens_entrada: 1, tokens_salida: 1 })).status, 401);
+  });
+  it('con el tope alcanzado el bot recibe permitido: false (y el otro tenant no)', async () => {
+    const sa = (await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).body.token;
+    const patch = (v) => api().patch(`/api/superadmin/tenants/${A.id}`).set('Authorization', `Bearer ${sa}`).send({ config: { ia_tope_usd: v } });
+    assert.equal((await patch(0.01)).status, 200);
+    await new Promise((r) => setTimeout(r, 700)); // caché del registro
+    const a = await api().get(`/api/t/${A.slug}/webhooks/uso-ia`).set('x-api-key', A.keys['whatsapp-bot']);
+    assert.equal(a.body.permitido, false, txt(a));
+    const b = await api().get(`/api/t/${B.slug}/webhooks/uso-ia`).set('x-api-key', B.keys['whatsapp-bot']);
+    assert.equal(b.body.permitido, true);
+    const uso = await api().get(`/api/superadmin/tenants/${A.id}/uso`).set('Authorization', `Bearer ${sa}`);
+    assert.equal(uso.body.ia.bloqueado, true);
+    assert.equal((await patch(0)).status, 200);
+  });
+});
+
+describe('WhatsApp: estado visible para el tenant', () => {
+  it('el dueño ve el estado y el detalle; el vendedor solo el resumen', async () => {
+    const r = await comoA(api().get('/api/whatsapp/estado'));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.resumen, 'sin_respuesta'); // el bot de prueba apunta a un puerto cerrado
+    assert.ok(Array.isArray(r.body.sesiones));
+    const v = await api().get('/api/whatsapp/estado').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.equal(v.status, 200);
+    assert.ok(!('sesiones' in v.body));
+    assert.ok(!/127\.0\.0\.1/.test(txt(r)), 'no expone la URL del bot');
+  });
+});
+
+describe('CORS y URLs por variables de entorno', () => {
+  const pre = (origin) => api().options('/api/leads').set('Origin', origin).set('Access-Control-Request-Method', 'GET');
+  it('permite CORS_ORIGINS, el demo viejo y los dominios de los tenants', async () => {
+    for (const o of ['https://permitido.test', 'https://autoatento.vercel.app', `https://crm.${A.slug}.test`, `https://${B.slug}.${BASE}`, 'http://localhost:5173']) {
+      assert.equal((await pre(o)).headers['access-control-allow-origin'], o, o);
+    }
+  });
+  it('rechaza cualquier otro origen', async () => {
+    for (const o of ['https://malicioso.test', `https://${A.slug}.otro-dominio.test`]) {
+      assert.equal((await pre(o)).headers['access-control-allow-origin'], undefined, o);
+    }
+  });
+});
+
 describe('panel superadmin', () => {
   let saToken;
   before(async () => {
@@ -470,6 +634,52 @@ describe('panel superadmin', () => {
     assert.match(r.body.error, /automáticos/);
   });
 
+  it('invitar: crea el usuario en la base del tenant y manda el email', async () => {
+    const r = await api().post(`/api/superadmin/tenants/${B.id}/invitar`).set('Authorization', `Bearer ${saToken}`)
+      .send({ email: 'duenio2@test.local', name: 'Dueño 2', role: 'owner' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.creado, true);
+    const [u] = await E.enBase(B, "SELECT role FROM users WHERE email = 'duenio2@test.local'");
+    assert.equal(u.role, 'owner');
+    assert.equal((await E.enBase(A, "SELECT id FROM users WHERE email = 'duenio2@test.local'")).length, 0);
+    assert.ok(ultimoMail('duenio2@test.local').link.includes(B.slug));
+  });
+  it('alta con owner.invitar: crea el owner sin contraseña conocida y le manda la invitación', async () => {
+    // Base existente con nombre crm_test_* para que la limpieza la borre.
+    const schema = E.schemaDe('inv');
+    const mysql = require('mysql2/promise');
+    const env = require('../tenancy/env');
+    const c = await mysql.createConnection({ uri: env.tenantServerUrl() });
+    try { await c.query(`CREATE DATABASE \`${schema}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); } finally { await c.end(); }
+    const slug = `${E.PREFIJO}inv`;
+    const r = await api().post('/api/superadmin/tenants').set('Authorization', `Bearer ${saToken}`).send({
+      slug, nombre: 'Invitado SA', rubro: 'consultorio', migrar: true,
+      db_url: env.withDatabase(env.tenantServerUrl(), schema),
+      owner: { email: 'duenio-inv@test.local', name: 'Dueña', invitar: true },
+    });
+    assert.equal(r.status, 201, txt(r));
+    assert.equal(r.body.invitacion?.enviada, true, txt(r));
+    const link = ultimoMail('duenio-inv@test.local').link;
+    assert.ok(link.includes(slug));
+    // Elige su contraseña con el link y entra.
+    const nueva = 'mi-clave-nueva-123';
+    const rr = await api().post('/api/auth/restablecer').set('X-Tenant', slug).send({ token: tokenDe(link), password: nueva });
+    assert.equal(rr.status, 200, txt(rr));
+    const login = await api().post('/api/auth/login').set('X-Tenant', slug).send({ email: 'duenio-inv@test.local', password: nueva });
+    assert.equal(login.status, 200, txt(login));
+    assert.equal(login.body.user.role, 'owner');
+  });
+  it('alta sin contraseña y sin invitar -> 400', async () => {
+    const r = await api().post('/api/superadmin/tenants').set('Authorization', `Bearer ${saToken}`)
+      .send({ slug: `${E.PREFIJO}sinpass`, nombre: 'X', rubro: 'servicios', owner: { email: 'o@test.local' } });
+    assert.equal(r.status, 400, txt(r));
+  });
+  it('GET /config trae los rubros y los planes', async () => {
+    const r = await api().get('/api/superadmin/config').set('Authorization', `Bearer ${saToken}`);
+    assert.deepEqual(r.body.rubros.map((x) => x.key).sort(), ['comercio', 'concesionaria', 'consultorio', 'inmobiliaria', 'servicios']);
+    assert.ok(r.body.planes.includes('pro'));
+  });
+
   describe('suspensión', () => {
     after(async () => {
       await api().post(`/api/superadmin/tenants/${B.id}/reactivar`).set('Authorization', `Bearer ${saToken}`);
@@ -502,7 +712,165 @@ describe('panel superadmin', () => {
   });
 });
 
+describe('datos demo por rubro', () => {
+  const { sembrarDemo, DATOS, RUBROS_DEMO } = require('../scripts/lib/demo-rubros');
+  const rubrosMod = require('../rubros');
+  const mysql = require('mysql2/promise');
+  const env = require('../tenancy/env');
+  let dbUrl;
+  before(async () => {
+    const schema = E.schemaDe('demo');
+    const c = await mysql.createConnection({ uri: env.tenantServerUrl() });
+    try { await c.query(`CREATE DATABASE \`${schema}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); } finally { await c.end(); }
+    dbUrl = env.withDatabase(env.tenantServerUrl(), schema);
+    await require('../tenancy/migrate').migrateDatabase(dbUrl);
+    const d = await mysql.createConnection({ uri: dbUrl });
+    try {
+      await d.query("INSERT INTO users (name, email, password, role, active) VALUES ('Dueño', 'o@demo.test', 'x', 'owner', 1), ('Vend', 'v@demo.test', 'x', 'vendedor', 1)");
+      await d.query("INSERT INTO leads (nombre, telefono, estado) VALUES ('Lead real', '1100000000', 'nuevo')");
+    } finally { await d.end(); }
+  });
+  const leer = async (sql, p) => {
+    const d = await mysql.createConnection({ uri: dbUrl });
+    try { return (await d.query(sql, p))[0]; } finally { await d.end(); }
+  };
+
+  it('hay datos para los cinco rubros', () => {
+    assert.deepEqual([...RUBROS_DEMO].sort(), rubrosMod.listaRubros().map((r) => r.key).sort());
+  });
+  for (const rubro of ['concesionaria', 'inmobiliaria', 'consultorio', 'comercio', 'servicios']) {
+    it(`${rubro}: carga leads con etapas y campos del rubro, y --reemplazar no toca los reales`, async () => {
+      const r = await sembrarDemo(dbUrl, rubro, { reemplazar: true });
+      assert.equal(r.leads, DATOS[rubro].length);
+      const filas = await leer("SELECT estado, etiqueta, campos, assigned_to FROM leads WHERE JSON_EXTRACT(campos, '$._demo') IS NOT NULL");
+      assert.equal(filas.length, DATOS[rubro].length, 'solo quedan los demo de este rubro');
+      const p = rubrosMod.plantilla(rubro);
+      const etapas = new Set(p.etapas.map((e) => e.key));
+      const claves = new Set([...p.campos.map((c) => c.key), '_demo']);
+      for (const f of filas) {
+        assert.ok(etapas.has(f.estado), f.estado);
+        const campos = typeof f.campos === 'string' ? JSON.parse(f.campos) : f.campos;
+        assert.equal(campos._demo, rubro);
+        for (const k of Object.keys(campos)) assert.ok(claves.has(k), `${rubro}: campo ${k}`);
+        assert.ok(f.assigned_to);
+      }
+      assert.equal((await leer("SELECT id FROM leads WHERE nombre = 'Lead real'")).length, 1);
+    });
+  }
+});
+
+describe('migración de Fiat (copia de prueba, nunca producción)', () => {
+  const mysql = require('mysql2/promise');
+  const bcrypt = require('bcrypt');
+  const fs = require('fs');
+  const path = require('path');
+  const env = require('../tenancy/env');
+  const fiat = require('../scripts/migrar-fiat');
+  const slug = `${E.PREFIJO}fiat`;
+  let dbUrl;
+  const correr = (...args) => fiat.main(['--slug', slug, ...args]);
+  const leer = async (sql, p) => {
+    const d = await mysql.createConnection({ uri: dbUrl });
+    try { return (await d.query(sql, p))[0]; } finally { await d.end(); }
+  };
+  const log = console.log;
+
+  before(async () => {
+    // Copia del esquema de Fiat en producción: database.sql (= 000) + lo que
+    // agregaba su backend al arrancar (= 001 y 002), sin schema_migrations.
+    const schema = E.schemaDe('fiat');
+    const c = await mysql.createConnection({ uri: env.tenantServerUrl() });
+    try { await c.query(`CREATE DATABASE \`${schema}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); } finally { await c.end(); }
+    dbUrl = env.withDatabase(env.tenantServerUrl(), schema);
+    const d = await mysql.createConnection({ uri: dbUrl, multipleStatements: true });
+    try {
+      for (const f of ['000_baseline.sql', '001_agente_ia.sql', '002_wa_messages_sent_by.sql']) {
+        await d.query(fs.readFileSync(path.join(__dirname, '..', 'migrations', f), 'utf8'));
+      }
+      const hash = await bcrypt.hash(E.PASSWORD, 8);
+      await d.query(`INSERT INTO users (name, email, password, role, active) VALUES
+        ('Dueño Fiat', 'owner@fiat.test', ?, 'owner', 1), ('Vend Fiat', 'vend@fiat.test', ?, 'vendedor', 1),
+        ('Agente IA', 'agente@fiat.test', ?, 'supervisor', 0)`, [hash, hash, hash]);
+      await d.query(`INSERT INTO leads (nombre, telefono, modelo, marca, estado, fuente, assigned_to) VALUES
+        ('L1', '1155550001', 'Cronos', 'fiat', 'nuevo', 'community', 2), ('L2', '1155550002', 'Pulse', 'fiat', 'rellamado', 'Emanuel', 2),
+        ('L3', '1155550003', 'Toro', 'fiat', 'en_espera', 'fast_lead', 2), ('L4', '1155550004', 'Argo', 'fiat', 'vendido', 'whatsapp-bot', 2)`);
+      await d.query("INSERT INTO notas_internas (lead_id, texto, usuario, user_id) VALUES (1, 'nota', 'Vend Fiat', 2)");
+      await d.query("INSERT INTO wa_messages (session_id, lead_id, phone, direction, message) VALUES ('user_2', 1, '5491155550001', 'in', 'hola')");
+    } finally { await d.end(); }
+    process.env.FIAT_DB_URL = dbUrl;
+    console.log = () => {}; // el script imprime el informe
+  });
+  after(() => { console.log = log; delete process.env.FIAT_DB_URL; });
+
+  it('inspección: solo lectura, ve estados y fuentes que la plantilla no tiene y todas las migraciones pendientes', async () => {
+    const r = await correr();
+    assert.equal(r.paso, 'inspeccionar');
+    assert.equal(r.filas.leads, 4);
+    assert.deepEqual(r.estados_nuevos, ['en_espera']);
+    assert.deepEqual([...r.fuentes_nuevas].sort(), ['Emanuel', 'whatsapp-bot']);
+    assert.ok(r.pendientes.includes('000_baseline') && r.pendientes.includes('007_password_resets'));
+    assert.equal((await leer("SHOW TABLES LIKE 'schema_migrations'")).length, 0, 'no crea nada');
+  });
+  it('guardas: fuera de producción solo bases crm_test_*, y producción pide --confirmo-produccion', async () => {
+    process.env.FIAT_DB_URL = env.withDatabase(env.tenantServerUrl(), 'railway');
+    await assert.rejects(correr(), /crm_test_/);
+    process.env.FIAT_DB_URL = dbUrl;
+    const prev = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      await assert.rejects(correr('--registrar'), /PRODUCCIÓN/);
+      await assert.rejects(correr('--migrar'), /PRODUCCIÓN/);
+    } finally { process.env.NODE_ENV = prev; }
+    assert.equal(fiat.esProduccion('mysql://u:p@otro-host.ejemplo:3306/railway'), true);
+  });
+  it('migrar antes de registrar -> error', async () => {
+    await assert.rejects(correr('--migrar'), /registr/);
+  });
+  it('registrar: tenant suspendido, sin migrar, con las etapas y fuentes de la base', async () => {
+    const r = await correr('--registrar');
+    assert.deepEqual(r.etapasExtra, ['en_espera']);
+    assert.deepEqual(r.fuentesExtra, ['Emanuel']);
+    assert.deepEqual(r.invalidas, ['fuente "whatsapp-bot"']);
+    const [t] = await getControlPool().query('SELECT estado, config FROM tenants WHERE slug = ?', [slug]);
+    assert.equal(t[0].estado, 'suspendido');
+    const config = typeof t[0].config === 'string' ? JSON.parse(t[0].config) : t[0].config;
+    assert.equal(config.rubro, 'concesionaria');
+    assert.ok(config.crm.etapas.some((e) => e.key === 'en_espera'));
+    assert.equal(config.sheet_fuentes['sheet-emanuel'], 'Emanuel');
+    assert.equal((await leer("SHOW TABLES LIKE 'schema_migrations'")).length, 0, 'todavía sin migrar');
+    await assert.rejects(correr('--registrar'), /ya está registrado/);
+  });
+  it('migrar: aplica 000 a 007 sin perder filas y el owner entra después de reactivar', async () => {
+    const r = await correr('--migrar');
+    assert.deepEqual(r.perdidas, []);
+    assert.ok(r.aplicadas.includes('003_leads_marca_varchar') && r.aplicadas.includes('007_password_resets'));
+    assert.equal(r.despues.leads, 4);
+    assert.equal(r.despues.users, 3);
+    const [col] = await leer("SELECT DATA_TYPE AS t FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'leads' AND COLUMN_NAME = 'marca'");
+    assert.equal(col.t, 'varchar');
+    const sa = await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD });
+    const [[t]] = await getControlPool().query('SELECT id FROM tenants WHERE slug = ?', [slug]);
+    assert.equal((await api().post(`/api/superadmin/tenants/${t.id}/reactivar`).set('Authorization', `Bearer ${sa.body.token}`)).status, 200);
+    const login = await api().post('/api/auth/login').set('X-Tenant', slug).send({ email: 'owner@fiat.test', password: E.PASSWORD });
+    assert.equal(login.status, 200, txt(login));
+    const leads = await api().get('/api/leads').set('X-Tenant', slug).set('Authorization', `Bearer ${login.body.token}`);
+    assert.equal(leads.status, 200, txt(leads));
+    assert.equal((leads.body.leads || leads.body).length, 4);
+  });
+});
+
 describe('capa de tenancy (sin HTTP)', () => {
+  it('el bot global (WA_BOT_URL) solo lo usan los tenants viejos, nunca uno con rubro', () => {
+    const { puedeUsarBotGlobal } = require('../tenancy/settings');
+    const antes = process.env.WA_BOT_FALLBACK_TENANTS;
+    delete process.env.WA_BOT_FALLBACK_TENANTS;
+    assert.equal(puedeUsarBotGlobal({ slug: 'demo', config: {} }), true);
+    assert.equal(puedeUsarBotGlobal({ slug: 'nuevo', config: { rubro: 'inmobiliaria' } }), false);
+    process.env.WA_BOT_FALLBACK_TENANTS = 'demo';
+    assert.equal(puedeUsarBotGlobal({ slug: 'fiat', config: {} }), false);
+    assert.equal(puedeUsarBotGlobal({ slug: 'demo', config: { rubro: 'concesionaria' } }), true);
+    if (antes === undefined) delete process.env.WA_BOT_FALLBACK_TENANTS; else process.env.WA_BOT_FALLBACK_TENANTS = antes;
+  });
   it('db sin tenant en el contexto tira NO_TENANT (nunca usa un pool por defecto)', async () => {
     const db = require('../db');
     await assert.rejects(() => db.query('SELECT 1'), (e) => e.code === 'NO_TENANT');

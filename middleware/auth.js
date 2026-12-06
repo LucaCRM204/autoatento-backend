@@ -52,11 +52,13 @@ const authenticateToken = async (req, res, next) => {
           return res.status(403).json({ ok: false, error: 'Usuario no encontrado' });
         }
       } catch (dbError) {
+        // Antes seguía con los datos del token (fail-open): un usuario dado de
+        // baja entraba igual si la base fallaba. Ahora se corta.
         console.error('Error consultando usuario en DB:', dbError.message);
-        req.user = decoded;
+        return res.status(503).json({ ok: false, error: 'No se pudo verificar la sesión, probá de nuevo' });
       }
     } else {
-      req.user = decoded;
+      return res.status(503).json({ ok: false, error: 'Servidor sin base configurada' });
     }
 
     next();

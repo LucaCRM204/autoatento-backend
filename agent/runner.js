@@ -15,6 +15,7 @@ const pool = require('../db');
 const { currentTenant } = require('../tenancy/context');
 const { tenantNombre, tenantConfig, crmTenant } = require('../tenancy/settings');
 const { completar } = require('../rubros');
+const usoIa = require('../services/usoIa');
 
 const MAX_STEPS = 8;
 function init() { /* compatibilidad */ }
@@ -99,6 +100,8 @@ async function run(event) {
 
   const describir = EVENTOS[event.type];
   if (!describir) return { status: 'skipped', reason: `Tipo de evento desconocido: ${event.type}` };
+  // Tope mensual de IA del tenant (la key es una sola: ver services/usoIa.js)
+  if (!(await usoIa.puedeGastar())) return { status: 'skipped', reason: 'Se alcanzó el tope de consumo de IA del mes' };
 
   const [r] = await pool.execute(
     'INSERT INTO agent_runs (event_id, lead_id, trigger_type, model) VALUES (?, ?, ?, ?)',
