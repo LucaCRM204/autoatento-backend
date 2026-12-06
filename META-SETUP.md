@@ -10,6 +10,29 @@ Hay tres caminos. El primero funciona hoy, sin pedirle nada a Meta.
 
 En la ficha del lead, la sección **"De dónde vino"** muestra lo que haya llegado. Si no llegó nada, dice "Sin datos de anuncio".
 
+## Estado al 6/12/2026
+
+| Qué | Estado |
+|---|---|
+| App de Meta **"PymeAtenta"** (ID `1490450133274605`) | Creada |
+| Configuración básica | Completa: política de privacidad, condiciones del servicio y eliminación de datos en `pymeatenta.vercel.app` |
+| Webhook del objeto **Page** | Verificado contra `/api/meta/leadgen`, con el campo **`leadgen`** suscripto |
+| `META_VERIFY_TOKEN` en Railway | Cargada. `GET /api/meta/leadgen` con un token incorrecto responde 403 "Token de verificación incorrecto" |
+| `META_APP_SECRET` en Railway | **Falta cargarla** (ver 3.2). Mientras falte, los avisos `POST /api/meta/leadgen` responden 503 y no se procesan |
+| Permisos agregados a la app | `leads_retrieval`, `ads_read`, `pages_show_list`, `pages_read_engagement`, `pages_manage_metadata` (acceso estándar; falta el avanzado, ver 3.3) |
+| Portfolio comercial (Business Manager) | **Falta.** El perfil de Facebook que creó la app tiene una restricción para anuncios y no puede crearlo |
+| Verificación del negocio y revisión de la app | **Falta** (depende del portfolio) |
+
+**Lo que falta, en orden:**
+
+1. **Otra persona** (con su propio perfil de Facebook, sin restricciones) crea el portfolio comercial **"PymeAtenta"** en <https://business.facebook.com>.
+2. Esa persona queda como **administradora de la app**: en developers.facebook.com → app PymeAtenta → **Roles de la app → Roles → Agregar personas → Administrador**. La invitación la manda un administrador actual de la app y la otra persona la acepta.
+3. Con ese rol, **vincula la app al portfolio**: Configuración de la app → Básica → **Portfolio comercial** (o desde el portfolio: Configuración del negocio → Cuentas → Apps → Agregar → "Conectar un identificador de app" con `1490450133274605`).
+4. **Verificación del negocio** desde el portfolio (Centro de seguridad → Verificar negocio). Ver 3.3.
+5. **Revisión de la app** con acceso avanzado para los cinco permisos. Ver 3.3.
+
+**Mientras tanto**, los formularios de Meta entran por **Zapier o Make** (sección 2), sin aprobación de Meta. Los anuncios que abren WhatsApp ya traen el anuncio si el bot usa el conector (sección 1).
+
 ---
 
 ## 1. Anuncios que abren WhatsApp (hoy)
@@ -45,7 +68,27 @@ Si el lead ya existe, se le guarda el anuncio. Si todavía no existe, queda pend
 
 **Imágenes.** Las URLs de Meta vencen. El CRM descarga la imagen del anuncio (o la miniatura, si es video) en el momento y guarda una copia propia. Si no hay URL, usa la miniatura en bytes que manda Baileys.
 
-> **Pendiente del bot:** el bot de WhatsApp es un servicio aparte que no está en este workspace. Hay que agregarle el envío de `externalAdReply` (ver el código de arriba). Mientras no se haga, los leads de anuncios a WhatsApp entran igual, pero sin el anuncio.
+### Conector del bot (`pymeatenta-bot-conector`)
+
+Todo lo de esta sección, más el cupo de IA, ya está resuelto en un módulo aparte, sin dependencias y probado:
+`C:\Users\lucac\Downloads\autoatento\pymeatenta-bot-conector` (ver su README). El bot solo tiene que pasarle cada
+mensaje de Baileys (`atencion.procesar(msg)`) y, cuando tiene los datos, `atencion.cargarLead({...})`. El conector:
+
+- lee `contextInfo.externalAdReply` de cualquier tipo de mensaje (texto, foto, video, temporales, "ver una vez"),
+  convierte la miniatura (bytes) a base64 y lo manda a `whatsapp-anuncio` en el **primer** mensaje del cliente;
+- lo adjunta al body de `whatsapp-bot` cuando el bot carga el lead;
+- antes de cada respuesta con IA consulta `GET /webhooks/uso-ia`. Con cupo responde y reporta el consumo
+  (`POST /webhooks/uso-ia`). **Sin cupo** no responde con IA: le manda al cliente el `mensaje_derivacion` y llama a
+  `POST /webhooks/derivar`. Desde ahí esa charla la atiende una persona;
+- si el CRM **no responde** (caído, lento más de 8 s o key mala) el bot no se cae: no responde con IA y deriva. La
+  derivación queda en cola y se reintenta con `crm.reintentarPendientes()`.
+
+Pruebas: 12 contra un CRM falso (`npm test`) y una de punta a punta contra el CRM real en local
+(`test/punta-a-punta.js`), que termina en la ficha con "De dónde vino" y la imagen, en escritorio y a 390 px.
+
+> **Pendiente:** ningún tenant de producción tiene todavía un bot conectado (`wa_bot_url` vacío) ni una key
+> `whatsapp-bot` en `lead_api_keys`. Para conectar uno: cargá la key en **Panel → tenant → Secretos**, y en el bot
+> `CRM_URL=https://autoatento-backend-production.up.railway.app/api/t/<slug>` y `CRM_KEY=<esa key>`.
 
 ---
 
@@ -96,6 +139,16 @@ Son **nuevas**: no cambian ninguna variable que ya exista.
 | `META_VERIFY_TOKEN` | El token de verificación que inventaste (paso 3.1.4) |
 
 Cargalas **antes** del paso 3.1.4: Meta llama a la URL para verificarla y, sin las variables, el backend responde 503.
+
+`META_VERIFY_TOKEN` ya está cargada. Para la secreta, desde la carpeta del backend (con `railway link` al proyecto),
+en tu terminal, para que no quede en ningún archivo:
+
+```bash
+railway variables --service autoatento-backend --set "META_APP_SECRET=<la clave secreta de la app>"
+```
+
+Railway redespliega solo. Para comprobar sin mostrarla: `railway variables --json` y fijate que exista la clave
+`META_APP_SECRET` (32 caracteres). Un `POST /api/meta/leadgen` sin firma tiene que responder **401** (antes, 503).
 
 ### 3.3 Permisos y revisión de la app
 
