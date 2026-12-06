@@ -45,15 +45,8 @@ function telefonoWhatsApp(tel) {
 async function leadAccesible(req, leadId) {
   const [[lead]] = await pool.execute('SELECT id, nombre, telefono, modelo, assigned_to FROM leads WHERE id = ?', [leadId]);
   if (!lead) return { error: 404 };
-  const { id, role } = req.user;
-  if (['owner', 'dueño', 'director', 'gerente'].includes(role)) return { lead };
-  if (lead.assigned_to === id) return { lead };
-  if (role === 'supervisor' && lead.assigned_to) {
-    const [[v]] = await pool.execute(
-      'SELECT id FROM users WHERE id = ? AND (reportsTo = ? OR reportsTo IN (SELECT id FROM users WHERE reportsTo = ?))',
-      [lead.assigned_to, id, id]);
-    if (v) return { lead };
-  }
+  // Misma regla que el resto del CRM (services/acceso.js)
+  if (await require('../services/acceso').puedeVer(req.user, lead)) return { lead };
   return { error: 403 };
 }
 

@@ -466,8 +466,174 @@ describe('usuarios: permisos por rol', () => {
     const s = await conectar(v2.token, A.slug);
     assert.ok(!s.ok, 'el socket de un usuario desactivado no conecta');
     s.s.close();
-    assert.equal((await api().get('/api/leads').set('X-Tenant', A.slug).set('Authorization', `Bearer ${v2.token}`)).status, 403);
+    // 401 (no 403): la sesión ya no sirve y el front vuelve al login
+    const r2 = await api().get('/api/leads').set('X-Tenant', A.slug).set('Authorization', `Bearer ${v2.token}`);
+    assert.equal(r2.status, 401, txt(r2));
+    assert.equal(r2.body.codigo, 'usuario_inactivo');
     assert.equal((await comoA(api().put(`/api/users/${A.ids.v2}`)).send({ active: 1 })).status, 200);
+  });
+});
+
+describe('permisos sobre leads según la jerarquía', () => {
+  let tokV2;
+  let tokSup;
+  let deV1;
+  let deV2;
+  let sinAsignar;
+  const como = (tk) => (r) => r.set('X-Tenant', A.slug).set('Authorization', `Bearer ${tk}`);
+  const comoV1 = (r) => como(tok.vendA)(r);
+  const crear = async (body) => {
+    const r = await comoA(api().post('/api/leads')).send({ telefono: `11${Date.now() % 1e8}${Math.floor(Math.random() * 90 + 10)}`, modelo: 'Auto', ...body });
+    assert.equal(r.status, 200, txt(r));
+    return r.body.lead;
+  };
+  before(async () => {
+    tokV2 = (await login(A, 'vend2@test.local')).token;
+    tokSup = (await login(A, 'super@test.local')).token;
+    deV1 = await crear({ nombre: 'Perm V1', assigned_to: A.ids.v1 });
+    deV2 = await crear({ nombre: 'Perm V2', assigned_to: A.ids.v2 });
+    const db = await require('mysql2/promise').createConnection({ uri: A.dbUrl });
+    try {
+      const [r] = await db.execute("INSERT INTO leads (nombre, telefono, modelo, estado, fuente, assigned_to) VALUES ('Perm libre', '1199990000', 'Auto', 'nuevo', 'otro', NULL)");
+      sinAsignar = r.insertId;
+    } finally { await db.end(); }
+  });
+
+  it('el vendedor ve solo sus leads y los sin asignar', async () => {
+    const r = await comoV1(api().get('/api/leads'));
+    assert.equal(r.status, 200, txt(r));
+    const ids = r.body.leads.map((l) => l.id);
+    assert.ok(ids.includes(deV1.id));
+    assert.ok(ids.includes(sinAsignar));
+    assert.ok(!ids.includes(deV2.id), 'no ve el lead de otro vendedor');
+    assert.ok(r.body.leads.every((l) => l.assigned_to === null || l.assigned_to === A.ids.v1));
+  });
+
+  it('el supervisor ve los de su equipo', async () => {
+    const r = await como(tokSup)(api().get('/api/leads'));
+    const ids = r.body.leads.map((l) => l.id);
+    assert.ok(ids.includes(deV1.id) && ids.includes(deV2.id));
+  });
+
+  it('lead ajeno: GET, PUT, historial, notas, recordatorios y llamadas -> 403', async () => {
+    const id = deV2.id;
+    assert.equal((await comoV1(api().get(`/api/leads/${id}`))).status, 403);
+    assert.equal((await comoV1(api().put(`/api/leads/${id}`)).send({ estado: 'contactado' })).status, 403);
+    assert.equal((await comoV1(api().put(`/api/leads/${id}`)).send({ assigned_to: A.ids.v1 })).status, 403);
+    assert.equal((await comoV1(api().get(`/api/leads/${id}/history`))).status, 403);
+    assert.equal((await comoV1(api().get(`/api/notas/leads/${id}/notas`))).status, 403);
+    assert.equal((await comoV1(api().post(`/api/notas/leads/${id}/notas`)).send({ texto: 'x' })).status, 403);
+    assert.equal((await comoV1(api().get(`/api/recordatorios/leads/${id}/recordatorios`))).status, 403);
+    assert.equal((await comoV1(api().post('/api/recordatorios/recordatorios')).send({ leadId: id, fecha: '2030-01-01', hora: '10:00', descripcion: 'x' })).status, 403);
+    assert.equal((await comoV1(api().get(`/api/calls/${id}`))).status, 403);
+    // el suyo sí
+    assert.equal((await comoV1(api().get(`/api/leads/${deV1.id}`))).status, 200);
+    assert.equal((await comoV1(api().put(`/api/leads/${deV1.id}`)).send({ estado: 'contactado' })).status, 200);
+    assert.equal((await comoV1(api().get(`/api/notas/leads/${deV1.id}/notas`))).status, 200);
+  });
+
+  it('cambiar de etapa guarda la fecha del cambio (last_status_change)', async () => {
+    const r = await comoV1(api().get(`/api/leads/${deV1.id}`));
+    assert.ok(r.body.lead.last_status_change, txt(r));
+  });
+
+  it('borrar leads: solo dueño o admin', async () => {
+    assert.equal((await comoV1(api().delete(`/api/leads/${deV1.id}`))).status, 403);
+    assert.equal((await como(tokSup)(api().delete(`/api/leads/${deV1.id}`))).status, 403);
+    const tmp = await crear({ nombre: 'Perm borrar', assigned_to: A.ids.v1 });
+    assert.equal((await comoA(api().delete(`/api/leads/${tmp.id}`))).status, 200);
+    assert.equal((await comoA(api().delete(`/api/leads/${tmp.id}`))).status, 404);
+  });
+
+  it('alertas: solo a uno mismo o a su equipo', async () => {
+    const r = await comoV1(api().post('/api/alertas')).send({ userId: A.ids.v2, type: 'tarea', message: 'hola' });
+    assert.equal(r.status, 403, txt(r));
+    assert.equal((await comoV1(api().post('/api/alertas')).send({ userId: A.ids.v1, type: 'tarea', message: 'yo' })).status, 200);
+    assert.equal((await como(tokSup)(api().post('/api/alertas')).send({ userId: A.ids.v2, type: 'tarea', message: 'equipo' })).status, 200);
+    // la ruta de limpiar leídas ya no la tapa DELETE /:id
+    assert.equal((await comoV1(api().delete('/api/alertas/limpiar-leidas'))).status, 200);
+  });
+
+  it('metas: el vendedor no crea ni borra; el supervisor sí, para su equipo', async () => {
+    const mes = '2031-01';
+    assert.equal((await comoV1(api().post('/api/metas')).send({ vendedor_id: A.ids.v1, mes, meta_ventas: 5 })).status, 403);
+    const c = await como(tokSup)(api().post('/api/metas')).send({ vendedor_id: A.ids.v1, mes, meta_ventas: 5 });
+    assert.equal(c.status, 201, txt(c));
+    assert.equal((await como(tokSup)(api().post('/api/metas')).send({ vendedor_id: A.ids.v1, mes: 'enero', meta_ventas: 5 })).status, 400);
+    assert.equal((await comoV1(api().delete(`/api/metas/${c.body.id}`))).status, 403);
+    const p = await comoV1(api().get(`/api/metas/progreso/${A.ids.v1}/${mes}`));
+    assert.equal(p.status, 200, txt(p));
+    assert.equal((await comoV1(api().get(`/api/metas/progreso/${A.ids.v2}/${mes}`))).status, 403);
+    assert.equal((await como(tokSup)(api().delete(`/api/metas/${c.body.id}`))).status, 200);
+  });
+
+  it('la lista de usuarios no le muestra al vendedor los emails de otros', async () => {
+    const r = await comoV1(api().get('/api/users'));
+    assert.equal(r.status, 200);
+    assert.equal(r.body.find((u) => u.id === A.ids.v2).email, null);
+    assert.equal(r.body.find((u) => u.id === A.ids.v1).email, 'vend1@test.local');
+  });
+
+  it('tiempo real: el lead de un vendedor no le llega a otro vendedor', async () => {
+    const s1 = await conectar(tok.vendA, A.slug);
+    const s2 = await conectar(tokV2, A.slug);
+    const sSup = await conectar(tokSup, A.slug);
+    try {
+      assert.ok(s1.ok && s2.ok && sSup.ok);
+      const l = await crear({ nombre: 'Perm RT', assigned_to: A.ids.v2 });
+      await new Promise((r) => setTimeout(r, 600));
+      const llego = (st) => st.eventos.some((e) => e.ev === 'lead:created' && e.data?.id === l.id);
+      assert.ok(llego(s2), 'le llega al asignado');
+      assert.ok(llego(sSup), 'le llega al supervisor');
+      assert.ok(!llego(s1), 'no le llega a otro vendedor');
+      // un cliente no puede falsificar eventos para los demás
+      s1.s.emit('lead:created', { id: 999999, nombre: 'falso' });
+      s1.s.emit('alert:broadcast', { message: 'falsa' });
+      await new Promise((r) => setTimeout(r, 400));
+      assert.ok(!s2.eventos.some((e) => e.data?.id === 999999 || e.ev === 'alert:received'));
+    } finally {
+      for (const st of [s1, s2, sSup]) st.s.close();
+    }
+  });
+
+  it('sesión vencida o token inválido -> 401 con mensaje claro', async () => {
+    const r = await api().get('/api/leads').set('X-Tenant', A.slug).set('Authorization', 'Bearer x.y.z');
+    assert.equal(r.status, 401);
+    assert.equal(r.body.codigo, 'sesion_vencida');
+  });
+});
+
+describe('errores: registro y respuestas en castellano', () => {
+  it('ruta /api inexistente -> 404 en JSON', async () => {
+    const r = await comoA(api().get('/api/no-existe'));
+    assert.equal(r.status, 404);
+    assert.equal(r.body.ok, false);
+  });
+
+  it('JSON mal formado -> 400 en castellano (no el HTML de Express)', async () => {
+    const r = await comoA(api().post('/api/leads')).set('Content-Type', 'application/json').send('{malo');
+    assert.equal(r.status, 400);
+    assert.match(r.body.error, /no son válidos/);
+  });
+
+  it('el front reporta un error y el superadmin lo ve en el panel, con tenant y usuario', async () => {
+    const msg = `TypeError de prueba ${Date.now()}`;
+    const r = await api().post('/api/errores').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`)
+      .send({ mensaje: msg, stack: 'at x (CRM.tsx:1:1)', ruta: '/t/a/leads?token=secreto' });
+    assert.equal(r.status, 201, txt(r));
+    await api().post('/api/errores').set('X-Tenant', A.slug).send({ mensaje: msg, ruta: '/t/a/leads?token=secreto' });
+    assert.equal((await api().post('/api/errores').send({})).status, 400);
+    const sa = (await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).body.token;
+    const l = await api().get('/api/superadmin/errores').query({ q: msg }).set('Authorization', `Bearer ${sa}`);
+    assert.equal(l.status, 200, txt(l));
+    assert.equal(l.body.errores.length, 1, 'el repetido suma veces en la misma fila');
+    const e = l.body.errores[0];
+    assert.equal(e.origen, 'front');
+    assert.equal(e.tenant_slug, A.slug);
+    assert.equal(e.user_id, A.ids.v1);
+    assert.equal(e.veces, 2);
+    assert.ok(!/secreto/.test(e.ruta), 'no guarda tokens de la URL');
+    assert.equal((await api().post(`/api/superadmin/errores/${e.id}/resolver`).set('Authorization', `Bearer ${sa}`)).status, 200);
   });
 });
 

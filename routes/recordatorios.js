@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const pool = require('../db');
 const { authenticateToken } = require('../middleware/auth');
+const acceso = require('../services/acceso');
 const { nowInTz } = require('../tenancy/time');
 
 // ========================================
@@ -8,7 +9,7 @@ const { nowInTz } = require('../tenancy/time');
 // ========================================
 
 // GET recordatorios de un lead
-router.get('/leads/:leadId/recordatorios', authenticateToken, async (req, res) => {
+router.get('/leads/:leadId/recordatorios', authenticateToken, acceso.requireLeadAccess(), async (req, res) => {
   try {
     const { leadId } = req.params;
 
@@ -57,7 +58,7 @@ router.get('/recordatorios/pendientes', authenticateToken, async (req, res) => {
 });
 
 // POST crear recordatorio
-router.post('/recordatorios', authenticateToken, async (req, res) => {
+router.post('/recordatorios', authenticateToken, acceso.requireLeadAccess('leadId'), async (req, res) => {
   try {
     const { leadId, fecha, hora, descripcion } = req.body;
 
@@ -129,6 +130,8 @@ router.put('/recordatorios/:id', authenticateToken, async (req, res) => {
     if (recordatorios.length === 0) {
       return res.status(404).json({ error: 'Recordatorio no encontrado' });
     }
+    // Lo completa o reabre quien puede ver el lead
+    if (!(await acceso.leadAccesible(req, res, recordatorios[0].lead_id))) return;
 
     // completed_at con NOW() de MySQL (no la hora del proceso de Node)
     await pool.execute(

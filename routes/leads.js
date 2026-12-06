@@ -30,10 +30,10 @@ const FIELD_LABELS = {
   assigned_to: 'Vendedor', equipo: 'Equipo', fecha: 'Fecha', etiqueta: 'Etiqueta', campos: 'Campos'
 };
 const { getAssignedVendorByBrand, getRoundRobinStatus, resetRoundRobinIndex } = require('../utils/assign');
-const { emitTenant } = require('../tenancy/realtime');
 const { marcaPermitida, marcaDefault, normMarca, crmTenant } = require('../tenancy/settings');
 const { fuenteEntrada } = require('../rubros');
 const camposLead = require('../utils/camposLead');
+const acceso = require('../services/acceso');
 
 // Importar funciones del socket server
 let socketFunctions = null;
@@ -143,20 +143,11 @@ router.get('/', authenticateToken, async (req, res) => {
            WHERE ni.user_id <> ? AND (nl.leido_hasta IS NULL OR ni.timestamp > nl.leido_hasta)
            GROUP BY ni.lead_id
         ) u ON u.lead_id = l.id`;
-    let query;
-    let params = [userId, userId];
-
-    if (role === 'vendedor') {
-      query = `${base}
-        WHERE (l.assigned_to = ? AND l.pending_acceptance = FALSE)
-           OR (l.pending_acceptance = FALSE AND l.assigned_to IS NULL)
-        ORDER BY l.created_at DESC`;
-      params.push(userId);
-    } else {
-      query = `${base} ORDER BY l.created_at DESC`;
-    }
-
-    const [rows] = await pool.execute(query, params);
+    // Cada rol ve solo los leads de su equipo (services/acceso.js) y los sin asignar
+    const f = await acceso.filtroSql(req.user);
+    const pend = role === 'vendedor' ? ' AND l.pending_acceptance = FALSE' : '';
+    const query = `${base} WHERE ${f.where}${pend} ORDER BY l.created_at DESC`;
+    const [rows] = await pool.execute(query, [userId, userId, ...f.params]);
     const leads = rows.map(mapLead);
     res.json({ ok: true, leads });
   } catch (error) {
@@ -256,12 +247,8 @@ router.get('/unassigned', authenticateToken, async (req, res) => {
 // GET un lead (va después de /distribution y /unassigned: si no, /:id las tapa)
 router.get('/:id', authenticateToken, async (req, res) => {
   try {
-    const [rows] = await pool.execute('SELECT * FROM leads WHERE id = ?', [req.params.id]);
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'Lead no encontrado' });
-    }
-
-    const lead = rows[0];
+    const lead = await acceso.leadAccesible(req, res, req.params.id);
+    if (!lead) return;
     const { role, id: userId } = req.user;
 
     // Si es vendedor y el lead está pendiente de aceptación para ÉL, no mostrar datos
@@ -350,14 +337,11 @@ router.post('/', authenticateToken, async (req, res) => {
 
     // Determinar vendedor asignado
     let finalAssignedTo = assigned_to || vendedor;
-    const isFromBot = fuente && (fuente.includes('whatsapp') || fuente.includes('bot'));
-
+    // (los leads del bot entran por /webhooks; acá siempre se valida a quién se asigna)
     if (finalAssignedTo) {
-      if (!isFromBot) {
-        const hasPermission = await canAssignToVendor(req.user.id, req.user.role, finalAssignedTo);
-        if (!hasPermission) {
-          return res.status(403).json({ error: 'No tenés permisos para asignar a este vendedor' });
-        }
+      const hasPermission = await canAssignToVendor(req.user.id, req.user.role, finalAssignedTo);
+      if (!hasPermission) {
+        return res.status(403).json({ error: 'No tenés permisos para asignar a este vendedor' });
       }
     } else {
       if (req.user.role === 'vendedor') {
@@ -468,11 +452,6 @@ router.post('/', authenticateToken, async (req, res) => {
           timestamp: new Date().toISOString()
         });
 
-        emitTenant('lead:assigned', {
-          lead: lead,
-          vendedorId: assignedTo,
-          timestamp: new Date().toISOString()
-        });
       }
     }
 
@@ -539,15 +518,8 @@ router.post('/:id/accept', authenticateToken, async (req, res) => {
     const [updatedRows] = await pool.execute('SELECT * FROM leads WHERE id = ?', [id]);
     const updatedLead = updatedRows[0];
 
-    // Notificar a todos
-    if (io) {
-      emitTenant('lead:assigned', {
-        lead: updatedLead,
-        vendedorId: userId,
-        timestamp: new Date().toISOString()
-      });
-      emitTenant('lead:changed', updatedLead);
-    }
+    // Avisar a quienes pueden ver el lead (el vendedor, su supervisor, gerente y admins)
+    if (io) await acceso.emitLead('lead:updated', mapLead(updatedLead));
 
     console.log(`✅ Lead ${id} aceptado por vendedor ${userId}`);
 
@@ -745,7 +717,9 @@ router.put('/:id', authenticateToken, async (req, res) => {
     }
 
     const leadActual = currentLead[0];
-    console.log(`📋 Estado actual del lead: ${leadActual.estado}`);
+    if (!(await acceso.puedeVer(req.user, leadActual))) {
+      return res.status(403).json({ error: 'No tenés acceso a este lead' });
+    }
 
     // Validar estados protegidos
     if (updates.estado && updates.estado !== leadActual.estado) {
@@ -838,6 +812,9 @@ router.put('/:id', authenticateToken, async (req, res) => {
       values.push(camposNuevos ? JSON.stringify(camposNuevos) : null);
     }
 
+    // Fecha del último cambio de etapa (filtros por fecha, metas y reportes)
+    if (updates.estado && updates.estado !== leadActual.estado) setClause.push('last_status_change = NOW()');
+
     // "Para atender" (derivado por el bot): se limpia al marcarlo atendido o al moverlo de etapa
     const atendido = updates.atender_humano === false || updates.atender_humano === 0 ||
       (updates.estado && updates.estado !== leadActual.estado);
@@ -905,13 +882,9 @@ router.put('/:id', authenticateToken, async (req, res) => {
       }
     }
 
-    // Avisar a supervisores/gerentes conectados para que vean el cambio sin recargar
-    try {
-      const io = req.app.get('io');
-      if (io) emitTenant('lead:updated', mapLead(afterLead));
-    } catch (e) { }
-
-    console.log(`✅ Lead ${id} actualizado. Estado: ${afterLead.estado}`);
+    // El aviso en tiempo real (lead:updated) lo manda el middleware de server.js
+    // solo a quienes pueden ver el lead; `res.locals.leadAntes` avisa al asignado anterior.
+    res.locals.leadAntes = beforeLead;
     res.json({ ok: true, lead: mapLead(afterLead) });
   } catch (error) {
     console.error('❌ Error PUT /leads/:id:', error);
@@ -955,7 +928,7 @@ router.post('/:id/reactivar', authenticateToken, async (req, res) => {
 
     await pool.execute(`
       UPDATE leads 
-      SET estado = ?,
+      SET estado = ?, last_status_change = NOW(),
           notas = CONCAT(IFNULL(notas, ''), ?),
           updated_at = NOW()
       WHERE id = ?
@@ -978,17 +951,18 @@ router.post('/:id/reactivar', authenticateToken, async (req, res) => {
 // DELETE eliminar lead
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
-    const [currentLead] = await pool.execute('SELECT estado FROM leads WHERE id = ?', [req.params.id]);
+    if (!acceso.BORRAN.includes(req.user.role)) {
+      return res.status(403).json({ error: 'Solo el dueño o un admin pueden eliminar leads' });
+    }
+    const lead = await acceso.leadAccesible(req, res, req.params.id);
+    if (!lead) return;
 
-    if (currentLead.length > 0 && ESTADOS_PROTEGIDOS.includes(currentLead[0].estado)) {
-      if (req.user.role !== 'owner') {
-        return res.status(403).json({
-          error: `No se puede eliminar un lead en estado "${currentLead[0].estado}".`
-        });
-      }
+    if (ESTADOS_PROTEGIDOS.includes(lead.estado) && req.user.role !== 'owner') {
+      return res.status(403).json({ error: `No se puede eliminar un lead en estado "${lead.estado}".` });
     }
 
-    await pool.execute('DELETE FROM leads WHERE id = ?', [req.params.id]);
+    await pool.execute('DELETE FROM leads WHERE id = ?', [lead.id]);
+    console.log(`🗑️ Lead #${lead.id} eliminado por ${req.user.email} (${req.user.role})`);
     res.json({ ok: true, message: 'Lead eliminado' });
   } catch (error) {
     console.error('Error DELETE /leads/:id:', error);
@@ -999,6 +973,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
 // GET historial de un lead
 router.get('/:id/history', authenticateToken, async (req, res) => {
   try {
+    if (!(await acceso.leadAccesible(req, res, req.params.id))) return;
     const [rows] = await pool.execute(
       'SELECT * FROM lead_history WHERE lead_id = ? ORDER BY created_at DESC',
       [req.params.id]

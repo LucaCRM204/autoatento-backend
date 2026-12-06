@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const pool = require('../db');
 const { authenticateToken } = require('../middleware/auth');
+const acceso = require('../services/acceso');
 
 // ========================================
 // ALERTAS - Sistema de notificaciones para usuarios
@@ -75,6 +76,13 @@ router.post('/', authenticateToken, async (req, res) => {
         error: 'Campos requeridos: userId, type, message' 
       });
     }
+
+    // Solo a uno mismo o a alguien del equipo, y sobre un lead que se pueda ver
+    const ids = await acceso.idsVisibles(req.user);
+    if (ids !== null && !ids.has(Number(userId))) {
+      return res.status(403).json({ error: 'Solo podés mandar avisos a gente de tu equipo' });
+    }
+    if (leadId && !(await acceso.leadAccesible(req, res, leadId))) return;
 
     // Validar tipo
     const tiposValidos = ['lead_assigned', 'ranking_change', 'recordatorio', 'tarea', 'meta', 'cotizacion'];
@@ -159,6 +167,26 @@ router.put('/leer-todas', authenticateToken, async (req, res) => {
   }
 });
 
+// DELETE eliminar todas las alertas leídas
+router.delete('/limpiar-leidas', authenticateToken, async (req, res) => {
+  try {
+    const [result] = await pool.execute(
+      'DELETE FROM alertas WHERE user_id = ? AND is_read = TRUE',
+      [req.user.id]
+    );
+
+    console.log(`🗑️ ${result.affectedRows} alertas leídas eliminadas - Usuario ${req.user.id}`);
+
+    res.json({ 
+      ok: true, 
+      message: `${result.affectedRows} alertas eliminadas` 
+    });
+  } catch (error) {
+    console.error('Error DELETE /alertas/limpiar-leidas:', error);
+    res.status(500).json({ error: 'Error al limpiar alertas' });
+  }
+});
+
 // DELETE eliminar alerta
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
@@ -185,24 +213,6 @@ router.delete('/:id', authenticateToken, async (req, res) => {
   }
 });
 
-// DELETE eliminar todas las alertas leídas
-router.delete('/limpiar-leidas', authenticateToken, async (req, res) => {
-  try {
-    const [result] = await pool.execute(
-      'DELETE FROM alertas WHERE user_id = ? AND is_read = TRUE',
-      [req.user.id]
-    );
 
-    console.log(`🗑️ ${result.affectedRows} alertas leídas eliminadas - Usuario ${req.user.id}`);
-
-    res.json({ 
-      ok: true, 
-      message: `${result.affectedRows} alertas eliminadas` 
-    });
-  } catch (error) {
-    console.error('Error DELETE /alertas/limpiar-leidas:', error);
-    res.status(500).json({ error: 'Error al limpiar alertas' });
-  }
-});
 
 module.exports = router;

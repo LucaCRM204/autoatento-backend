@@ -136,20 +136,9 @@ function initSocketServer(httpServer, pool) {
     // ===== EVENTOS DE LEADS =====
     // (los reenvíos van solo a los demás sockets del mismo tenant)
 
-    socket.on('lead:created', enTenant(socket, (lead) => {
-      console.log(`📥 Nuevo lead creado: ${lead?.nombre}`);
-      socket.to(room).emit('lead:created', lead);
-    }));
-
-    socket.on('lead:updated', enTenant(socket, (lead) => {
-      console.log(`📝 Lead actualizado: ${lead?.nombre} (ID: ${lead?.id})`);
-      socket.to(room).emit('lead:updated', lead);
-    }));
-
-    socket.on('lead:deleted', enTenant(socket, (leadId) => {
-      console.log(`🗑️ Lead eliminado: ID ${leadId}`);
-      socket.to(room).emit('lead:deleted', leadId);
-    }));
+    // lead:created / lead:updated / lead:deleted los emite el servidor (solo a
+    // quienes pueden ver el lead) después de guardar: no se reenvían eventos
+    // mandados por un cliente, que podrían ser falsos.
 
     // ===== NUEVO: ACEPTAR LEAD =====
     socket.on('lead:accept', enTenant(socket, async ({ leadId } = {}) => {
@@ -179,13 +168,8 @@ function initSocketServer(httpServer, pool) {
 
     // ===== EVENTOS DE ALERTAS =====
 
-    socket.on('alert:send', enTenant(socket, ({ targetUserId, alert } = {}) => {
-      emitToUser(io, targetUserId, 'alert:received', alert);
-    }));
-
-    socket.on('alert:broadcast', enTenant(socket, (alert) => {
-      emitTenant('alert:received', alert);
-    }));
+    // alert:send / alert:broadcast tampoco se reenvían: las alertas se crean con
+    // POST /api/alertas, que valida quién manda a quién.
 
     // ===== DESCONEXIÓN =====
 
@@ -316,13 +300,7 @@ async function handleLeadAcceptance(io, pool, leadId, userId, action) {
         WHERE l.id = ?
       `, [leadId]);
 
-      emitTenant('lead:assigned', {
-        lead: updatedLead,
-        vendedorId: userId,
-        timestamp: new Date().toISOString()
-      });
-
-      emitTenant('lead:updated', updatedLead);
+      await require('./services/acceso').emitLead('lead:updated', { ...updatedLead, vendedor: updatedLead.assigned_to ?? null });
 
       console.log(`✅ Lead ${leadId} aceptado por vendedor ${userId}`);
 

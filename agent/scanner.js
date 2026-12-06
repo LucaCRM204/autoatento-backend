@@ -22,7 +22,7 @@
  */
 const config = require('./config');
 const pool = require('../db');
-const { emitTenant } = require('../tenancy/realtime');
+const acceso = require('../services/acceso');
 const { perTenant } = require('../tenancy/state');
 const { currentTenant } = require('../tenancy/context');
 const { agentUser } = require('./state');
@@ -61,7 +61,7 @@ async function avisarRecordatoriosVencidos() {
       `INSERT INTO alertas (user_id, type, message, lead_id, related_id, timestamp) VALUES (?, 'recordatorio', ?, ?, ?, NOW())`,
       [r.destinatario, msg, r.lead_id, r.id]);
     {
-      emitTenant('notification', {
+      acceso.emitNotificacion({
         id: `rec-${r.id}`, type: 'alert', title: '⏰ Recordatorio', message: msg,
         timestamp: new Date().toISOString(), read: false, severity: 'info', leadId: r.lead_id, targetUserId: r.destinatario,
       });

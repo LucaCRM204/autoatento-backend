@@ -17,6 +17,10 @@ const cors = require('cors');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
 require('dotenv').config();
+// Errores de handlers async -> next(err) (Express 4 no lo hace solo)
+require('./utils/asyncErrors');
+const errores = require('./services/errores');
+errores.instalarProceso();
 
 // Importar socket server
 const { initSocketServer } = require('./socket-server');
@@ -75,6 +79,7 @@ app.options('*', cors(corsOpts));
 // Rutas sin tenant
 app.get('/api/health', (_req, res) => res.json({ ok: true, ts: new Date().toISOString() }));
 app.use('/api/public/leads', require('./routes/publicLeads')); // formulario web, sin login
+app.use('/api/errores', require('./routes/errores')); // errores del front (sin login)
 app.use('/api/public', publicTenantRouter);
 
 // Panel superadmin de PymeAtenta (login propio, sin tenant)
@@ -86,57 +91,27 @@ app.use('/api', resolveTenant);
 // Rutas principales
 app.use('/api/auth', authRouter);
 
-// Middleware: auto-emit socket events on lead changes
+// Middleware: avisa en tiempo real los cambios de leads, solo a quienes pueden
+// ver cada lead (services/acceso.js). Va después de responder.
+const acceso = require('./services/acceso');
 app.use('/api/leads', (req, res, next) => {
   if (req.method === 'GET') return next();
-
   const originalJson = res.json.bind(res);
-
   res.json = function (data) {
-    const io = req.app.get('io');
-    if (!io) return originalJson(data);
-
-    try {
-      // POST /api/leads (solo creación, no búsqueda)
+    const out = originalJson(data);
+    if (!req.app.get('io') || res.statusCode >= 400) return out;
+    (async () => {
       if (req.method === 'POST' && req.path === '/' && data?.lead && !data?.leads) {
-        emitTenant('lead:created', data.lead);
-        console.log(`📡 [RT] lead:created #${data.lead.id}`);
+        await acceso.emitLead('lead:created', data.lead);
+        // La notificación al asignado la manda POST /leads (solo a ese usuario)
+      } else if ((req.method === 'PUT' || req.method === 'PATCH') && data?.lead) {
+        await acceso.emitLead('lead:updated', data.lead, { antes: res.locals.leadAntes });
+      } else if (req.method === 'DELETE' && /^\/\d+$/.test(req.path)) {
+        emitTenant('lead:deleted', parseInt(req.path.slice(1), 10));
       }
-
-      // PUT/PATCH → lead:updated
-      if ((req.method === 'PUT' || req.method === 'PATCH') && data?.lead) {
-        emitTenant('lead:updated', data.lead);
-        console.log(`📡 [RT] lead:updated #${data.lead.id} (${req.method} ${req.path})`);
-      }
-
-      // DELETE → lead:deleted
-      if (req.method === 'DELETE' && req.path.match(/^\/\d+$/)) {
-        const leadId = parseInt(req.path.replace('/', ''));
-        emitTenant('lead:deleted', leadId);
-        console.log(`📡 [RT] lead:deleted #${leadId}`);
-      }
-
-      // Notificación al asignado
-      if (req.method === 'POST' && data?.lead?.assigned_to) {
-        emitTenant('notification', {
-          id: `lead-${data.lead.id}-${Date.now()}`,
-          type: 'lead_created',
-          title: 'Nuevo lead asignado',
-          message: `${data.lead.nombre || 'Lead nuevo'} - ${data.lead.modelo || 'Sin modelo'}`,
-          timestamp: new Date().toISOString(),
-          read: false,
-          severity: 'info',
-          leadId: data.lead.id,
-          targetUserId: data.lead.assigned_to
-        });
-      }
-    } catch (err) {
-      console.error('Socket emit error:', err.message);
-    }
-
-    return originalJson(data);
+    })().catch((err) => console.error('Socket emit error:', err.message));
+    return out;
   };
-
   next();
 });
 
@@ -163,12 +138,23 @@ app.use('/api/ia', require('./routes/ia')); // consumo de IA y pedidos de más r
 app.use('/api/tareas', requireModulo('asignar_tareas'), require('./routes/tareas'));
 
 // Chat de WhatsApp de cada lead (lee la base y manda por el bot)
-app.use('/api/whatsapp', requireModulo('chat_whatsapp'), require('./routes/whatsapp'));
+// El indicador de estado lo ven los tenants con el bot o con el chat
+const whatsappRouter = require('./routes/whatsapp');
+app.get('/api/whatsapp/estado', requireModulo(['chat_whatsapp', 'whatsapp_bot']), (req, res, next) => {
+  req.url = '/estado';
+  whatsappRouter(req, res, next);
+});
+app.use('/api/whatsapp', requireModulo('chat_whatsapp'), whatsappRouter);
 
 // Agente IA: bandeja/aprobaciones en /api/agent y servidor MCP en /api/mcp
 // (externos: /api/t/<slug>/mcp)
 const agent = require('./agent');
 agent.mount(app);
+
+// /api inexistente: JSON en castellano (no el HTML de Express)
+app.use('/api', (req, res) => res.status(404).json({ ok: false, error: 'Ruta inexistente' }));
+// Errores no atrapados de cualquier ruta: se registran (panel > Errores) y se responde 500
+app.use(errores.middleware);
 
 // Ruta raíz
 app.get('/', (_req, res) => res.json({

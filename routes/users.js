@@ -97,9 +97,13 @@ const COLS = 'id, name, email, role, reportsTo, active, created_at, updated_at';
 const fila = async (id) => (await pool.query(`SELECT ${COLS} FROM users WHERE id = ?`, [id]))[0][0] || null;
 
 // GET /users  → lista usuarios
-router.get('/', responder(async (_req, res) => {
+// Todos ven la lista (nombres y jerarquía para asignar y filtrar), pero el
+// email solo lo ven dueño/admin/gerente, y el resto solo el suyo y el de su equipo.
+router.get('/', responder(async (req, res) => {
   const [rows] = await pool.query(`SELECT ${COLS} FROM users ORDER BY id ASC`);
-  res.json(rows);
+  if (['owner', 'director', 'gerente'].includes(req.user.role)) return res.json(rows);
+  const equipo = require('../services/acceso').equipoDe(rows, req.user.id);
+  res.json(rows.map((u) => (equipo.has(Number(u.id)) ? u : { ...u, email: null })));
 }));
 
 // POST /users  → crear usuario (con contraseña o invitación por email)

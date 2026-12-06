@@ -36,7 +36,8 @@ const authenticateToken = async (req, res, next) => {
           const user = users[0];
 
           if (!user.active) {
-            return res.status(403).json({ ok: false, error: 'Usuario desactivado' });
+            // 401: la sesión ya no sirve (el front cierra sesión y vuelve al login)
+            return res.status(401).json({ ok: false, error: 'Tu usuario fue dado de baja. Hablá con el dueño de la cuenta.', codigo: 'usuario_inactivo' });
           }
 
           req.user = {
@@ -49,7 +50,7 @@ const authenticateToken = async (req, res, next) => {
             reportsTo: user.reportsTo
           };
         } else {
-          return res.status(403).json({ ok: false, error: 'Usuario no encontrado' });
+          return res.status(401).json({ ok: false, error: 'Tu usuario ya no existe en esta cuenta', codigo: 'usuario_inexistente' });
         }
       } catch (dbError) {
         // Antes seguía con los datos del token (fail-open): un usuario dado de
@@ -64,7 +65,7 @@ const authenticateToken = async (req, res, next) => {
     next();
   } catch (err) {
     console.error('Token verification error:', err.message);
-    return res.status(403).json({ ok: false, error: 'Token inválido o expirado' });
+    return res.status(401).json({ ok: false, error: 'Tu sesión venció, volvé a iniciar sesión', codigo: 'sesion_vencida' });
   }
 };
 

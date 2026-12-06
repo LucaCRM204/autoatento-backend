@@ -104,9 +104,11 @@ function resolveTenant(req, res, next) {
  * 403 si el módulo está apagado para el tenant del request.
  * Va después de resolveTenant (necesita req.tenant).
  */
+/** 403 si el módulo está apagado. Con un array alcanza con que uno esté prendido. */
 function requireModulo(modulo) {
+  const lista = Array.isArray(modulo) ? modulo : [modulo];
   return (req, res, next) => {
-    if (req.tenant?.modulos?.[modulo]) return next();
+    if (lista.some((m) => req.tenant?.modulos?.[m])) return next();
     res.status(403).json({ ok: false, error: 'Módulo no habilitado para esta cuenta', modulo });
   };
 }

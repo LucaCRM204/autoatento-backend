@@ -8,6 +8,7 @@
 
 const express = require('express');
 const router = express.Router();
+const acceso = require('../services/acceso');
 
 // Pool: funciona en ambos CRMs
 function getPool(req) {
@@ -17,7 +18,7 @@ function getPool(req) {
 }
 
 // POST /api/calls
-router.post('/', async (req, res) => {
+router.post('/', acceso.requireLeadAccess('lead_id'), async (req, res) => {
   try {
     const pool = getPool(req);
     const userId = req.user?.id || req.user?.userId;
@@ -50,7 +51,7 @@ router.post('/', async (req, res) => {
 });
 
 // GET /api/calls/:leadId
-router.get('/:leadId', async (req, res) => {
+router.get('/:leadId', acceso.requireLeadAccess(), async (req, res) => {
   try {
     const pool = getPool(req);
     const [calls] = await pool.execute(

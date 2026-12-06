@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const pool = require('../db');
 const { authenticateToken } = require('../middleware/auth');
+const acceso = require('../services/acceso');
 const { emitTenant } = require('../tenancy/realtime');
 
 // ========================================
@@ -21,7 +22,7 @@ async function datosUsuario(req) {
 }
 
 // GET todas las notas de un lead
-router.get('/leads/:leadId/notas', authenticateToken, async (req, res) => {
+router.get('/leads/:leadId/notas', authenticateToken, acceso.requireLeadAccess(), async (req, res) => {
   try {
     const { leadId } = req.params;
 
@@ -42,7 +43,7 @@ router.get('/leads/:leadId/notas', authenticateToken, async (req, res) => {
 });
 
 // POST crear nota interna
-router.post('/leads/:leadId/notas', authenticateToken, async (req, res) => {
+router.post('/leads/:leadId/notas', authenticateToken, acceso.requireLeadAccess(), async (req, res) => {
   try {
     const { leadId } = req.params;
     const { texto } = req.body;
@@ -123,7 +124,7 @@ router.delete('/notas/:id', authenticateToken, async (req, res) => {
 });
 
 // POST marcar como leídas las notas de un lead (para el usuario actual)
-router.post('/leads/:leadId/notas/leidas', authenticateToken, async (req, res) => {
+router.post('/leads/:leadId/notas/leidas', authenticateToken, acceso.requireLeadAccess(), async (req, res) => {
   try {
     const leadId = parseInt(req.params.leadId, 10);
     if (!leadId) return res.status(400).json({ error: 'Lead inválido' });

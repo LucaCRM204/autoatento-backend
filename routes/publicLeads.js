@@ -28,7 +28,7 @@ const express = require('express');
 const pool = require('../db');
 const { findTenant } = require('../tenancy/middleware');
 const { runWithTenant } = require('../tenancy/context');
-const { emitTenant } = require('../tenancy/realtime');
+const acceso = require('../services/acceso');
 const { crmTenant, resolverMarca } = require('../tenancy/settings');
 const { fuenteEntrada } = require('../rubros');
 const camposLead = require('../utils/camposLead');
@@ -113,9 +113,9 @@ router.post('/:slug', async (req, res) => {
     try {
       const lead = await crearLead(d);
       if (!lead) return res.status(201).json(OK); // repetido: ya estaba
-      emitTenant('lead:created', lead);
+      acceso.emitLead('lead:created', lead);
       if (lead.assigned_to) {
-        emitTenant('notification', {
+        acceso.emitNotificacion({
           id: `lead-${lead.id}-${Date.now()}`,
           type: 'lead_created',
           title: 'Nuevo lead desde la web',

@@ -146,3 +146,28 @@ CREATE TABLE IF NOT EXISTS avisos (
   INDEX idx_avisos_estado (estado, created_at),
   CONSTRAINT fk_avisos_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Registro de errores del backend y del front (panel superadmin > Errores).
+-- Un mismo error repetido en poco tiempo suma "veces" en vez de otra fila.
+CREATE TABLE IF NOT EXISTS errores (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  origen ENUM('back','front') NOT NULL,
+  tenant_id INT NULL,
+  tenant_slug VARCHAR(64) NULL,
+  user_id INT NULL,
+  user_email VARCHAR(190) NULL,
+  metodo VARCHAR(10) NULL,
+  ruta VARCHAR(500) NULL,
+  status SMALLINT NULL,
+  mensaje VARCHAR(1000) NOT NULL,
+  stack TEXT NULL,
+  user_agent VARCHAR(300) NULL,
+  extra JSON NULL,
+  veces INT NOT NULL DEFAULT 1,
+  resuelto TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  ultimo_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_errores_fecha (created_at),
+  INDEX idx_errores_tenant (tenant_id, created_at),
+  INDEX idx_errores_resuelto (resuelto, ultimo_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

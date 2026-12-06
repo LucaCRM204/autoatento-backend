@@ -1,13 +1,14 @@
 const router = require('express').Router();
 const pool = require('../db');
 const { authenticateToken } = require('../middleware/auth');
+const acceso = require('../services/acceso');
 
 // ========================================
 // COTIZACIONES - Presupuestos de vehículos con planes de financiamiento
 // ========================================
 
 // GET cotizaciones de un lead
-router.get('/leads/:leadId/cotizaciones', authenticateToken, async (req, res) => {
+router.get('/leads/:leadId/cotizaciones', authenticateToken, acceso.requireLeadAccess(), async (req, res) => {
   try {
     const { leadId } = req.params;
 
@@ -36,7 +37,7 @@ router.get('/leads/:leadId/cotizaciones', authenticateToken, async (req, res) =>
 });
 
 // POST crear cotización
-router.post('/', authenticateToken, async (req, res) => {
+router.post('/', authenticateToken, acceso.requireLeadAccess('leadId'), async (req, res) => {
   try {
     const {
       leadId,

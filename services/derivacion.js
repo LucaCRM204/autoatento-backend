@@ -18,7 +18,7 @@
  */
 const pool = require('../db');
 const ajustes = require('./ajustes');
-const { emitTenant } = require('../tenancy/realtime');
+const acceso = require('../services/acceso');
 const { crmTenant, resolverMarca } = require('../tenancy/settings');
 const { fuenteEntrada } = require('../rubros');
 const { ensureSchema } = require('../agent/schema');
@@ -97,12 +97,12 @@ async function derivarAHumano(d) {
   await pool.execute('INSERT INTO notas_internas (lead_id, texto, usuario, user_id) VALUES (?, ?, ?, ?)',
     [lead.id, partes.join('\n'), agente.name, agente.id]);
 
-  emitTenant(creado ? 'lead:created' : 'lead:updated', lead);
+  acceso.emitLead(creado ? 'lead:created' : 'lead:updated', lead);
   if (lead.assigned_to) {
     const mensaje = `${lead.nombre} necesita que lo atienda una persona (${motivoTxt.toLowerCase()}).`;
     const [a] = await pool.execute("INSERT INTO alertas (user_id, type, message, lead_id) VALUES (?, 'atender_humano', ?, ?)",
       [lead.assigned_to, mensaje, lead.id]);
-    emitTenant('notification', {
+    acceso.emitNotificacion({
       id: `alerta-${a.insertId}`,
       type: 'atender_humano',
       title: 'Lead para atender',

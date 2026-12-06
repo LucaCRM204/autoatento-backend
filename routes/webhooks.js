@@ -39,7 +39,7 @@ const express = require('express');
 const pool = require('../db');
 const intakeAuth = require('../middleware/intakeAuth');
 const dist = require('../services/distribucion.service');
-const { emitTenant } = require('../tenancy/realtime');
+const acceso = require('../services/acceso');
 const { requireModulo } = require('../tenancy/middleware');
 const { perTenant } = require('../tenancy/state');
 const { tenantConfig, resolverMarca, crmTenant } = require('../tenancy/settings');
@@ -198,7 +198,7 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
     // Emitir en tiempo real, igual que hace el middleware de server.js para /api/leads
     const io = req.app.get('io');
     if (io && lead) {
-      emitTenant('lead:created', lead);
+      acceso.emitLead('lead:created', lead);
     }
 
     res.json({
@@ -264,7 +264,7 @@ router.post('/zapier-formularios', intakeAuth, async (req, res) => {
 
     const io = req.app.get('io');
     if (io && lead) {
-      emitTenant('lead:created', lead);
+      acceso.emitLead('lead:created', lead);
     }
 
     res.json({
@@ -356,7 +356,7 @@ router.post('/sheets', intakeAuth, async (req, res) => {
     const lead = leadRows[0] || null;
 
     const io = req.app.get('io');
-    if (io && lead) emitTenant('lead:created', lead);
+    if (io && lead) acceso.emitLead('lead:created', lead);
 
     res.json({ ok: true, leadId: result.insertId, assignedTo: assigned_to, fuente });
   } catch (error) {
