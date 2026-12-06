@@ -67,7 +67,7 @@ function local(tz, minutos) {
  * corrida) en todas las tablas que se verifican: leads, notas, alertas,
  * recordatorios, tareas, wa_messages, agent_actions.
  */
-async function crearTenant(sufijo, { modulos = {}, tz = 'America/Argentina/Buenos_Aires' } = {}) {
+async function crearTenant(sufijo, { modulos = {}, tz = 'America/Argentina/Buenos_Aires', rubro = null } = {}) {
   const slug = `${PREFIJO}${sufijo}`;
   const marca = `Marca${sufijo.toUpperCase()}${RUN}`;
   const c = await servidor();
@@ -79,7 +79,7 @@ async function crearTenant(sufijo, { modulos = {}, tz = 'America/Argentina/Bueno
   const dbUrl = env.withDatabase(env.tenantServerUrl(), schemaDe(sufijo));
   const keys = { 'whatsapp-bot': crypto.randomBytes(16).toString('hex'), 'sheet-emanuel': crypto.randomBytes(16).toString('hex') };
   const r = await provision.crearTenant({
-    slug, nombre: `Test ${marca}`, plan: 'pro', dbUrl, migrar: true,
+    slug, nombre: `Test ${marca}`, plan: 'pro', dbUrl, migrar: true, rubro,
     dominios: [`crm.${slug}.test`], // dominio propio simulado (<slug>.localhost resuelve solo)
     modulos,
     branding: { nombre: `Concesionaria ${marca}` },
@@ -110,7 +110,7 @@ async function crearTenant(sufijo, { modulos = {}, tz = 'America/Argentina/Bueno
     await db.execute("INSERT INTO tareas_asignadas (lead_id, asignado_a, created_by, fecha_limite, descripcion) VALUES (?, ?, ?, ?, ?)", [lead, v1, sup, fut.dt, `Tarea ${marca}`]);
     await db.execute("INSERT INTO wa_messages (session_id, lead_id, phone, direction, message) VALUES (?, ?, '5491155550001', 'in', ?)", [`user_${v1}`, lead, `WhatsApp ${marca}`]);
     await db.execute("INSERT INTO agent_actions (lead_id, tool, args, reason, status) VALUES (?, 'add_nota', '{}', ?, 'pending')", [lead, `Accion ${marca}`]);
-    return { id: r.id, slug, sufijo, marca, dbUrl, keys, ids: { owner, sup, v1, v2, lead, ofertado }, migraciones: r.migraciones };
+    return { id: r.id, slug, sufijo, marca, rubro: rubro || 'concesionaria', dbUrl, keys, ids: { owner, sup, v1, v2, lead, ofertado }, migraciones: r.migraciones };
   } finally {
     await db.end();
   }

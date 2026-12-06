@@ -11,7 +11,8 @@
  *   lead.sla_nuevo   -> asignado hace > SLA y sin llamadas ni notas (nivel 1,
  *                       aviso); si sigue igual 2×SLA después del aviso
  *                       (nivel 2: propone reasignar)
- *   lead.estancado   -> contactado/interesado/negociacion/rellamado sin
+ *   lead.estancado   -> etapa abierta en curso del rubro (en concesionaria:
+ *                       contactado/interesado/negociacion/rellamado) sin
  *                       actividad hace N días y sin recordatorio pendiente
  *   lead.respondio   -> el cliente contestó un seguimiento del agente
  * Además (sin IA, aunque el agente esté apagado): cuando vence un
@@ -25,6 +26,10 @@ const { emitTenant } = require('../tenancy/realtime');
 const { perTenant } = require('../tenancy/state');
 const { currentTenant } = require('../tenancy/context');
 const { agentUser } = require('./state');
+const { etapasTenant } = require('../tenancy/settings');
+
+/** Etapas "en curso" del tenant: abiertas menos nuevo y los no_contesta (tienen su propio evento). */
+const etapasEnCurso = () => etapasTenant('abierta').filter((k) => k !== 'nuevo' && !/^no_contesta/.test(k));
 
 // Multi-tenant: pool y usuario del agente son los del tenant del contexto.
 const agentUserId = () => agentUser().id;
@@ -140,10 +145,12 @@ async function scanSLA(cfg) {
 
 async function scanEstancados(cfg) {
   const d = cfg.estancado_dias;
-  const [rows] = await pool.execute(
+  const enCurso = etapasEnCurso();
+  if (!enCurso.length) return 0;
+  const [rows] = await pool.query(
     `SELECT l.id, l.estado, YEARWEEK(NOW(), 1) AS semana
        FROM leads l
-      WHERE l.estado IN ('contactado','interesado','negociacion','rellamado')
+      WHERE l.estado IN (?)
         AND l.assigned_to IS NOT NULL
         AND l.updated_at < NOW() - INTERVAL ? DAY
         AND l.updated_at > NOW() - INTERVAL 45 DAY
@@ -151,7 +158,7 @@ async function scanEstancados(cfg) {
         AND NOT EXISTS (SELECT 1 FROM notas_internas n WHERE n.lead_id = l.id AND n.timestamp > NOW() - INTERVAL ? DAY)
         AND NOT EXISTS (SELECT 1 FROM call_logs c WHERE c.lead_id = l.id AND c.created_at > NOW() - INTERVAL ? DAY)
         AND NOT EXISTS (SELECT 1 FROM wa_messages w WHERE w.lead_id = l.id AND w.created_at > NOW() - INTERVAL ? DAY)
-      ORDER BY l.updated_at DESC LIMIT 20`, [d, d, d, d]);
+      ORDER BY l.updated_at DESC LIMIT 20`, [enCurso, d, d, d, d]);
   let n = 0;
   for (const l of rows) {
     if (await enqueue('lead.estancado', l.id, { estado: l.estado, dias: d }, `estancado:${l.id}:${l.semana}`)) n++;

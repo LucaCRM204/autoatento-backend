@@ -1,12 +1,13 @@
 /**
  * ============================================
- * ROUTES/LEADS.JS - AUTO DEL SOL (FIAT)
+ * ROUTES/LEADS.JS - PYMEATENTA (multi-rubro)
  * ============================================
  * FEATURES:
  * - Estados protegidos (rechazado_supervisor)
  * - Asignación directa por round-robin / distribución ponderada
  * - Sistema de aceptación en tiempo real (10 min, ver socket-server.js)
- * - Marca: de tenants.config.marcas (default marca_default) | Fuente por defecto: community
+ * - Etapas, campos personalizados (leads.campos) y etiquetas según el rubro del tenant (rubros/)
+ * - Marca: de tenants.config.marcas (default marca_default) | Fuente por defecto: la del rubro
  */
 
 const router = require('express').Router();
@@ -26,11 +27,13 @@ async function logLeadHistory(leadId, action, fieldName, oldValue, newValue, use
 const FIELD_LABELS = {
   nombre: 'Nombre', telefono: 'Teléfono', modelo: 'Modelo', marca: 'Marca',
   formaPago: 'Forma de Pago', estado: 'Estado', fuente: 'Fuente', notas: 'Observaciones',
-  assigned_to: 'Vendedor', equipo: 'Equipo', fecha: 'Fecha'
+  assigned_to: 'Vendedor', equipo: 'Equipo', fecha: 'Fecha', etiqueta: 'Etiqueta', campos: 'Campos'
 };
 const { getAssignedVendorByBrand, getRoundRobinStatus, resetRoundRobinIndex } = require('../utils/assign');
 const { emitTenant } = require('../tenancy/realtime');
-const { marcaPermitida, marcaDefault, normMarca } = require('../tenancy/settings');
+const { marcaPermitida, marcaDefault, normMarca, crmTenant } = require('../tenancy/settings');
+const { fuenteEntrada } = require('../rubros');
+const camposLead = require('../utils/camposLead');
 
 // Importar funciones del socket server
 let socketFunctions = null;
@@ -292,33 +295,45 @@ router.post('/', authenticateToken, async (req, res) => {
   try {
     const io = req.app.get('io');
 
+    // Etapas, campos, etiquetas y fuentes salen del rubro del tenant (rubros/index.js)
+    const crm = crmTenant();
+    const esConcesionaria = crm.rubro === 'concesionaria';
     const {
       nombre,
       telefono,
-      modelo,
-      formaPago = 'Contado',
+      modelo = null,
+      formaPago = esConcesionaria ? 'Contado' : null,
       infoUsado = '',
       entrega = false,
       fecha = new Date().toISOString().split('T')[0],
       estado = 'nuevo',
-      fuente = 'community',
+      fuente = fuenteEntrada(crm, 'formulario'),
       notas = '',
       vendedor = null,
       assigned_to = null
     } = req.body;
 
-    // modelo también es obligatorio (la tabla lo acepta NULL, pero sin él el
-    // INSERT recibía undefined y respondía 500)
-    if (!nombre || !telefono || !modelo) {
-      const faltan = [!nombre && 'nombre', !telefono && 'teléfono', !modelo && 'modelo'].filter(Boolean);
+    let campos;
+    let etiqueta;
+    try {
+      campos = camposLead.mezclarCampos(crm, null, req.body.campos);
+      etiqueta = camposLead.validarEtiqueta(crm, req.body.etiqueta) ?? null;
+    } catch (e) {
+      return res.status(400).json({ error: e.message });
+    }
+
+    // Obligatorios: nombre, teléfono y los campos marcados como requeridos en
+    // el rubro (en concesionaria, el modelo)
+    const faltanCampos = camposLead.faltantes(crm, { modelo, formaPago, infoUsado, entrega, campos });
+    if (!nombre || !telefono || faltanCampos.length) {
+      const faltan = [!nombre && 'nombre', !telefono && 'teléfono', ...faltanCampos].filter(Boolean);
       return res.status(400).json({
         error: `Faltan datos obligatorios: ${faltan.join(', ')}`,
-        details: {
-          nombre: !nombre ? 'requerido' : 'ok',
-          telefono: !telefono ? 'requerido' : 'ok',
-          modelo: !modelo ? 'requerido' : 'ok'
-        }
+        details: Object.fromEntries(faltan.map((f) => [f, 'requerido'])),
       });
+    }
+    if (!crm.etapas.some((e) => e.key === estado)) {
+      return res.status(400).json({ error: `Etapa inválida: "${estado}"` });
     }
 
     // Sin marca -> la default del tenant; con marca, tiene que estar habilitada
@@ -425,14 +440,15 @@ router.post('/', authenticateToken, async (req, res) => {
     // Crear el lead con asignación directa
     const [result] = await pool.execute(`
       INSERT INTO leads (
-        nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, 
+        nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos,
         assigned_to, infoUsado, entrega, fecha, created_at, created_by,
         pending_acceptance, assigned_at
       ) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, FALSE, ${assignedTo ? 'NOW()' : 'NULL'})
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, FALSE, ${assignedTo ? 'NOW()' : 'NULL'})
     `, [
-      nombre, telefono, modelo, marca, formaPago, estado, fuente, notas,
-      assignedTo, infoUsado, entrega, fecha, req.user.id
+      nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas,
+      campos ? JSON.stringify(campos) : null,
+      assignedTo, infoUsado, !!entrega, fecha, req.user.id
     ]);
 
     const leadId = result.insertId;
@@ -752,9 +768,24 @@ router.put('/:id', authenticateToken, async (req, res) => {
     }
 
     const allowedFields = [
-      'nombre', 'telefono', 'modelo', 'marca', 'formaPago', 'estado',
+      'nombre', 'telefono', 'modelo', 'marca', 'formaPago', 'estado', 'etiqueta',
       'fuente', 'notas', 'assigned_to', 'vendedor', 'infoUsado', 'entrega', 'fecha'
     ];
+
+    // Multi-rubro: etapa válida para el tenant, etiqueta y campos personalizados
+    const crm = crmTenant();
+    if (updates.estado && updates.estado !== leadActual.estado && !crm.etapas.some((e) => e.key === updates.estado)) {
+      return res.status(400).json({ error: `Etapa inválida: "${updates.estado}"` });
+    }
+    let camposNuevos;
+    try {
+      if (updates.etiqueta !== undefined) updates.etiqueta = camposLead.validarEtiqueta(crm, updates.etiqueta);
+      if (updates.campos !== undefined) {
+        camposNuevos = camposLead.mezclarCampos(crm, leadActual.campos, updates.campos);
+      }
+    } catch (e) {
+      return res.status(400).json({ error: e.message });
+    }
 
     if (updates.marca && !updates.vendedor && !updates.assigned_to) {
       try {
@@ -801,6 +832,12 @@ router.put('/:id', authenticateToken, async (req, res) => {
       values.push(value === undefined ? null : value);
     }
 
+    if (camposNuevos !== undefined &&
+        JSON.stringify(camposNuevos) !== JSON.stringify(camposLead.parseCampos(leadActual.campos))) {
+      setClause.push('campos = ?');
+      values.push(camposNuevos ? JSON.stringify(camposNuevos) : null);
+    }
+
     if (setClause.length === 0) {
       // Nada cambió: no es un error
       return res.json({ ok: true, lead: mapLead(leadActual) });
@@ -835,7 +872,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
       try { const [u] = await pool.execute('SELECT name FROM users WHERE id = ?', [req.user.id]); userName = u[0]?.name; } catch (e) { }
     }
 
-    const trackFields = ['nombre', 'telefono', 'modelo', 'marca', 'formaPago', 'estado', 'fuente', 'notas', 'assigned_to'];
+    const trackFields = ['nombre', 'telefono', 'modelo', 'marca', 'formaPago', 'estado', 'etiqueta', 'fuente', 'notas', 'assigned_to'];
     for (const field of trackFields) {
       if (String(beforeLead[field] || '') !== String(afterLead[field] || '')) {
         let oldVal = beforeLead[field];
@@ -846,7 +883,18 @@ router.put('/:id', authenticateToken, async (req, res) => {
             if (newVal) { const [u] = await pool.execute('SELECT name FROM users WHERE id = ?', [newVal]); newVal = u[0]?.name || newVal; }
           } catch (e) { }
         }
-        await logLeadHistory(id, 'cambio', FIELD_LABELS[field] || field, oldVal, newVal, req.user?.id || null, userName || 'Sistema');
+        const etiquetaCampo = crm.campos.find((c) => c.columna === field)?.label || FIELD_LABELS[field] || field;
+        await logLeadHistory(id, 'cambio', etiquetaCampo, oldVal, newVal, req.user?.id || null, userName || 'Sistema');
+      }
+    }
+
+    if (camposNuevos !== undefined) {
+      const antes = camposLead.parseCampos(beforeLead.campos) || {};
+      const despues = camposLead.parseCampos(afterLead.campos) || {};
+      for (const c of crm.campos.filter((x) => !x.columna)) {
+        if (String(antes[c.key] ?? '') !== String(despues[c.key] ?? '')) {
+          await logLeadHistory(id, 'cambio', c.label, antes[c.key], despues[c.key], req.user?.id || null, userName || 'Sistema');
+        }
       }
     }
 

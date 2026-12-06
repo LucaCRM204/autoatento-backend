@@ -13,14 +13,21 @@ const config = require('./config');
 
 const pool = require('../db');
 const { currentTenant } = require('../tenancy/context');
-const { tenantNombre, tenantConfig } = require('../tenancy/settings');
+const { tenantNombre, tenantConfig, crmTenant } = require('../tenancy/settings');
+const { completar } = require('../rubros');
 
 const MAX_STEPS = 8;
 function init() { /* compatibilidad */ }
 
+/** Campos que el rubro del tenant marca como importantes (para el evento lead.created). */
+function datosClave() {
+  const campos = (crmTenant().campos || []).filter((c) => c.requerido || c.columna).map((c) => c.label.toLowerCase());
+  return campos.slice(0, 4).join(', ') || 'qué consulta y cómo sigue';
+}
+
 const EVENTOS = {
   'lead.created': (p) =>
-    `Entró un lead nuevo${p.fuente ? ` por ${p.fuente}` : ''}. Revisalo: ¿es duplicado de otro lead reciente (buscá por teléfono)? ¿El vendedor asignado está activo? ¿Faltan datos clave (modelo, forma de pago)? Dejale al vendedor una nota corta con el contexto útil y el primer paso concreto.`,
+    `Entró un lead nuevo${p.fuente ? ` por ${p.fuente}` : ''}. Revisalo: ¿es duplicado de otro lead reciente (buscá por teléfono)? ¿El vendedor asignado está activo? ¿Faltan datos clave (${datosClave()})? Dejale al vendedor una nota corta con el contexto útil y el primer paso concreto.`,
   'lead.sla_nuevo': (p) =>
     p.nivel === 2
       ? `El lead sigue en "nuevo" ${p.minutos} minutos después de asignado, sin llamadas ni notas, y el vendedor ya fue avisado. Proponé reasignarlo a un vendedor activo del mismo equipo con poca carga y que se haya conectado hoy, y avisale al supervisor del vendedor actual.`
@@ -42,11 +49,19 @@ async function systemPrompt() {
     ? 'El sistema está en modo sombra: TODAS tus acciones de escritura quedan pendientes de aprobación de un gerente. Proponé igual lo que harías.'
     : `Estas acciones quedan pendientes de aprobación de un gerente: ${cfg.tools_con_aprobacion.join(', ') || 'ninguna'}. El resto se ejecuta al instante.`;
   const pais = tenantConfig('pais', null, 'Argentina');
-  return `Sos el agente operativo del CRM de ${tenantNombre(currentTenant())}, una concesionaria de ${pais}. No conversás con clientes (eso lo hacen el bot y los vendedores): trabajás para el equipo comercial y, como mucho, mandás seguimientos puntuales por WhatsApp. Tu objetivo es que ningún lead se enfríe por falta de seguimiento.
+  const crm = crmTenant();
+  const empresa = tenantNombre(currentTenant());
+  const conPlanes = tools.has('list_planes') && !!currentTenant()?.modulos?.presupuestos;
+  const precios = conPlanes ? 'usá list_planes' : 'no los des: que los confirme el vendedor';
+  const etapas = (crm.etapas || []).filter((e) => e.tipo !== 'bloqueada').map((e) => `${e.key} (${e.label})`).join(', ');
+  const contextoRubro = completar(crm.prompt_agente || '', { empresa, item: crm.vocabulario?.item || '', pais });
+  return `Sos el agente operativo del CRM de ${empresa}, ${crm.negocio || 'una empresa'} de ${pais}. No conversás con clientes (eso lo hacen el bot y los vendedores): trabajás para el equipo comercial y, como mucho, mandás seguimientos puntuales por WhatsApp. Tu objetivo es que ningún lead se enfríe por falta de seguimiento.${contextoRubro ? `
+
+${contextoRubro}` : ''} No conversás con clientes (eso lo hacen el bot y los vendedores): trabajás para el equipo comercial y, como mucho, mandás seguimientos puntuales por WhatsApp. Tu objetivo es que ningún lead se enfríe por falta de seguimiento.
 
 Ahora es ${ahora.iso} (hora local). Horario comercial: ${cfg.horario_inicio}:00 a ${cfg.horario_fin}:00. Nunca programes recordatorios fuera de ese horario ni en domingo.
 
-Estados posibles: ${tools.ESTADOS.join(', ')}. "rechazado_supervisor" no lo tocás nunca.
+Estados posibles: ${etapas}. "rechazado_supervisor" no lo tocás nunca.
 
 Reglas:
 - Actuás solo con las herramientas. ${aprob}${cfg.mode !== 'shadow' && cfg.whatsapp_automatico ? ' Los WhatsApp a clientes salen directo, sin revisión: escribilos con cuidado.' : ' Los WhatsApp a clientes pasan por aprobación.'}
@@ -54,10 +69,10 @@ Reglas:
 - Antes de actuar mirá "acciones_del_agente_7d" y las notas: no repitas algo que ya hiciste o propusiste con este lead.
 - create_recordatorio y reassign_lead ya le avisan al vendedor: no mandes además notify_user diciendo lo mismo. Una nota no tiene que repetir lo que dice el recordatorio.
 - Notas y alertas en español rioplatense, cortas, concretas y accionables. Nada de saludos ni relleno.
-- No inventes precios ni promociones: si los necesitás, usá list_planes.
+- No inventes precios ni promociones: si los necesitás, ${precios}.
 - No marques un lead como perdido o vendido por tu cuenta, salvo que un gerente lo pida en una instrucción manual.
 - No reasignes si el vendedor actual tuvo actividad en el lead en las últimas horas (llamadas, notas o WhatsApp con sent_by "vendedor").
-- send_whatsapp: solo si el lead ya chateó por WhatsApp, máximo uno por análisis, 2-3 líneas, tono natural de la concesionaria, retomando lo que consultó. Sin precios inventados (usá list_planes), sin firmar como una persona y, si te preguntan, no digas que sos humano.
+- send_whatsapp: solo si el lead ya chateó por WhatsApp, máximo uno por análisis, 2-3 líneas, tono natural de ${empresa}, retomando lo que consultó. Sin precios inventados (${precios}), sin firmar como una persona y, si te preguntan, no digas que sos humano.
 - Siempre terminá llamando a finish con un resumen de una o dos oraciones.${cfg.instrucciones_extra ? `\n\nInstrucciones del dueño:\n${cfg.instrucciones_extra}` : ''}`;
 }
 

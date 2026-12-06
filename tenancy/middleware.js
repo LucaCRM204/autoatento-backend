@@ -133,6 +133,25 @@ publicTenantRouter.get('/tenant', async (req, res) => {
   }
 });
 
+// Logo / favicon subidos por el tenant (guardados como data:image/... en branding)
+publicTenantRouter.get('/imagen/:slug/:tipo', async (req, res) => {
+  try {
+    const tenant = await findTenant(String(req.params.slug || '').toLowerCase());
+    const campo = req.params.tipo === 'favicon' ? 'favicon_url' : req.params.tipo === 'logo' ? 'logo_url' : null;
+    const v = campo && tenant && tenant.estado !== 'baja' ? tenant.branding?.[campo] : null;
+    const m = /^data:(image\/(?:png|jpe?g|svg\+xml|webp|gif));base64,(.+)$/i.exec(v || '');
+    if (!m) return res.status(404).end();
+    res.set('Content-Type', m[1]);
+    res.set('Cache-Control', 'public, max-age=86400'); // la URL lleva ?v=<hash>: cambia si cambia la imagen
+    res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'"); // SVG sin scripts
+    res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.send(Buffer.from(m[2], 'base64'));
+  } catch (e) {
+    console.error('[public/imagen]', e.message);
+    res.status(503).end();
+  }
+});
+
 module.exports = {
   tenantPathRewrite, resolveTenant, rebindTenant, publicTenantRouter, requireModulo,
   checkTokenTenant, findTenant, rechazarPorEstado, cookieName, SLUG_RE,

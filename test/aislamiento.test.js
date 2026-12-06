@@ -16,6 +16,7 @@ const { io: ioClient } = require('socket.io-client');
 const E = require('../testing/entorno');
 const { levantarServer } = require('../scripts/lib/test-server');
 const { listMigrations } = require('../tenancy/migrate');
+const { getControlPool } = require('../tenancy/control');
 
 let srv;
 const BASE = 'pymeatenta.test'; // BASE_DOMAIN del server de prueba
@@ -50,7 +51,7 @@ function conectar(token, slug) {
 before(async () => {
   await E.preparar();
   A = await E.crearTenant('a');
-  B = await E.crearTenant('b', { modulos: { metas: false }, tz: 'America/Montevideo' });
+  B = await E.crearTenant('b', { modulos: { metas: false }, tz: 'America/Montevideo', rubro: 'inmobiliaria' });
   await E.crearSuperadmin();
   srv = await levantarServer({
     TENANTS_SOLO_PREFIJO: E.PREFIJO, // los loops solo procesan los tenants de esta corrida
@@ -306,6 +307,106 @@ describe('módulos', () => {
     const r = await api().get('/api/public/tenant').query({ slug: B.slug });
     assert.equal(r.body.modulos.metas, false);
     assert.equal(r.body.modulos.agente_ia, true);
+  });
+});
+
+describe('multi-rubro (A concesionaria, B inmobiliaria)', () => {
+  it('/api/public/tenant trae la config del rubro de cada uno, sin prompts', async () => {
+    const a = await api().get('/api/public/tenant').query({ slug: A.slug });
+    const b = await api().get('/api/public/tenant').query({ slug: B.slug });
+    assert.equal(a.body.crm.rubro, 'concesionaria');
+    assert.equal(b.body.crm.rubro, 'inmobiliaria');
+    assert.ok(b.body.crm.etapas.some((e) => e.key === 'visita_agendada'));
+    assert.ok(!a.body.crm.etapas.some((e) => e.key === 'visita_agendada'));
+    assert.equal(b.body.crm.vocabulario.leads, 'Consultas');
+    assert.ok(!('prompt_bot' in b.body.crm) && !('prompt_agente' in b.body.crm));
+  });
+  it('el rubro apaga presupuestos en la inmobiliaria y lo deja en la concesionaria', async () => {
+    const a = await api().get('/api/public/tenant').query({ slug: A.slug });
+    const b = await api().get('/api/public/tenant').query({ slug: B.slug });
+    assert.equal(a.body.modulos.presupuestos, true);
+    assert.equal(b.body.modulos.presupuestos, false);
+    assert.equal(b.body.modulos.metas, false, 'los módulos pedidos explícitamente ganan');
+  });
+  it('/api/configuracion: el dueño ve los prompts, el vendedor no y no puede editar', async () => {
+    const owner = await comoB(api().get('/api/configuracion'));
+    assert.equal(owner.status, 200);
+    assert.equal(owner.body.puede_editar, true);
+    assert.match(owner.body.crm.prompt_bot, /inmobiliaria/);
+    const vend = await api().get('/api/configuracion').set('X-Tenant', B.slug).set('Authorization', `Bearer ${tok.vendB}`);
+    assert.equal(vend.status, 200);
+    assert.equal(vend.body.puede_editar, false);
+    assert.ok(!('prompt_bot' in vend.body.crm));
+    const put = await api().put('/api/configuracion/crm').set('X-Tenant', B.slug).set('Authorization', `Bearer ${tok.vendB}`)
+      .send({ etiquetas: [] });
+    assert.equal(put.status, 403);
+  });
+  it('validación: no se puede sacar una etapa de sistema ni usar colores inventados', async () => {
+    const sinVendido = (await comoB(api().get('/api/configuracion'))).body.crm.etapas.filter((e) => e.key !== 'vendido');
+    assert.equal((await comoB(api().put('/api/configuracion/crm').send({ etapas: sinVendido }))).status, 400);
+    const r = await comoB(api().put('/api/configuracion/crm').send({ etiquetas: [{ key: 'x', label: 'X', color: '#fff' }] }));
+    assert.equal(r.status, 400);
+    assert.equal((await comoB(api().put('/api/configuracion/crm').send({ inventada: 1 }))).status, 400);
+  });
+  it('lo que edita B no cambia a A, y "volver a la plantilla" lo restaura', async () => {
+    const tags = [{ key: 'urgente', label: 'Urgente', color: 'rojo', icono: '🚨' }];
+    const r = await comoB(api().put('/api/configuracion/crm').send({ etiquetas: tags }));
+    assert.equal(r.status, 200, txt(r));
+    assert.deepEqual(r.body.crm.etiquetas.map((t) => t.key), ['urgente']);
+    assert.ok(r.body.crm.personalizado.includes('etiquetas'));
+    const a = await comoA(api().get('/api/configuracion'));
+    assert.deepEqual(a.body.crm.etiquetas.map((t) => t.key), ['caliente', 'tibio', 'frio']);
+    const vuelta = await comoB(api().put('/api/configuracion/crm').send({ etiquetas: null }));
+    assert.deepEqual(vuelta.body.crm.etiquetas.map((t) => t.key), ['caliente', 'tibio', 'frio']);
+    const [aud] = await getControlPool().execute(
+      "SELECT actor_tipo, accion FROM audit_log WHERE tenant_id = ? AND accion = 'config_crm'", [B.id]);
+    assert.ok(aud.length >= 2 && aud.every((x) => x.actor_tipo === 'usuario'));
+  });
+  it('alta de lead: campos y etiqueta del rubro, obligatorios según el rubro', async () => {
+    const falta = await comoB(api().post('/api/leads').send({ nombre: 'Sin operación', telefono: '1144440001' }));
+    assert.equal(falta.status, 400, txt(falta));
+    assert.match(falta.body.error, /Operación/);
+    const ok = await comoB(api().post('/api/leads').send({
+      nombre: 'Consulta depto', telefono: '1144440002', etiqueta: 'caliente',
+      campos: { operacion: 'Alquiler', zona: 'Centro', ambientes: '3', inventado: 'x' },
+    }));
+    assert.ok([200, 201].includes(ok.status), txt(ok));
+    const lead = ok.body.lead || ok.body;
+    const [row] = await E.enBase(B, 'SELECT campos, etiqueta, modelo, fuente FROM leads WHERE id = ?', [lead.id]);
+    const campos = typeof row.campos === 'string' ? JSON.parse(row.campos) : row.campos;
+    assert.deepEqual(campos, { operacion: 'Alquiler', zona: 'Centro', ambientes: 3 });
+    assert.equal(row.etiqueta, 'caliente');
+    assert.equal(row.modelo, null);
+    assert.notEqual(row.fuente, 'community');
+    // En la concesionaria el modelo sigue siendo obligatorio
+    const sinModelo = await comoA(api().post('/api/leads').send({ nombre: 'Sin modelo', telefono: '1144440003' }));
+    assert.equal(sinModelo.status, 400, txt(sinModelo));
+    // Etiqueta que no existe
+    const mala = await comoB(api().post('/api/leads').send({ nombre: 'X', telefono: '1144440004', etiqueta: 'tibiecito', campos: { operacion: 'Compra' } }));
+    assert.equal(mala.status, 400);
+  });
+  it('las etapas propias valen solo en su tenant', async () => {
+    const enB = await comoB(api().put(`/api/leads/${B.ids.lead}`).send({ estado: 'visita_agendada' }));
+    assert.equal(enB.status, 200, txt(enB));
+    const enA = await comoA(api().put(`/api/leads/${A.ids.lead}`).send({ estado: 'visita_agendada' }));
+    assert.equal(enA.status, 400, txt(enA));
+  });
+  it('webhook del bot: fuente según el rubro y campos del payload', async () => {
+    const r = await api().post(`/api/t/${B.slug}/webhooks/whatsapp-bot`).set('x-api-key', B.keys['whatsapp-bot'])
+      .send({ nombre: 'Bot inmo', telefono: '5491144440010', campos: { operacion: 'Compra' }, etiqueta: 'tibio' });
+    assert.ok([200, 201].includes(r.status), txt(r));
+    const [row] = await E.enBase(B, "SELECT fuente, etiqueta, campos FROM leads WHERE telefono LIKE '%44440010' ORDER BY id DESC LIMIT 1");
+    assert.equal(row.fuente, 'whatsapp');
+    assert.equal(row.etiqueta, 'tibio');
+  });
+  it('bot-config: prompt del rubro con el nombre del tenant, solo con su API key', async () => {
+    const r = await api().get(`/api/t/${B.slug}/webhooks/bot-config`).set('x-api-key', B.keys['whatsapp-bot']);
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.rubro, 'inmobiliaria');
+    assert.ok(r.body.prompt.includes(r.body.empresa) && !r.body.prompt.includes('{{empresa}}'));
+    assert.ok(r.body.campos.some((c) => c.key === 'operacion' && c.requerido));
+    const cruzada = await api().get(`/api/t/${B.slug}/webhooks/bot-config`).set('x-api-key', A.keys['whatsapp-bot']);
+    assert.equal(cruzada.status, 401);
   });
 });
 

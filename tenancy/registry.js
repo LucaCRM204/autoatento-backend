@@ -165,17 +165,30 @@ function secretsOf(tenant) {
   return rest;
 }
 
-/** Lo que puede ver cualquiera (endpoint público): nunca credenciales. */
+/** URL pública del logo cuando se subió como imagen (no se manda el base64 en cada carga). */
+function urlImagen(tenant, campo) {
+  const v = tenant.branding?.[campo];
+  if (!v || !String(v).startsWith('data:')) return v;
+  const hash = require('crypto').createHash('sha1').update(v).digest('hex').slice(0, 10);
+  // Ruta relativa al backend: el front le antepone la URL del API (VITE_API_URL)
+  return `/api/public/imagen/${tenant.slug}/${campo === 'favicon_url' ? 'favicon' : 'logo'}?v=${hash}`;
+}
+
+/** Lo que puede ver cualquiera (endpoint público): nunca credenciales ni prompts. */
 function publicView(tenant) {
   const config = {};
   for (const k of PUBLIC_CONFIG_KEYS) if (tenant.config[k] !== undefined) config[k] = tenant.config[k];
+  const branding = { ...tenant.branding, nombre: tenant.branding?.nombre || tenant.nombre || 'PymeAtenta' };
+  if (branding.logo_url) branding.logo_url = urlImagen(tenant, 'logo_url');
+  if (branding.favicon_url) branding.favicon_url = urlImagen(tenant, 'favicon_url');
   return {
     slug: tenant.slug,
     nombre: tenant.nombre,
     estado: tenant.estado,
-    branding: { nombre: 'PymeAtenta', ...tenant.branding, nombre: tenant.branding?.nombre || 'PymeAtenta' },
+    branding,
     modulos: tenant.modulos,
     config,
+    crm: require('../rubros').configCrmPublica(tenant.config),
   };
 }
 

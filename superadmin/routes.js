@@ -7,7 +7,7 @@
  *
  *   POST  /login
  *   GET   /me
- *   GET   /config                       dominio base de los subdominios y slugs reservados
+ *   GET   /config                       dominio base, slugs reservados, rubros y planes
  *   GET   /tenants                      lista (sin secretos)
  *   POST  /tenants                      alta: schema + migraciones + owner + registro
  *                                       (o "base existente" con db_url)
@@ -41,6 +41,7 @@ const { nowInTz } = require('../tenancy/time');
 const env = require('../tenancy/env');
 const subdominios = require('../tenancy/subdominios');
 const db = require('../db');
+const rubros = require('../rubros');
 
 const router = express.Router();
 
@@ -80,6 +81,7 @@ function vistaTenant(row) {
     plan: row.plan,
     dominios: parseJSON(row.dominios, []),
     url: subdominios.urlDeSlug(row.slug),
+    rubro: rubros.configCrm(config).rubro,
     modulos: normalizarModulos(parseJSON(row.modulos, {})),
     branding: parseJSON(row.branding, {}),
     config: publica,
@@ -120,6 +122,10 @@ router.get('/config', (_req, res) => res.json({
   ok: true,
   base_domain: env.BASE_DOMAIN || null,
   slugs_reservados: subdominios.RESERVADOS,
+  rubros: rubros.listaRubros(),
+  rubro_default: rubros.RUBRO_DEFAULT,
+  planes: provision.PLANES,
+  modulos_por_rubro: Object.fromEntries(Object.keys(rubros.RUBROS).map((r) => [r, rubros.modulosRubro(r)])),
 }));
 
 // ---------- tenants ----------
@@ -146,6 +152,7 @@ router.post('/tenants', h(async (req, res) => {
     slug: String(b.slug || '').trim().toLowerCase(),
     nombre: b.nombre,
     plan: b.plan,
+    rubro: b.rubro || b.config?.rubro || null,
     dominios: b.dominios || [],
     modulos: b.modulos || {},
     branding: b.branding || {},
@@ -155,7 +162,7 @@ router.post('/tenants', h(async (req, res) => {
     owner,
   });
   await auditar(req, 'crear_tenant', r.id, {
-    slug: r.slug, base_existente: !!b.db_url, schema_creado: r.schemaCreado,
+    slug: r.slug, rubro: b.rubro || b.config?.rubro || null, base_existente: !!b.db_url, schema_creado: r.schemaCreado,
     migraciones: r.migraciones.aplicadas, owner: owner?.email || null,
   });
   res.status(201).json({ ok: true, ...r, tenant: vistaTenant(await filaTenant(r.id)) });

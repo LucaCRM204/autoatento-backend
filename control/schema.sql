@@ -59,3 +59,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
   INDEX idx_audit_tenant (tenant_id, created_at),
   INDEX idx_audit_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- audit_log.actor_tipo: suma 'usuario' (cambios de configuración hechos por el
+-- dueño/admin de un tenant desde su CRM). Idempotente.
+SET @tipo := (SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'audit_log' AND COLUMN_NAME = 'actor_tipo');
+SET @sql := IF(@tipo NOT LIKE '%usuario%',
+  "ALTER TABLE audit_log MODIFY COLUMN actor_tipo ENUM('superadmin','sistema','usuario') NOT NULL DEFAULT 'superadmin'",
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

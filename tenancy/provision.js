@@ -20,6 +20,7 @@ const { SECRET_KEYS, normHost, invalidate } = require('./registry');
 const { MODULOS } = require('./modules');
 const { migrateDatabase } = require('./migrate');
 const { problemaSlug, esDeBaseDomain } = require('./subdominios');
+const rubros = require('../rubros');
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,59}$/;
 const PLANES = ['esencial', 'pro', 'arm'];
@@ -30,6 +31,7 @@ const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([
 const CONFIG_KEYS = [
   'timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url',
   'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
+  'rubro', 'crm', 'ia_tope_usd',
   ...SECRET_KEYS,
 ];
 const BRANDING_KEYS = ['nombre', 'logo_url', 'favicon_url', 'color_primario'];
@@ -184,7 +186,13 @@ function normalizarBranding(branding) {
   for (const [k, v] of Object.entries(branding)) {
     if (!BRANDING_KEYS.includes(k)) fail(`Clave de branding desconocida: ${k}`);
     if (v === null || v === '') continue;
-    if (typeof v !== 'string' || v.length > 500) fail(`branding.${k} inválido`);
+    // logo y favicon pueden venir como imagen subida (data:image/...;base64), hasta ~300 KB
+    const esImagen = ['logo_url', 'favicon_url'].includes(k);
+    const max = esImagen && String(v).startsWith('data:') ? 400 * 1024 : 500;
+    if (typeof v !== 'string' || v.length > max) fail(`branding.${k} inválido (o la imagen pesa más de 300 KB)`);
+    if (esImagen && !/^(https?:\/\/\S+|\/\S*|data:image\/(png|jpe?g|svg\+xml|webp|gif);base64,[a-z0-9+/=]+)$/i.test(v)) {
+      fail(`branding.${k}: tiene que ser una URL http(s) o una imagen PNG, JPG, SVG o WebP`);
+    }
     if (k === 'color_primario' && !/^#[0-9a-f]{3,8}$/i.test(v)) fail('color_primario tiene que ser un color hex (#rrggbb)');
     out[k] = v;
   }
@@ -222,6 +230,15 @@ function validarValorConfig(k, v) {
     case 'agent_provider':
       if (!['openai', 'anthropic'].includes(v)) fail('agent_provider: openai o anthropic');
       break;
+    case 'rubro':
+      if (!rubros.RUBROS[v]) fail(`Rubro inválido (${Object.keys(rubros.RUBROS).join(', ')})`);
+      break;
+    case 'crm':
+      rubros.mergeCrm({}, v); // valida (tira 400 si algo está mal)
+      break;
+    case 'ia_tope_usd':
+      if (typeof v !== 'number' || !(v >= 0) || v > 100000) fail('ia_tope_usd tiene que ser un monto en dólares (0 = sin IA de la plataforma)');
+      break;
     case 'wa_bot_url':
       if (!/^https?:\/\/\S+$/.test(v)) fail('wa_bot_url tiene que ser una URL http(s)');
       break;
@@ -243,6 +260,11 @@ function mergeConfig(guardada = {}, cambios = {}) {
     if (!CONFIG_KEYS.includes(k)) fail(`Clave de config desconocida: ${k}`);
     if (v === undefined) continue;
     if (v === null || v === '') { delete out[k]; continue; }
+    if (k === 'crm') { // se mezcla por sección sobre lo guardado (null en una sección = volver a la plantilla)
+      out.crm = rubros.mergeCrm(out.crm, v);
+      if (!Object.keys(out.crm).length) delete out.crm;
+      continue;
+    }
     validarValorConfig(k, v);
     out[k] = SECRET_KEYS.includes(k) ? (k === 'lead_api_keys' ? encryptJSON(v) : encrypt(v)) : v;
   }
@@ -300,6 +322,13 @@ async function slugOcupado(slug) {
  */
 async function crearTenant(opts) {
   validarSlugNuevo(opts.slug);
+  // Rubro: carga la plantilla (etapas, campos, etiquetas, prompts) y apaga
+  // los módulos que no le corresponden, salvo que vengan explícitos.
+  const rubro = opts.rubro || opts.config?.rubro;
+  if (rubro) {
+    if (!rubros.RUBROS[rubro]) fail(`Rubro inválido (${Object.keys(rubros.RUBROS).join(', ')})`);
+    opts = { ...opts, config: { ...(opts.config || {}), rubro }, modulos: { ...rubros.modulosRubro(rubro), ...(opts.modulos || {}) } };
+  }
   if (!opts.nombre) fail('Falta el nombre');
   if (opts.plan && !PLANES.includes(opts.plan)) fail(`Plan inválido (${PLANES.join(', ')})`);
   // Validar todo lo validable antes de tocar ninguna base

@@ -42,7 +42,9 @@ const dist = require('../services/distribucion.service');
 const { emitTenant } = require('../tenancy/realtime');
 const { requireModulo } = require('../tenancy/middleware');
 const { perTenant } = require('../tenancy/state');
-const { tenantConfig, resolverMarca } = require('../tenancy/settings');
+const { tenantConfig, resolverMarca, crmTenant } = require('../tenancy/settings');
+const { fuenteEntrada, completar } = require('../rubros');
+const camposLead = require('../utils/camposLead');
 const router = express.Router();
 
 // Round-robin parejo de emergencia, para cuando no hay ningún equipo
@@ -124,6 +126,26 @@ async function asignarLeadBot(ownerId) {
   return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (equipo vacío)' };
 }
 
+/**
+ * Multi-rubro: fuente según el rubro del tenant (concesionaria sigue en
+ * "community"), campos personalizados y etiqueta si el bot/formulario los
+ * manda ({ campos: { operacion: "Alquiler" }, etiqueta: "caliente" }).
+ * Lo inválido se ignora: un lead nunca se pierde por un campo mal cargado.
+ */
+function extrasLead(body, canal) {
+  const crm = crmTenant();
+  let campos = null;
+  try { campos = camposLead.mezclarCampos(crm, null, body.campos || undefined); } catch { campos = null; }
+  let etiqueta = null;
+  try { etiqueta = camposLead.validarEtiqueta(crm, body.etiqueta) ?? null; } catch { etiqueta = null; }
+  return {
+    fuente: fuenteEntrada(crm, canal),
+    campos: campos ? JSON.stringify(campos) : null,
+    etiqueta,
+    formaPago: body.formaPago || (crm.rubro === 'concesionaria' ? 'Consultar' : null),
+  };
+}
+
 // ========================================
 // POST /api/webhooks/whatsapp-bot
 // Leads que entran por el bot de WhatsApp
@@ -147,18 +169,22 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
     }
     console.log(`[whatsapp-bot] ${nombre} (${telefono}) -> usuario ${assigned_to} | ${motivo}`);
 
+    const extra = extrasLead(req.body, 'bot');
     const [result] = await pool.execute(
       `INSERT INTO leads
-        (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, assigned_to, created_at, assigned_at)
+        (nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos, assigned_to, created_at, assigned_at)
        VALUES
-        (?, ?, ?, ?, ?, 'nuevo', 'community', ?, ?, NOW(), NOW())`,
+        (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, NOW(), NOW())`,
       [
         nombre,
         telefono,
         modelo || 'Consultar',
         resolverMarca(marca),
-        formaPago || 'Consultar',
+        extra.formaPago,
+        extra.etiqueta,
+        extra.fuente,
         notas || '',
+        extra.campos,
         assigned_to
       ]
     );
@@ -210,18 +236,22 @@ router.post('/zapier-formularios', intakeAuth, async (req, res) => {
 
     const notasFinal = email ? `Mail: ${email}${notas ? ' | ' + notas : ''}` : (notas || '');
 
+    const extra = extrasLead(req.body, 'formulario');
     const [result] = await pool.execute(
       `INSERT INTO leads
-        (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, assigned_to, created_at, assigned_at)
+        (nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos, assigned_to, created_at, assigned_at)
        VALUES
-        (?, ?, ?, ?, ?, 'nuevo', 'community', ?, ?, NOW(), NOW())`,
+        (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, NOW(), NOW())`,
       [
         nombre,
         telefono,
         modelo || 'Consultar',
         resolverMarca(marca),
-        formaPago || 'Consultar',
+        extra.formaPago,
+        extra.etiqueta,
+        extra.fuente,
         notasFinal,
+        extra.campos,
         assigned_to
       ]
     );
@@ -335,6 +365,31 @@ router.post('/sheets', intakeAuth, async (req, res) => {
 // ========================================
 // GET /api/webhooks/health
 // ========================================
+// ========================================
+// GET /api/webhooks/bot-config
+// Lo consulta el bot de WhatsApp del tenant (con su API key) para armar su
+// prompt según el rubro: prompt base ya completado, campos a pedir, etapas,
+// etiquetas y fuentes. El dueño lo edita en Configuración > Prompts.
+// ========================================
+router.get('/bot-config', intakeAuth, (req, res) => {
+  const tenant = req.tenant;
+  const crm = crmTenant(tenant);
+  const empresa = tenant.branding?.nombre || tenant.nombre;
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    empresa,
+    rubro: crm.rubro,
+    negocio: crm.negocio,
+    vocabulario: crm.vocabulario,
+    prompt: completar(crm.prompt_bot || '', { empresa, item: crm.vocabulario?.item || '', pais: tenantConfig('pais', null, 'Argentina') }),
+    campos: (crm.campos || []).map(({ key, label, tipo, opciones, requerido, columna }) => ({ key, label, tipo, opciones, requerido: !!requerido, columna: columna || null })),
+    etiquetas: crm.etiquetas,
+    fuente: fuenteEntrada(crm, 'bot'),
+    marcas: tenantConfig('marcas', null, null),
+  });
+});
+
 router.get('/health', (req, res) => {
   res.json({
     status: 'ok',

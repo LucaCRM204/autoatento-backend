@@ -153,6 +153,9 @@ app.use('/api/cotizaciones', require('./routes/cotizaciones'));
 app.use('/api/alertas', require('./routes/alertas'));
 if (usersRouter) app.use('/api/users', authenticateToken, usersRouter);
 
+// Configuración del CRM del tenant (rubro, etapas, campos, etiquetas, prompts, marca)
+app.use('/api/configuracion', require('./routes/configuracion'));
+
 // Tareas que supervisores/gerentes asignan a vendedores
 app.use('/api/tareas', requireModulo('asignar_tareas'), require('./routes/tareas'));
 

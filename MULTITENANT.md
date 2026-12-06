@@ -960,15 +960,57 @@ Cada tenant sigue con su bot propio (Baileys en el droplet), configurado con
 manda leads al webhook del tenant. Si el bot manda `marca` en el payload, se
 respeta según las marcas del tenant.
 
-La pantalla *WhatsApp Admin* habla con la API del bot. La lista de modelos y
-videos que muestra es la del bot de Fiat (`WhatsAppAdminFiat.tsx`): sirve para
-bots con esa API y queda por revisar cuando se migre otro clon.
+La pantalla *WhatsApp Admin* (`WhatsAppAdmin.tsx`) habla con la API del bot.
+Los modelos con video/anuncio salen de la prop `modelos` (para tenants con
+`marca_default` Fiat se pasa `MODELOS_FIAT`) o, si no, de los que informa el
+bot en sus sesiones.
+
+El bot puede leer su prompt según el rubro con
+`GET /api/t/<slug>/webhooks/bot-config` (header `x-api-key` con la key
+`whatsapp-bot` del tenant): devuelve el prompt base ya completado con el
+nombre de la empresa, los campos a pedir, las etiquetas y la fuente. El
+webhook `whatsapp-bot` acepta además `campos: {...}` y `etiqueta`.
 
 Para pasar a un bot multi-tenant haría falta:
 - **Datos:** sesiones de Baileys con `tenant_id` y escritura por la API del CRM, en vez de conexión directa a la base;
 - **Webhook:** un webhook entrante único, que resuelva el tenant por el número receptor;
 - **Configuración:** prompt e IA del bot por tenant;
 - **Alternativa:** la API oficial de WhatsApp Cloud, con el tenant resuelto por `phone_number_id`.
+
+## 16 bis. Multi-rubro
+
+Cada tenant tiene un **rubro** (`tenants.config.rubro`): `concesionaria`
+(default, lo que había), `inmobiliaria`, `consultorio`, `comercio` o
+`servicios`. Las plantillas están en `rubros/index.js` y traen: vocabulario,
+nombres de roles, etapas del embudo, campos, etiquetas (caliente/tibio/frío),
+fuentes, plantillas de WhatsApp, prompt del bot y contexto del agente IA.
+
+- **Config efectiva** = plantilla del rubro + lo que el dueño cambió
+  (`tenants.config.crm`, por sección). `configCrm()` la arma; el endpoint
+  público la manda sin los prompts.
+- **Etapas de sistema:** `nuevo` (abierta), `vendido` (ganada) y `perdido`
+  (perdida) son obligatorias; se les puede cambiar el nombre. El resto de la
+  lógica existente (reportes, agente, scanner) sigue usando esas claves.
+- **Campos:** los que tienen `columna` usan columnas existentes de `leads`
+  (modelo, formaPago, infoUsado, entrega, marca); el resto va a
+  `leads.campos` (JSON). La etiqueta va a `leads.etiqueta`. Ambas columnas
+  las agrega la migración `006_leads_campos_etiqueta.sql` (idempotente, solo
+  agrega columnas e índice).
+- **Alta de tenant:** el superadmin elige el rubro; eso fija `config.rubro` y
+  propone los módulos (`modulosRubro`: presupuestos/marcas/motos solo en
+  concesionaria, metas apagado en consultorio). Lo que se mande explícito en
+  `modulos` gana.
+- **Edición:** `/api/configuracion` (GET para todos; PUT `/crm` y `/marca`
+  solo owner/director). Cada cambio queda en `audit_log` con
+  `actor_tipo = 'usuario'`. Mandar `{ seccion: null }` vuelve a la plantilla.
+- **Logo subido:** se guarda como `data:image/...` en `branding.logo_url`
+  (máx. 400 KB) y se sirve en `/api/public/imagen/<slug>/logo?v=<hash>`.
+- **Frontend:** `src/tenant/crm.ts` vuelca la config en los objetos
+  `estados`, `fuentes` y `roles` que usa CRM.tsx y expone el vocabulario
+  (`v('item')`). La pantalla *Configuración* es `components/Configuracion.tsx`.
+
+Los tenants existentes no tienen `config.rubro`: quedan como concesionaria,
+exactamente como antes.
 
 ## 17. Bugs previos detectados
 

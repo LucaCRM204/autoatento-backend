@@ -18,17 +18,18 @@ const axios = require('axios');
 const config = require('./config');
 const db = require('../db');
 const { emitTenant } = require('../tenancy/realtime');
-const { waBot } = require('../tenancy/settings');
+const { waBot, etapasTenant, crmTenant } = require('../tenancy/settings');
 const agentState = require('./state');
 
 // Bot de WhatsApp del tenant (tenants.config.wa_bot_url / wa_bot_key, ver
 // tenancy/settings.waBot). Ver src/routes/agent.js del bot.
 
-const ESTADOS = [
-  'nuevo', 'contactado', 'interesado', 'negociacion', 'vendido', 'perdido',
-  'numero_invalido', 'no_contesta_1', 'no_contesta_2', 'no_contesta_3', 'rellamado',
-];
-const ESTADOS_CERRADOS = ['vendido', 'perdido', 'numero_invalido', 'rechazado_supervisor'];
+// Estados del embudo del tenant (rubros/index.js + config.crm.etapas).
+// El agente puede mover a cualquiera salvo las "bloqueadas" (rechazado_supervisor).
+const ESTADOS_AGENTE = () => etapasTenant('abierta', 'ganada', 'perdida', 'invalida');
+const ESTADOS_TODOS = () => etapasTenant();
+/** Cerrados: ganada, perdida, inválida y bloqueada (siempre incluye los de sistema). */
+const ESTADOS_CERRADOS_TENANT = () => [...new Set(['vendido', 'perdido', 'rechazado_supervisor', ...etapasTenant('ganada', 'perdida', 'invalida', 'bloqueada')])];
 
 // Multi-tenant: ctx resuelve todo contra el tenant del contexto actual.
 // Se mantiene la forma ctx.pool / ctx.io / ctx.agentUser para no tocar cada herramienta.
@@ -153,7 +154,7 @@ const TOOLS = [
       properties: {
         telefono: { type: 'string', description: 'Se compara por los últimos 8 dígitos' },
         nombre: { type: 'string' },
-        estado: { type: 'string', enum: [...ESTADOS, 'rechazado_supervisor'] },
+        get estado() { return { type: 'string', enum: [...new Set([...ESTADOS_TODOS(), 'rechazado_supervisor'])] }; },
         assigned_to: { type: 'integer' },
         excluir_lead_id: { type: 'integer' },
         limit: { type: 'integer', minimum: 1, maximum: 25 },
@@ -211,7 +212,7 @@ const TOOLS = [
   {
     name: 'list_planes',
     readOnly: true,
-    description: 'Grilla de modelos/planes cargada en el CRM (precio contado, anticipo, cuotas). Usala para no inventar precios.',
+    description: 'Lista de precios / planes cargada en el CRM (precio contado, anticipo, cuotas). Usala para no inventar precios.',
     input_schema: { type: 'object', properties: {} },
     async run() {
       const [rows] = await ctx.pool.execute(
@@ -243,7 +244,7 @@ const TOOLS = [
   {
     name: 'create_recordatorio',
     readOnly: false,
-    description: 'Crea un recordatorio en el lead; le aparece al vendedor asignado en su calendario. Fecha y hora local de la concesionaria, siempre a futuro.',
+    description: 'Crea un recordatorio en el lead; le aparece al vendedor asignado en su calendario. Fecha y hora local del negocio, siempre a futuro.',
     input_schema: {
       type: 'object',
       properties: {
@@ -301,13 +302,13 @@ const TOOLS = [
       type: 'object',
       properties: {
         lead_id: { type: 'integer' },
-        estado: { type: 'string', enum: ESTADOS },
+        get estado() { return { type: 'string', enum: ESTADOS_AGENTE() }; },
         motivo: { type: 'string', maxLength: 300 },
       },
       required: ['lead_id', 'estado', 'motivo'],
     },
     async run({ lead_id, estado, motivo }) {
-      if (!ESTADOS.includes(estado)) fail(`Estado inválido: ${estado}`);
+      if (!ESTADOS_AGENTE().includes(estado)) fail(`Estado inválido: ${estado}`);
       const lead = await getLeadRow(lead_id);
       if (!lead) fail(`No existe el lead #${lead_id}`);
       if (lead.estado === 'rechazado_supervisor') fail('El lead está rechazado por supervisor: solo lo cambia un gerente');
@@ -338,7 +339,7 @@ const TOOLS = [
     async run({ lead_id, to_user_id, motivo }) {
       const lead = await getLeadRow(lead_id);
       if (!lead) fail(`No existe el lead #${lead_id}`);
-      if (ESTADOS_CERRADOS.includes(lead.estado)) fail(`El lead está en "${lead.estado}", no se reasigna`);
+      if (ESTADOS_CERRADOS_TENANT().includes(lead.estado)) fail(`El lead está en "${lead.estado}", no se reasigna`);
       if (lead.assigned_to === to_user_id) return { ok: true, sin_cambios: true };
       const [u] = await ctx.pool.execute(
         "SELECT id, name FROM users WHERE id = ? AND role = 'vendedor' AND active = 1", [to_user_id]);
@@ -387,7 +388,7 @@ TOOLS.push({
 
     const lead = await getLeadRow(lead_id);
     if (!lead) fail(`No existe el lead #${lead_id}`);
-    if (ESTADOS_CERRADOS.includes(lead.estado)) fail(`El lead está en "${lead.estado}": no se le escribe`);
+    if (ESTADOS_CERRADOS_TENANT().includes(lead.estado)) fail(`El lead está en "${lead.estado}": no se le escribe`);
 
     const tel = digits(lead.telefono).slice(-10);
     const [ult] = await ctx.pool.execute(
@@ -517,5 +518,7 @@ module.exports = {
   isReadOnly: (name) => !!BY_NAME[name]?.readOnly,
   agentUserId: () => agentState.agentUser().id,
   has: (name) => !!BY_NAME[name],
-  ESTADOS, ESTADOS_CERRADOS,
+  get ESTADOS() { return ESTADOS_AGENTE(); },
+  get ESTADOS_CERRADOS() { return ESTADOS_CERRADOS_TENANT(); },
+  crmTenant,
 };

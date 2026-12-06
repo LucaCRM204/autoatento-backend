@@ -74,7 +74,21 @@ function tenantNombre(tenant = currentTenant()) {
   return tenant?.branding?.nombre || tenant?.nombre || 'PymeAtenta';
 }
 
+/**
+ * Config del CRM del tenant actual (plantilla del rubro + cambios del tenant):
+ * etapas, campos, etiquetas, fuentes, vocabulario, plantillas y prompts.
+ */
+function crmTenant(tenant = currentTenant()) {
+  return require('../rubros').configCrm(tenant?.config || {});
+}
+
+/** Claves de etapas del tenant, opcionalmente filtradas por tipo (abierta, ganada, perdida, invalida, bloqueada). */
+function etapasTenant(...tipos) {
+  const etapas = crmTenant().etapas || [];
+  return (tipos.length ? etapas.filter((e) => tipos.includes(e.tipo)) : etapas).map((e) => e.key);
+}
+
 module.exports = {
-  tenantConfig, tenantSecret, tenantNombre, waBot,
+  tenantConfig, tenantSecret, tenantNombre, waBot, crmTenant, etapasTenant,
   normMarca, marcasTenant, marcaDefault, marcaPermitida, resolverMarca,
 };
