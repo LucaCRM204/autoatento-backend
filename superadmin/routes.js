@@ -171,7 +171,7 @@ router.post('/tenants', h(async (req, res) => {
     const t = await tenantVivo(r.id);
     invitacion = await runWithTenant(t, () => require('../services/cuentas')
       .enviarInvitacion(t, { id: r.owner.id, email: owner.email, name: owner.name || 'Owner' }, { invitadoPor: { name: 'PymeAtenta' } }))
-      .then((x) => ({ enviada: x.ok, via: x.via }))
+      .then((x) => require('../services/cuentas').paraPanel(x))
       .catch((e) => ({ enviada: false, error: e.message }));
   }
   await auditar(req, 'crear_tenant', r.id, {
@@ -261,7 +261,7 @@ router.post('/tenants/:id/invitar', h(async (req, res) => {
   const email = String(req.body?.email || '').trim().toLowerCase();
   const name = String(req.body?.name || req.body?.nombre || '').trim() || email.split('@')[0];
   const role = req.body?.role || 'owner';
-  if (!/^[^s@]+@[^s@]+.[^s@]+$/.test(email)) return res.status(400).json({ ok: false, error: 'Email inválido' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ ok: false, error: 'Email inválido' });
   if (!['owner', 'director', 'gerente', 'supervisor', 'vendedor'].includes(role)) return res.status(400).json({ ok: false, error: 'Rol inválido' });
   const r = await runWithTenant(t, async () => {
     const [[existe]] = await db.execute('SELECT id, name, email, active FROM users WHERE LOWER(email) = ?', [email]);
@@ -276,7 +276,7 @@ router.post('/tenants/:id/invitar', h(async (req, res) => {
       throw e;
     }
     const inv = await require('../services/cuentas').enviarInvitacion(t, user, { invitadoPor: { name: 'PymeAtenta' } });
-    return { user, creado: !existe, enviada: inv.ok, via: inv.via };
+    return { user, creado: !existe, ...require('../services/cuentas').paraPanel(inv) };
   });
   await auditar(req, 'invitar_usuario', t.id, { slug: t.slug, email, role, creado: r.creado });
   res.json({ ok: true, ...r });

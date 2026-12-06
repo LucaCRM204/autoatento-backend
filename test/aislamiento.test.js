@@ -712,6 +712,110 @@ describe('panel superadmin', () => {
   });
 });
 
+describe('sin email configurado (producción sin RESEND_API_KEY): el panel recibe el link', () => {
+  // Segundo server como en producción todavía sin dominio de email.
+  let srv2;
+  let saToken;
+  const api2 = () => request(srv2.base);
+  const comoA2 = (r) => r.set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.A}`);
+  const email = 'sin-mail@test.local';
+  let userId;
+  before(async () => {
+    srv2 = await levantarServer({
+      NODE_ENV: 'production',
+      TENANTS_SOLO_PREFIJO: E.PREFIJO,
+      TENANT_CACHE_TTL_MS: '500',
+      AGENT_DISABLED: '1',
+      BASE_DOMAIN: BASE,
+      MAIL_TRANSPORT: '',
+      MAIL_ARCHIVO: '',
+      RESEND_API_KEY: '',
+      APP_URL: 'https://app.pymeatenta.test',
+    });
+    const r = await api2().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD });
+    assert.equal(r.status, 200, txt(r));
+    saToken = r.body.token;
+  });
+  after(async () => { if (srv2) await srv2.stop(); });
+
+  it('crear usuario con invitación: no falla, avisa que no salió y devuelve el link', async () => {
+    const r = await comoA2(api2().post('/api/users')).send({ name: 'Sin Mail', email, role: 'vendedor', reportsTo: A.ids.sup });
+    assert.equal(r.status, 201, txt(r));
+    assert.equal(r.body.invitacion.enviada, false);
+    assert.equal(r.body.invitacion.via, 'ninguna');
+    assert.ok(r.body.invitacion.link.startsWith(`https://crm.${A.slug}.test/restablecer?token=`), r.body.invitacion.link);
+    userId = r.body.id;
+    const info = await api2().get(`/api/auth/restablecer/${tokenDe(r.body.invitacion.link)}`).set('X-Tenant', A.slug);
+    assert.equal(info.status, 200, txt(info));
+    assert.equal(info.body.tipo, 'invitacion');
+  });
+  it('reenviar invitación devuelve un link nuevo y el anterior deja de servir', async () => {
+    const r1 = await comoA2(api2().post(`/api/users/${userId}/invitar`));
+    const r2 = await comoA2(api2().post(`/api/users/${userId}/invitar`));
+    assert.equal(r2.status, 200, txt(r2));
+    assert.equal(r2.body.enviada, false);
+    assert.equal((await api2().get(`/api/auth/restablecer/${tokenDe(r1.body.link)}`).set('X-Tenant', A.slug)).status, 404);
+    assert.equal((await api2().get(`/api/auth/restablecer/${tokenDe(r2.body.link)}`).set('X-Tenant', A.slug)).status, 200);
+  });
+  it('link de recuperación desde el panel: sirve para elegir contraseña y entrar', async () => {
+    const r = await comoA2(api2().post(`/api/users/${userId}/recuperar`));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.enviada, false);
+    const token = tokenDe(r.body.link);
+    assert.equal((await api2().get(`/api/auth/restablecer/${token}`).set('X-Tenant', A.slug)).body.tipo, 'reset');
+    const ok = await api2().post('/api/auth/restablecer').set('X-Tenant', A.slug).send({ token, password: 'clave-sin-mail-1' });
+    assert.equal(ok.status, 200, txt(ok));
+    const l = await api2().post('/api/auth/login').set('X-Tenant', A.slug).send({ email, password: 'clave-sin-mail-1' });
+    assert.equal(l.status, 200, txt(l));
+  });
+  it('un vendedor no puede pedir el link de otro usuario -> 403', async () => {
+    const r = await api2().post(`/api/users/${userId}/recuperar`).set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.equal(r.status, 403, txt(r));
+    assert.ok(!r.body.link);
+  });
+  it('"olvidé mi contraseña" nunca devuelve el link', async () => {
+    const r = await api2().post('/api/auth/olvide').set('X-Tenant', A.slug).send({ email });
+    assert.equal(r.status, 200);
+    assert.ok(!/token|restablecer\?/.test(txt(r)), txt(r));
+  });
+  it('superadmin: invitar (email con "s") y alta con owner.invitar devuelven el link', async () => {
+    const inv = await api2().post(`/api/superadmin/tenants/${B.id}/invitar`).set('Authorization', `Bearer ${saToken}`)
+      .send({ email: 'sofia.suarez@test.local', name: 'Sofía', role: 'vendedor' });
+    assert.equal(inv.status, 200, txt(inv));
+    assert.equal(inv.body.enviada, false);
+    assert.ok(inv.body.link.includes(B.slug) && inv.body.link.includes('/restablecer?token='), inv.body.link);
+
+    const schema = E.schemaDe('sinmail');
+    const mysql = require('mysql2/promise');
+    const env = require('../tenancy/env');
+    const c = await mysql.createConnection({ uri: env.tenantServerUrl() });
+    try { await c.query(`CREATE DATABASE \`${schema}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`); } finally { await c.end(); }
+    const slug = `${E.PREFIJO}sinmail`;
+    const alta = await api2().post('/api/superadmin/tenants').set('Authorization', `Bearer ${saToken}`).send({
+      slug, nombre: 'Sin Mail SA', rubro: 'servicios', migrar: true,
+      db_url: env.withDatabase(env.tenantServerUrl(), schema),
+      owner: { email: 'duenia-sin-mail@test.local', name: 'Dueña', invitar: true },
+    });
+    assert.equal(alta.status, 201, txt(alta));
+    assert.equal(alta.body.invitacion.enviada, false);
+    const link = alta.body.invitacion.link;
+    assert.ok(link.includes(slug), link);
+    const rr = await api2().post('/api/auth/restablecer').set('X-Tenant', slug).send({ token: tokenDe(link), password: 'clave-duenia-123' });
+    assert.equal(rr.status, 200, txt(rr));
+    const login = await api2().post('/api/auth/login').set('X-Tenant', slug).send({ email: 'duenia-sin-mail@test.local', password: 'clave-duenia-123' });
+    assert.equal(login.status, 200, txt(login));
+    // El link nunca queda en la auditoría
+    const [aud] = await getControlPool().query("SELECT detalle FROM audit_log WHERE accion IN ('crear_tenant','invitar_usuario') ORDER BY id DESC LIMIT 5");
+    assert.ok(!JSON.stringify(aud).includes('token='));
+  });
+  it('con el email funcionando, el link NO viaja en la respuesta', async () => {
+    const r = await comoA(api().post(`/api/users/${userId}/invitar`));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.enviada, true);
+    assert.equal(r.body.link, undefined);
+  });
+});
+
 describe('datos demo por rubro', () => {
   const { sembrarDemo, DATOS, RUBROS_DEMO } = require('../scripts/lib/demo-rubros');
   const rubrosMod = require('../rubros');

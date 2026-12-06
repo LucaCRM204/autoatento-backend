@@ -1079,6 +1079,13 @@ gerente, supervisor y vendedor.
 - Panel superadmin: *Acciones → Invitar usuario* (crea o reusa el usuario y le
   manda el link) y, en el alta, *Invitar al dueño por email* (no hace falta
   inventarle una contraseña).
+- **Sin email (producción sin `RESEND_API_KEY`, o si Resend falla):** nada falla.
+  La respuesta al panel trae `enviada: false` y el `link`, y el panel lo muestra
+  con un botón **Copiar** para mandarlo a mano (alta de tenant, invitar desde el
+  superadmin, crear usuario y reenviar invitación en el CRM). En el CRM, al editar
+  un usuario, *Link para recuperar contraseña* (`POST /api/users/:id/recuperar`,
+  mismos permisos que editarlo) genera un link de 1 h. Si el email salió, el link
+  no viaja en la respuesta. "Olvidé mi contraseña" nunca devuelve el link.
 
 **Consumo de IA por tenant** (`services/usoIa.js`, tabla `uso_ia` en la base de
 control, que se crea sola al arrancar).

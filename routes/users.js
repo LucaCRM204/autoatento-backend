@@ -126,7 +126,7 @@ router.post('/', responder(async (req, res) => {
   let invitacion = null;
   if (invitar) {
     const inv = await cuentas.enviarInvitacion(req.tenant, creado, { invitadoPor: req.user, ip: req.ip });
-    invitacion = { enviada: inv.ok, via: inv.via };
+    invitacion = cuentas.paraPanel(inv);
   }
   await auditarUsuario(req, 'crear_usuario', { usuario_id: creado.id, email: creado.email, role, invitacion: !!invitar });
   res.status(201).json({ ...creado, invitacion });
@@ -140,7 +140,19 @@ router.post('/:id/invitar', responder(async (req, res) => {
   if (!u.active) throw err(400, 'El usuario está desactivado');
   const inv = await cuentas.enviarInvitacion(req.tenant, u, { invitadoPor: req.user, ip: req.ip });
   await auditarUsuario(req, 'invitar_usuario', { usuario_id: u.id, email: u.email });
-  res.json({ ok: true, enviada: inv.ok, via: inv.via });
+  res.json({ ok: true, ...cuentas.paraPanel(inv) });
+}));
+
+// POST /users/:id/recuperar  → link para elegir contraseña nueva (vence en 1 hora).
+// Sirve cuando el usuario se olvidó la contraseña y el email no llega.
+router.post('/:id/recuperar', responder(async (req, res) => {
+  const u = await fila(req.params.id);
+  if (!u) throw err(404, 'Usuario inexistente');
+  if (!(await puedeGestionar(req.user, { role: u.role, reportsTo: u.reportsTo, id: u.id }))) throw err(403, 'No tenés permisos sobre este usuario');
+  if (!u.active) throw err(400, 'El usuario está desactivado');
+  const r = await cuentas.enviarReset(req.tenant, u, { ip: req.ip });
+  await auditarUsuario(req, 'link_recuperacion', { usuario_id: u.id, email: u.email });
+  res.json({ ok: true, ...cuentas.paraPanel(r) });
 }));
 
 // PUT /users/:id  → actualizar usuario

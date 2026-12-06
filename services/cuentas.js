@@ -73,4 +73,14 @@ async function enviarReset(tenant, user, { ip = null } = {}) {
   return { ...r, link };
 }
 
-module.exports = { crearToken, buscarToken, marcarUsado, enviarInvitacion, enviarReset, sha };
+/**
+ * Lo que se le devuelve al panel (dueño/admin o superadmin que pidió el link):
+ * si el email no salió (por ejemplo, todavía sin RESEND_API_KEY), va el link
+ * para copiarlo y mandarlo a mano. Si salió, el link no viaja en la respuesta.
+ * Nunca se usa en "olvidé mi contraseña" (ahí no hay nadie autorizado mirando).
+ */
+function paraPanel(r) {
+  return { enviada: !!r.ok, via: r.via, ...(r.ok ? {} : { link: r.link }) };
+}
+
+module.exports = { crearToken, buscarToken, marcarUsado, enviarInvitacion, enviarReset, paraPanel, sha };

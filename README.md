@@ -96,7 +96,7 @@ Chequeo de tipos y build: `npm run build` (o `npm.cmd run build`).
 
 | bash | PowerShell 5 | Qué prueba | Duración |
 |---|---|---|---|
-| `npm test` | `npm.cmd test` | **Tests de aislamiento** (node:test + supertest, 103 tests: aislamiento, multi-rubro, roles, invitaciones, IA, CORS, demo por rubro y migración de Fiat) | ~5 min |
+| `npm test` | `npm.cmd test` | **Tests de aislamiento** (node:test + supertest, 110 tests: aislamiento, multi-rubro, roles, invitaciones con y sin email, IA, CORS, demo por rubro y migración de Fiat) | ~5 min |
 | `npm run smoke` | `npm.cmd run smoke` | Smoke de la Fase 1 (54 checks). Correrlo después de `dev:seed` | ~1 min |
 | `npm run smoke:fase2` | `npm.cmd run smoke:fase2` | Smoke de la Fase 2 (50 checks). Al final deja todo como `dev:seed` | ~2 min |
 
