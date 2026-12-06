@@ -1,0 +1,106 @@
+/**
+ * Entorno para los E2E del frontend (autoatento-frontend/e2e). NUNCA usa producción:
+ * corre sobre la MySQL de desarrollo con los mismos espacios que los tests
+ * (crm_test_<run>_*, tenants test-<run>-*, superadmin test-<run>@pymeatenta.test).
+ *
+ *   node testing/e2e-servidor.js
+ *
+ * Arma un tenant con todos los roles (owner, director, gerente, supervisor, dos
+ * vendedores) y algunos leads, una base vacía para probar el alta de un tenant
+ * desde el panel, un superadmin y el server en un puerto libre. Los emails se
+ * escriben en un archivo (MAIL_TRANSPORT=archivo) para que el E2E lea los links.
+ *
+ * Imprime UNA línea "E2E_LISTO {json}" y queda vivo hasta que se cierra stdin o
+ * recibe SIGTERM/SIGINT: ahí para el server y borra todo lo de esta corrida.
+ */
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const mysql = require('mysql2/promise');
+const bcrypt = require('bcrypt');
+const E = require('./entorno');
+const env = require('../tenancy/env');
+const { levantarServer } = require('../scripts/lib/test-server');
+
+const q = (n) => `\`${String(n).replace(/`/g, '')}\``;
+
+async function main() {
+  await E.preparar();
+  const T = await E.crearTenant('e2e', { modulos: { ranking: true, metas: true, asignar_tareas: true, presupuestos: true } });
+
+  // El tenant de prueba trae owner, supervisor y dos vendedores: se suman director y gerente
+  // (owner > director > gerente > supervisor > vendedores) y leads para repartir en una baja.
+  const db = await mysql.createConnection({ uri: T.dbUrl });
+  try {
+    const hash = await bcrypt.hash(E.PASSWORD, 8);
+    const ins = async (sql, p) => (await db.execute(sql, p))[0].insertId;
+    const director = await ins("INSERT INTO users (name, email, password, role, reportsTo) VALUES ('Diana Directora', 'director@test.local', ?, 'director', ?)", [hash, T.ids.owner]);
+    const gerente = await ins("INSERT INTO users (name, email, password, role, reportsTo) VALUES ('Gustavo Gerente', 'gerente@test.local', ?, 'gerente', ?)", [hash, director]);
+    await db.execute('UPDATE users SET reportsTo = ?, name = ? WHERE id = ?', [gerente, 'Sofía Supervisora', T.ids.sup]);
+    await db.execute('UPDATE users SET name = ? WHERE id = ?', ['Valeria Vendedora', T.ids.v1]);
+    await db.execute('UPDATE users SET name = ? WHERE id = ?', ['Víctor Vendedor', T.ids.v2]);
+    for (let i = 1; i <= 3; i++) {
+      await db.execute(
+        "INSERT INTO leads (nombre, telefono, modelo, estado, fuente, assigned_to, created_by, assigned_at) VALUES (?, ?, 'Cronos', 'contactado', 'facebook', ?, ?, NOW())",
+        [`Cliente de Víctor ${i}`, `11444400${i}0`, T.ids.v2, T.ids.owner]);
+    }
+    T.ids.director = director;
+    T.ids.gerente = gerente;
+  } finally {
+    await db.end();
+  }
+
+  // Base vacía para el alta de un tenant desde el panel ("usar una base existente")
+  const slugAlta = `${E.PREFIJO}alta`;
+  const baseAlta = E.schemaDe('alta');
+  const c = await mysql.createConnection({ uri: env.tenantServerUrl() });
+  try {
+    await c.query(`CREATE DATABASE ${q(baseAlta)} CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+  } finally {
+    await c.end();
+  }
+
+  await E.crearSuperadmin();
+  const mailArchivo = path.join(os.tmpdir(), `pymeatenta-e2e-${E.RUN}.jsonl`);
+  fs.writeFileSync(mailArchivo, '');
+  const srv = await levantarServer({
+    TENANTS_SOLO_PREFIJO: E.PREFIJO,
+    AGENT_DISABLED: '1',
+    MAIL_TRANSPORT: 'archivo',
+    MAIL_ARCHIVO: mailArchivo,
+  });
+
+  let cerrando = false;
+  const fin = async () => {
+    if (cerrando) return;
+    cerrando = true;
+    try { await srv.stop(); } catch { /* ya estaba parado */ }
+    try { await E.limpiar(); } catch (e) { console.error('E2E: no se pudo limpiar:', e.message); }
+    fs.rmSync(mailArchivo, { force: true });
+    process.exit(0);
+  };
+  process.stdin.on('end', fin);
+  process.stdin.on('close', fin);
+  process.stdin.resume();
+  process.on('SIGTERM', fin);
+  process.on('SIGINT', fin);
+
+  console.log('E2E_LISTO ' + JSON.stringify({
+    api: `${srv.base}/api`,
+    slug: T.slug,
+    marca: T.marca,
+    password: E.PASSWORD,
+    ids: T.ids,
+    botKey: T.keys['whatsapp-bot'],
+    tenantId: T.id,
+    superadmin: { email: E.SA_EMAIL, password: E.SA_PASSWORD },
+    alta: { slug: slugAlta, dbUrl: env.withDatabase(env.tenantServerUrl(), baseAlta) },
+    mailArchivo,
+  }));
+}
+
+main().catch(async (e) => {
+  console.error('E2E: no se pudo armar el entorno:', e);
+  try { await E.limpiar(); } catch { /* nada más que hacer */ }
+  process.exit(1);
+});

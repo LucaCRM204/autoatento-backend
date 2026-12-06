@@ -272,7 +272,7 @@ Un solo build (`autoatento-frontend`) para todos los clientes:
 
 | Pieza | Qué hace |
 |---|---|
-| `src/tenant/TenantContext.tsx` | Al cargar: `GET /api/public/tenant?host=<hostname>` (en localhost, `?tenant=` o `VITE_DEV_TENANT`). Pone título, favicon y color primario (`--color-primario`). Muestra "Cuenta no encontrada" o "Cuenta suspendida" si corresponde. Expone `useTenant()` → `{ tenant, modulo(m), nombreMarca }` |
+| `src/tenant/TenantContext.tsx` + `useTenant.ts` | Al cargar: `GET /api/public/tenant?host=<hostname>` (en localhost, `?tenant=` o `VITE_DEV_TENANT`). Pone título, favicon y color primario (`--color-primario`). Muestra "Cuenta no encontrada" o "Cuenta suspendida" si corresponde. Expone `useTenant()` (en `useTenant.ts`) → `{ tenant, modulo(m), nombreMarca, recargar() }`; `recargar()` vuelve a leer el tenant (lo usa Configuración > Marca para que el encabezado cambie sin recargar la página) |
 | `src/tenant/store.ts` | Tenant accesible fuera de React: `X-Tenant` en `api.ts`, `api/client.ts` y los `fetch` directos (`CallPanel`, `DistribucionLeads`, `LeadAcceptanceModal`) |
 | `src/hooks/useRealtime.ts` | El handshake lleva el slug. Escucha `tenant:estado` y se reconecta cuando cambia el token |
 | `src/CRM.tsx` | Cambios puntuales: branding en login y menú, "Powered by PymeAtenta", menú, secciones y botones según módulos, bot desde `config.wa_bot_url`, plantillas de WhatsApp con el nombre del tenant |
@@ -420,6 +420,8 @@ npm.cmd run tenant:add -- --slug fiat-autodelsol --nombre "Auto del Sol Fiat" --
 | `005_recordatorios_completed_at` | Columna `recordatorios.completed_at` si no existe (la usa "completar recordatorio"; en una base nueva fallaba) |
 | `006_leads_campos_etiqueta` | Columnas `leads.campos` (JSON) y `leads.etiqueta` + índice (multi-rubro). Solo agrega |
 | `007_password_resets` | Tabla `password_resets` (invitaciones y recuperación de contraseña). Solo crea la tabla |
+| `008_leads_atender_humano` | Columnas `leads.atender_humano`, `atender_motivo` y `atender_desde` (marca "Para atender" cuando la IA deriva). Solo agrega |
+| `009_indices_listados` | Índices de `leads` (teléfono, último cambio de etapa, vendedor+etapa+fecha) y de notas sin leer, para listados paginados con miles de leads. Solo agrega índices |
 
 ```bash
 npm run migrate                                        # tenants activos
@@ -583,7 +585,7 @@ Usa `TENANT_DB_KEY_ANTERIOR` como key vieja y `TENANT_DB_KEY` como nueva.
 
 **Entorno propio** (`testing/entorno.js`):
 - **Qué crea:** `crm_test_<run>_a` y `crm_test_<run>_b` (slugs `test-<run>-a` / `-b`), con migraciones, owner y datos marcados con el id de la corrida, más un superadmin `test-<run>@pymeatenta.test`.
-- **Limpieza:** borra todo eso al terminar, y al arrancar limpia restos de corridas cortadas (solo `crm_test_*`, tenants `test-*` y superadmins `test-*@pymeatenta.test`).
+- **Limpieza:** borra todo lo suyo al terminar. Al arrancar limpia restos de corridas cortadas (solo `crm_test_*`, tenants `test-*` y superadmins `test-*@pymeatenta.test`) **de más de 3 horas**: el id de cada corrida empieza con su hora de arranque, así dos corridas a la vez no se borran entre sí.
 - **No toca** `demo-norte` ni `demo-sur`.
 
 **Server real:** se levanta en un puerto libre con estas variables (solo para tests):
@@ -606,6 +608,16 @@ Usa `TENANT_DB_KEY_ANTERIOR` como key vieja y `TENANT_DB_KEY` como nueva.
 | Suspensión | 402 en B, sockets de B cortados en el momento, reconexión rechazada, A sigue andando, reactivar vuelve a 200 |
 | Superadmin | Sin token → 401; contraseña mala → 401; token de un owner → 401 (con o sin `X-Tenant`); el token del panel no sirve en un CRM; la lista no expone secretos y trae la URL por subdominio; `/config` da el dominio base; alta con slug que no sirve como subdominio (mayúsculas, guion al borde, `--`, reservado, más de 60) → 400; alta con un subdominio de `BASE_DOMAIN` como dominio propio → 400 |
 | Tenancy | `db` sin tenant → `NO_TENANT`; `emitTenant` sin tenant descarta; el server no logueó ninguna consulta sin tenant |
+
+### Tests E2E del CRM (Playwright)
+
+En `autoatento-frontend`: `npm run e2e` (usa el **Chrome instalado**, `channel: 'chrome'`; no descarga navegadores). Necesita el MySQL de desarrollo del `.env` del backend; **nunca** apunta a producción.
+
+- `e2e/global-setup.ts` levanta `node testing/e2e-servidor.js` (en el backend) y un Vite propio en un puerto libre con `VITE_API_URL` y `VITE_DEV_TENANT` apuntando a ese backend.
+- `testing/e2e-servidor.js` usa el mismo `testing/entorno.js`: un tenant `test-<run>-e2e` con owner, director, gerente, supervisor y dos vendedores, 3 leads de un vendedor, una base vacía para probar el alta desde el panel y un superadmin. El bot de WhatsApp apunta a un puerto cerrado (`127.0.0.1:9`), `AGENT_DISABLED=1` y los emails van a un archivo (`MAIL_TRANSPORT=archivo`, de ahí salen los links de invitación y recuperación). Imprime `E2E_LISTO {…}` y borra todo cuando se cierra su stdin.
+- Cubre: ingreso y recuperación de contraseña; menú de cada rol; crear, editar, reasignar y mover un lead; exportar a Excel; invitar y dar de baja un usuario (con el reparto de sus leads); estado de WhatsApp; respuestas de IA y cupo agotado con derivación; alta, suspensión y reactivación de un tenant desde el panel; errores del navegador en Panel > Errores; todas las pantallas de cada rol y del panel a 390 px sin desbordes.
+- Cada test falla si la consola del navegador tiene errores o advertencias, si hay errores de página o respuestas 5xx (`e2e/ayudas.ts`).
+- Para explorar a mano: `node testing/e2e-servidor.js` queda levantado mientras su stdin siga abierto (en Git Bash: `sleep 7200 | node testing/e2e-servidor.js`).
 
 **Fechas y zonas horarias** (no depende de la zona del proceso de Node):
 - **Vencimientos y comparaciones con "ahora":** se calculan en MySQL (`NOW() + INTERVAL`, `acceptance_expires_at < NOW()`, `completed_at = NOW()`).

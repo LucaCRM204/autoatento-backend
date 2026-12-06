@@ -45,7 +45,7 @@ router.post('/login', async (req, res) => {
     const fallo = () => {
       limiteEmail.sumar(kEmail);
       limiteIp.sumar(kIp);
-      return res.status(401).json({ error: 'Credenciales inválidas' });
+      return res.status(401).json({ error: 'Email o contraseña incorrectos' });
     };
 
     const [rows] = await pool.execute('SELECT * FROM users WHERE email = ? LIMIT 1', [email]);

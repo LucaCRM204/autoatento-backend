@@ -52,7 +52,7 @@ function conectar(token, slug) {
     const s = ioClient(srv.base, { auth: { token, tenant: slug }, transports: ['websocket'], reconnection: false, timeout: 5000 });
     const st = { s, ok: false, eventos: [], desconectado: false };
     s.onAny((ev, data) => st.eventos.push({ ev, data }));
-    s.on('disconnect', () => { st.desconectado = true; });
+    s.on('disconnect', (motivo) => { st.desconectado = true; st.motivo = `${motivo} @${new Date().toISOString()}`; });
     s.on('connect', () => { st.ok = true; resolve(st); });
     s.on('connect_error', (e) => { st.error = e.message; resolve(st); });
   });
@@ -1034,7 +1034,12 @@ describe('panel superadmin', () => {
       assert.ok(sB.ok, sB.error);
       const r = await api().post(`/api/superadmin/tenants/${B.id}/suspender`).set('Authorization', `Bearer ${saToken}`).send({ motivo: 'test' });
       assert.equal(r.status, 200, txt(r));
-      assert.ok(r.body.sockets_cortados >= 1);
+      // Si falla, que diga por qué: respuesta, estado del socket y lo que logueó el server
+      assert.ok(r.body.sockets_cortados >= 1, JSON.stringify({
+        body: r.body, socket: { ok: sB.ok, desconectado: sB.desconectado, motivo: sB.motivo, eventos: sB.eventos.map((e) => e.ev) },
+        ahora: new Date().toISOString(),
+        server: srv.logs.join('').split(/\r?\n/).filter((l) => /conectad|🔌|Socket auth|realtime|baja|suspend/i.test(l)).slice(-25),
+      }, null, 1));
       const cortado = await E.esperar(() => sB.desconectado, { ms: 3000, cada: 100 });
       assert.ok(cortado, 'el socket de B no se cortó');
       assert.ok(sB.eventos.some((e) => e.ev === 'tenant:estado' && e.data.estado === 'suspendido'));

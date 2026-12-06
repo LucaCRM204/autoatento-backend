@@ -47,7 +47,7 @@ async function login(req, res) {
   const sa = rows[0];
   if (!sa || !sa.activo || !(await bcrypt.compare(password, sa.password))) {
     fallo(clave);
-    return res.status(401).json({ ok: false, error: 'Credenciales inválidas' });
+    return res.status(401).json({ ok: false, error: 'Email o contraseña incorrectos' });
   }
   intentos.delete(clave);
   await getControlPool().execute('UPDATE superadmins SET last_login_at = NOW() WHERE id = ?', [sa.id]);
