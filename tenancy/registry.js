@@ -14,7 +14,7 @@ const env = require('./env');
 const { normHost, slugDeHost } = require('./subdominios');
 
 /** Claves de tenants.config que se guardan cifradas. */
-const SECRET_KEYS = ['wa_bot_key', 'openai_api_key', 'anthropic_api_key', 'agent_mcp_key', 'lead_api_keys'];
+const SECRET_KEYS = ['wa_bot_key', 'openai_api_key', 'anthropic_api_key', 'agent_mcp_key', 'lead_api_keys', 'meta_page_token'];
 /** Claves de config que se pueden mostrar al frontend (endpoint público). */
 const PUBLIC_CONFIG_KEYS = ['timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url', 'marcas', 'marca_default'];
 

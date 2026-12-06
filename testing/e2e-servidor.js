@@ -21,6 +21,7 @@ const bcrypt = require('bcrypt');
 const E = require('./entorno');
 const env = require('../tenancy/env');
 const { levantarServer } = require('../scripts/lib/test-server');
+const { iniciarGraphFalsa, META } = require('./graphFalsa');
 
 const q = (n) => `\`${String(n).replace(/`/g, '')}\``;
 
@@ -63,8 +64,14 @@ async function main() {
   await E.crearSuperadmin();
   const mailArchivo = path.join(os.tmpdir(), `pymeatenta-e2e-${E.RUN}.jsonl`);
   fs.writeFileSync(mailArchivo, '');
+  // Graph API de Meta falsa: el E2E conecta Meta desde el panel y manda un leadgen firmado.
+  const graph = await iniciarGraphFalsa();
   const srv = await levantarServer({
     TENANTS_SOLO_PREFIJO: E.PREFIJO,
+    META_GRAPH_URL: graph.url,
+    META_APP_SECRET: META.secreto,
+    META_VERIFY_TOKEN: META.verificar,
+    ORIGEN_MEDIA_LOCAL: '1',
     AGENT_DISABLED: '1',
     MAIL_TRANSPORT: 'archivo',
     MAIL_ARCHIVO: mailArchivo,
@@ -75,6 +82,7 @@ async function main() {
     if (cerrando) return;
     cerrando = true;
     try { await srv.stop(); } catch { /* ya estaba parado */ }
+    try { await graph.close(); } catch { /* ya estaba cerrada */ }
     try { await E.limpiar(); } catch (e) { console.error('E2E: no se pudo limpiar:', e.message); }
     fs.rmSync(mailArchivo, { force: true });
     process.exit(0);
@@ -96,6 +104,7 @@ async function main() {
     superadmin: { email: E.SA_EMAIL, password: E.SA_PASSWORD },
     alta: { slug: slugAlta, dbUrl: env.withDatabase(env.tenantServerUrl(), baseAlta) },
     mailArchivo,
+    meta: { ...META, graph: graph.url },
   }));
 }
 

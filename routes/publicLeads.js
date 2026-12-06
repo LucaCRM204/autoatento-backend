@@ -33,6 +33,7 @@ const { crmTenant, resolverMarca } = require('../tenancy/settings');
 const { fuenteEntrada } = require('../rubros');
 const camposLead = require('../utils/camposLead');
 const { asignarVendedor } = require('./webhooks');
+const origen = require('../services/origen');
 
 const router = express.Router();
 
@@ -113,6 +114,9 @@ router.post('/:slug', async (req, res) => {
     try {
       const lead = await crearLead(d);
       if (!lead) return res.status(201).json(OK); // repetido: ya estaba
+      // UTM, fbclid, gclid y campaña/anuncio (si la web los manda): "De dónde vino" en la ficha
+      await origen.guardar(lead.id, { canal: 'web', ...origen.datosUtm(body), ...origen.datosCampania(body) })
+        .catch((e) => console.warn(`[public-leads] origen lead #${lead.id}: ${e.message}`));
       acceso.emitLead('lead:created', lead);
       if (lead.assigned_to) {
         acceso.emitNotificacion({

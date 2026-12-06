@@ -59,7 +59,8 @@ app.use(tenantPathRewrite);
 
 app.use(helmet());
 // 15 MB: el chat de WhatsApp del CRM manda imágenes en base64
-app.use(express.json({ limit: '15mb' }));
+// rawBody solo para el webhook de Meta (la firma se calcula sobre los bytes crudos)
+app.use(express.json({ limit: '15mb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/meta/')) req.rawBody = buf; } }));
 app.use(cookieParser());
 app.use(compression());
 app.use(morgan('dev'));
@@ -80,6 +81,7 @@ app.options('*', cors(corsOpts));
 // Rutas sin tenant
 app.get('/api/health', (_req, res) => res.json({ ok: true, ts: new Date().toISOString() }));
 app.use('/api/public/leads', require('./routes/publicLeads')); // formulario web, sin login
+app.use('/api/meta', require('./routes/metaWebhook')); // formularios de Meta (Lead Ads), firmado por Meta
 app.use('/api/errores', require('./routes/errores')); // errores del front (sin login)
 app.use('/api/public', publicTenantRouter);
 
@@ -116,6 +118,8 @@ app.use('/api/leads', (req, res, next) => {
   next();
 });
 
+// Ficha del lead y reporte de publicidad: antes del router de leads (si no, GET /:id se come /reporte-publicidad)
+app.use('/api/leads', require('./routes/fichaLead'));
 app.use('/api/leads', leadsRouter);
 // Rutas de módulos activables: 403 si el módulo está apagado para el tenant
 app.use('/api/presupuestos', requireModulo('presupuestos'), require('./routes/presupuestos'));

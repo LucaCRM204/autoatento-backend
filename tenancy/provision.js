@@ -31,7 +31,7 @@ const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([
 const CONFIG_KEYS = [
   'timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url',
   'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
-  'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos',
+  'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos', 'meta',
   ...SECRET_KEYS,
 ];
 const BRANDING_KEYS = ['nombre', 'logo_url', 'favicon_url', 'color_primario'];
@@ -211,6 +211,14 @@ function validarValorConfig(k, v) {
         if (!/^[a-z0-9-]{1,40}$/.test(p)) fail(`Proveedor inválido en lead_api_keys: ${p}`);
         if (typeof key !== 'string' || key.length < 16) fail(`La clave de ${p} tiene que tener al menos 16 caracteres`);
       }
+      break;
+    case 'meta': // Formularios de Meta (Lead Ads): { activo, page_id, page_name, conectado_at }
+      if (typeof v !== 'object' || Array.isArray(v)) fail('meta tiene que ser { activo, page_id }');
+      if (v.page_id !== undefined && v.page_id !== null && !/^\d{5,25}$/.test(String(v.page_id))) fail('El Page ID son solo números (lo ves en la página de Facebook > Información)');
+      for (const k2 of Object.keys(v)) if (!['activo', 'page_id', 'page_name', 'conectado_at'].includes(k2)) fail(`meta: clave desconocida ${k2}`);
+      break;
+    case 'meta_page_token':
+      if (typeof v !== 'string' || v.trim().length < 20 || /\s/.test(v.trim())) fail('El token de la página no parece válido');
       break;
     case 'sheet_fuentes':
       if (typeof v !== 'object' || Array.isArray(v)) fail('sheet_fuentes tiene que ser { proveedor: fuente }');

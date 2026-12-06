@@ -20,6 +20,41 @@ const { getControlPool } = require('../tenancy/control');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+
+// Graph API falsa (Meta) para los formularios de Lead Ads y las imágenes de anuncios
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const META = { pagina: '1234567890', token: 'TOKEN_PAGINA_DE_PRUEBA_123456789', secreto: 'secreto-app-meta-prueba', verificar: 'verificar-meta-prueba' };
+let graphSrv;
+let GRAPH;
+function iniciarGraph() {
+  return new Promise((resolve) => {
+    graphSrv = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://x');
+      const json = (o, s = 200) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+      if (u.pathname === '/img/anuncio.png') { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(PNG); }
+      if (u.searchParams.get('access_token') !== META.token) return json({ error: { message: 'Invalid OAuth access token', code: 190 } }, 400);
+      const p = u.pathname;
+      if (p === `/${META.pagina}/subscribed_apps`) return json(req.method === 'POST' ? { success: true } : { data: [] });
+      if (p === `/${META.pagina}`) return json({ id: META.pagina, name: 'Página de prueba' });
+      if (p === '/777') return json({ id: '777', name: 'Formulario otoño' });
+      if (p === '/2385') return json({ id: '2385', name: 'Anuncio otoño', creative: { title: 'Tu depto en cuotas', body: 'Cuotas fijas en pesos', thumbnail_url: `${GRAPH}/img/anuncio.png`, image_url: `${GRAPH}/img/anuncio.png`, effective_object_story_id: '111_222' } });
+      if (/^\/9\d+$/.test(p)) {
+        return json({
+          id: p.slice(1), created_time: '2026-12-06T12:00:00+0000', ad_id: '2385', ad_name: 'Anuncio otoño', adset_id: '55', adset_name: 'Conjunto CABA',
+          campaign_id: '44', campaign_name: 'Campaña otoño', form_id: '777',
+          field_data: [
+            { name: 'full_name', values: ['Ana Meta'] }, { name: 'phone_number', values: ['+5491155550123'] },
+            { name: 'email', values: ['ana@meta.test'] }, { name: 'que_buscas', values: ['Departamento 2 ambientes'] },
+          ],
+        });
+      }
+      json({ error: { message: `No existe ${p}` } }, 404);
+    });
+    graphSrv.listen(0, '127.0.0.1', () => { GRAPH = `http://127.0.0.1:${graphSrv.address().port}`; resolve(); });
+  });
+}
 
 // Emails del server de prueba (MAIL_TRANSPORT=archivo): una línea JSON por email
 const MAILS = path.join(os.tmpdir(), `pymeatenta-mails-${process.pid}.jsonl`);
@@ -64,7 +99,12 @@ before(async () => {
   B = await E.crearTenant('b', { modulos: { metas: false }, tz: 'America/Montevideo', rubro: 'inmobiliaria' });
   C = await E.crearTenant('c', { rubro: 'servicios' });
   await E.crearSuperadmin();
+  await iniciarGraph();
   srv = await levantarServer({
+    META_GRAPH_URL: GRAPH,
+    META_APP_SECRET: META.secreto,
+    META_VERIFY_TOKEN: META.verificar,
+    ORIGEN_MEDIA_LOCAL: '1',
     TENANTS_SOLO_PREFIJO: E.PREFIJO, // los loops solo procesan los tenants de esta corrida
     ACCEPTANCE_CHECK_MS: '2000',
     SUSPENSION_WATCH_MS: '1500',
@@ -89,6 +129,7 @@ before(async () => {
 
 after(async () => {
   if (srv) await srv.stop();
+  if (graphSrv) graphSrv.close();
   try { fs.unlinkSync(MAILS); } catch { /* no estaba */ }
   await E.limpiar();
 });
@@ -1630,6 +1671,186 @@ describe('tests: una corrida nunca borra las bases de otra que sigue viva', () =
     assert.equal(E.esResto(hace(0.5)), false, 'otra corrida de hace media hora sigue viva');
     assert.equal(E.esResto(hace(4)), true);
     assert.equal(E.esResto('a1b2c3'), true, 'formato viejo');
+  });
+});
+
+describe('ficha del lead, de dónde vino y formularios de Meta', () => {
+  const mysql = require('mysql2/promise');
+  const enBase = async (t, sql, params = []) => {
+    const db = await mysql.createConnection({ uri: t.dbUrl });
+    try { return (await db.execute(sql, params))[0]; } finally { await db.end(); }
+  };
+  const esperar = async (fn, ms = 10000) => {
+    const fin = Date.now() + ms;
+    for (;;) {
+      const v = await fn();
+      if (v) return v;
+      if (Date.now() > fin) return v;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+  };
+  const bot = (path) => api().post(`/api/t/${A.slug}/webhooks/${path}`).set('x-api-key', A.keys['whatsapp-bot']);
+  let saToken;
+  before(async () => {
+    const r = await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD });
+    assert.equal(r.status, 200, txt(r));
+    saToken = r.body.token;
+  });
+
+  it('ficha: el dueño la ve con su historial; un vendedor no ve la de un lead ajeno (403)', async () => {
+    const alta = await comoA(api().post('/api/leads')).send({ nombre: 'Ficha Ajena', telefono: '1155551111', modelo: 'Pulse', vendedor: A.ids.v2 });
+    assert.equal(alta.status, 200, txt(alta));
+    const id = alta.body.lead.id;
+    await comoA(api().post(`/api/notas/leads/${id}/notas`)).send({ texto: 'Nota para la ficha' });
+    const r = await comoA(api().get(`/api/leads/${id}/ficha`));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.lead.id, id);
+    assert.ok(r.body.eventos.some((e) => e.tipo === 'creacion'));
+    assert.ok(r.body.eventos.some((e) => e.tipo === 'nota' && /Nota para la ficha/.test(e.texto)));
+    assert.equal(r.body.origen.canal, 'manual');
+    assert.equal(r.body.origen.tiene_anuncio, false);
+    assert.ok(r.body.ultima_actividad);
+    const ajena = await api().get(`/api/leads/${id}/ficha`).set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.equal(ajena.status, 403);
+    assert.equal((await comoA(api().get('/api/leads/99999999/ficha'))).status, 404);
+  });
+
+  it('anuncio de WhatsApp (Baileys) antes del lead: queda pendiente y al crearlo se ve en "De dónde vino" con la imagen copiada', async () => {
+    const tel = '5491166667777';
+    const pend = await bot('whatsapp-anuncio').send({
+      telefono: tel,
+      externalAdReply: { title: 'Promo Cronos', body: 'Cuotas sin interés', mediaType: 1, thumbnailUrl: `${GRAPH}/img/anuncio.png`, sourceUrl: 'https://fb.me/anuncio-cronos', sourceId: '120200000001', sourceType: 'ad', ctwaClid: 'clid-baileys' },
+    });
+    assert.equal(pend.status, 200, txt(pend));
+    assert.equal(pend.body.pendiente, true);
+    const alta = await bot('whatsapp-bot').send({ nombre: 'Cliente Anuncio', telefono: tel });
+    assert.equal(alta.status, 200, txt(alta));
+    const id = alta.body.leadId;
+    const r = await comoA(api().get(`/api/leads/${id}/ficha`));
+    assert.equal(r.body.origen.canal, 'anuncio_whatsapp');
+    assert.equal(r.body.origen.titulo, 'Promo Cronos');
+    assert.equal(r.body.origen.ad_id, '120200000001');
+    assert.equal(r.body.origen.ctwa_clid, 'clid-baileys');
+    assert.equal(r.body.origen.imagen, true);
+    const img = await comoA(api().get(`/api/leads/${id}/origen/imagen`)).buffer(true);
+    assert.equal(img.status, 200);
+    assert.match(img.headers['content-type'], /image\/png/);
+    assert.ok(Buffer.compare(img.body, PNG) === 0, 'es la copia propia de la imagen');
+    // otro anuncio después no pisa el primero
+    const otra = await bot('whatsapp-anuncio').send({ telefono: tel, referral: { source_id: '999', headline: 'Otro anuncio', source_type: 'ad' } });
+    assert.equal(otra.body.ya_tenia_origen, true);
+    assert.equal((await comoA(api().get(`/api/leads/${id}/ficha`))).body.origen.titulo, 'Promo Cronos');
+  });
+
+  it('API oficial: el referral en el alta del bot queda en el lead; sin datos de anuncio -> "Sin datos" sin romper', async () => {
+    const alta = await bot('whatsapp-bot').send({
+      nombre: 'Cliente Cloud', telefono: '5491166668888',
+      referral: { source_url: 'https://fb.me/cloud', source_id: '120200000002', source_type: 'ad', headline: 'Hot Sale', body: 'Solo hoy', media_type: 'video', video_url: `${GRAPH}/video.mp4`, thumbnail_url: `${GRAPH}/img/anuncio.png`, ctwa_clid: 'clid-cloud' },
+    });
+    assert.equal(alta.status, 200, txt(alta));
+    const o = (await comoA(api().get(`/api/leads/${alta.body.leadId}/ficha`))).body.origen;
+    assert.equal(o.canal, 'anuncio_whatsapp');
+    assert.equal(o.media_type, 'video');
+    assert.equal(o.source_url, 'https://fb.me/cloud');
+    assert.equal(o.imagen, true, 'del video se guarda la miniatura');
+    const sin = await bot('whatsapp-bot').send({ nombre: 'Cliente Directo', telefono: '5491166669999' });
+    const o2 = (await comoA(api().get(`/api/leads/${sin.body.leadId}/ficha`))).body.origen;
+    assert.equal(o2.tiene_anuncio, false);
+    assert.equal(o2.imagen, false);
+    assert.equal((await comoA(api().get(`/api/leads/${sin.body.leadId}/origen/imagen`))).status, 404);
+    // sin datos del anuncio -> 400 claro
+    assert.equal((await bot('whatsapp-anuncio').send({ telefono: '5491166669999' })).status, 400);
+  });
+
+  it('formulario web: guarda utm_*, fbclid y gclid (también sacados de la URL de la página)', async () => {
+    const nombre = `Web UTM ${Math.random().toString(36).slice(2, 7)}`;
+    const r = await api().post(`/api/public/leads/${C.slug}`).set('Origin', 'https://permitido.test').set('X-Forwarded-For', '10.99.0.7')
+      .send({ nombre, necesidad: 'Quiero info', origen: 'landing', utm_source: 'facebook', utm_medium: 'cpc', utm_campaign: 'verano', fbclid: 'fb-123',
+        landing_url: 'https://cliente.test/promo?utm_content=video-1&utm_term=crm&gclid=g-456' });
+    assert.equal(r.status, 201, txt(r));
+    const [lead] = await enBase(C, 'SELECT id FROM leads WHERE nombre = ?', [nombre]);
+    const [o] = await enBase(C, 'SELECT * FROM lead_origen WHERE lead_id = ?', [lead.id]);
+    assert.equal(o.canal, 'web');
+    assert.deepEqual([o.utm_source, o.utm_medium, o.utm_campaign, o.utm_content, o.utm_term, o.fbclid, o.gclid],
+      ['facebook', 'cpc', 'verano', 'video-1', 'crm', 'fb-123', 'g-456']);
+  });
+
+  it('Zapier/Make con Meta Lead Ads: campaña, conjunto, anuncio y ad_id; el reporte de publicidad los cuenta', async () => {
+    const r = await api().post(`/api/t/${A.slug}/webhooks/zapier-formularios`).set('x-api-key', A.keys['whatsapp-bot'])
+      .send({ full_name: 'Zap Meta', phone_number: '1155552222', campaign_name: 'Campaña Zapier', adset_name: 'Conjunto Z', ad_name: 'Anuncio Z', ad_id: '3141' });
+    assert.equal(r.status, 200, txt(r));
+    const o = (await comoA(api().get(`/api/leads/${r.body.leadId}/ficha`))).body.origen;
+    assert.equal(o.canal, 'formulario_meta');
+    assert.deepEqual([o.campaign_name, o.adset_name, o.ad_name, o.ad_id], ['Campaña Zapier', 'Conjunto Z', 'Anuncio Z', '3141']);
+    const rep = await comoA(api().get('/api/leads/reporte-publicidad'));
+    assert.equal(rep.status, 200, txt(rep));
+    const c = rep.body.por_campania.find((x) => x.campania === 'Campaña Zapier');
+    assert.equal(c?.leads, 1);
+    assert.ok(rep.body.por_anuncio.some((x) => x.anuncio === 'Anuncio Z'));
+    // un vendedor solo ve lo de su equipo: el reporte responde igual (sin errores)
+    const rv = await api().get('/api/leads/reporte-publicidad').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.equal(rv.status, 200);
+  });
+
+  it('webhook de Meta: verificación GET y firma obligatoria', async () => {
+    const ok = await api().get('/api/meta/leadgen').query({ 'hub.mode': 'subscribe', 'hub.verify_token': META.verificar, 'hub.challenge': 'abc123' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.text, 'abc123');
+    assert.equal((await api().get('/api/meta/leadgen').query({ 'hub.mode': 'subscribe', 'hub.verify_token': 'otro', 'hub.challenge': 'x' })).status, 403);
+    const sinFirma = await api().post('/api/meta/leadgen').send({ object: 'page', entry: [] });
+    assert.equal(sinFirma.status, 401);
+    const mala = await api().post('/api/meta/leadgen').set('X-Hub-Signature-256', 'sha256=00').send({ object: 'page', entry: [] });
+    assert.equal(mala.status, 401);
+  });
+
+  it('webhook de Meta: con la página conectada crea el lead con campaña, formulario y creatividad, una sola vez', async () => {
+    const payload = (leadgen, pagina = META.pagina) => JSON.stringify({ object: 'page', entry: [{ id: pagina, time: 1, changes: [{ field: 'leadgen', value: { leadgen_id: leadgen, page_id: pagina, form_id: '777', ad_id: '2385', created_time: 1 } }] }] });
+    const enviar = (cuerpo) => api().post('/api/meta/leadgen').set('Content-Type', 'application/json')
+      .set('X-Hub-Signature-256', `sha256=${crypto.createHmac('sha256', META.secreto).update(cuerpo).digest('hex')}`).send(cuerpo);
+
+    // Sin conectar: se ignora (no rompe nada)
+    assert.equal((await enviar(payload('9001'))).status, 200);
+
+    // Probar conexión y activar desde el panel
+    const sa = (r) => r.set('Authorization', `Bearer ${saToken}`);
+    const mal = await sa(api().post(`/api/superadmin/tenants/${A.id}/meta/probar`)).send({ page_id: META.pagina, page_token: 'TOKEN_EQUIVOCADO_1234567890' });
+    assert.equal(mal.status, 400);
+    assert.match(mal.body.error, /Meta rechazó/);
+    const prueba = await sa(api().post(`/api/superadmin/tenants/${A.id}/meta/probar`)).send({ page_id: META.pagina, page_token: META.token });
+    assert.equal(prueba.status, 200, txt(prueba));
+    assert.equal(prueba.body.page_name, 'Página de prueba');
+    const act = await sa(api().put(`/api/superadmin/tenants/${A.id}/meta`)).send({ page_id: META.pagina, page_token: META.token, activo: true });
+    assert.equal(act.status, 200, txt(act));
+    assert.equal(act.body.tenant.config.meta.activo, true);
+    assert.equal(act.body.tenant.secretos.meta_page_token, true);
+    assert.ok(!JSON.stringify(act.body).includes(META.token), 'el token no vuelve en la respuesta');
+
+    assert.equal((await enviar(payload('9002'))).status, 200);
+    const fila = await esperar(async () => (await enBase(A, 'SELECT * FROM lead_origen WHERE leadgen_id = ?', ['9002']))[0]);
+    assert.ok(fila, 'el lead se creó');
+    assert.equal(fila.canal, 'formulario_meta');
+    assert.deepEqual([fila.campaign_name, fila.adset_name, fila.ad_name, fila.form_name, fila.titulo], ['Campaña otoño', 'Conjunto CABA', 'Anuncio otoño', 'Formulario otoño', 'Tu depto en cuotas']);
+    const [lead] = await enBase(A, 'SELECT * FROM leads WHERE id = ?', [fila.lead_id]);
+    assert.equal(lead.nombre, 'Ana Meta');
+    assert.equal(lead.telefono, '+5491155550123');
+    assert.match(lead.notas, /Departamento 2 ambientes/);
+    const ficha = (await comoA(api().get(`/api/leads/${fila.lead_id}/ficha`))).body;
+    assert.equal(ficha.origen.imagen, true);
+    assert.ok(Array.isArray(ficha.origen.formulario) && ficha.origen.formulario.length === 4);
+
+    // Meta reintenta: el mismo leadgen_id no crea otro lead
+    await enviar(payload('9002'));
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal((await enBase(A, 'SELECT COUNT(*) AS n FROM lead_origen WHERE leadgen_id = ?', ['9002']))[0].n, 1);
+    // El aviso de la página sin conectar no creó nada
+    assert.equal((await enBase(A, 'SELECT COUNT(*) AS n FROM lead_origen WHERE leadgen_id = ?', ['9001']))[0].n, 0);
+
+    // Apagar: los avisos se ignoran
+    const off = await sa(api().put(`/api/superadmin/tenants/${A.id}/meta`)).send({ activo: false });
+    assert.equal(off.status, 200, txt(off));
+    await enviar(payload('9003'));
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal((await enBase(A, 'SELECT COUNT(*) AS n FROM lead_origen WHERE leadgen_id = ?', ['9003']))[0].n, 0);
   });
 });
 

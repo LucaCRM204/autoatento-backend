@@ -9,6 +9,7 @@
  *   POST /api/webhooks/whatsapp-bot   -> leads que entran por el bot de WhatsApp
  *   POST /api/webhooks/zapier-formularios -> leads de formularios via Zapier
  *   POST /api/webhooks/sheets         -> leads desde Google Sheets (Emanuel, Fast Lead)
+ *   POST /api/webhooks/whatsapp-anuncio -> datos del anuncio de Click-to-WhatsApp (referral / externalAdReply)
  *
  * Ambos usan la MISMA lógica de asignación: primero intentan la
  * distribución ponderada (services/distribucion.service.js) si hay un
@@ -48,6 +49,7 @@ const usoIa = require('../services/usoIa');
 const ajustes = require('../services/ajustes');
 const derivacion = require('../services/derivacion');
 const asignacion = require('../services/asignacion');
+const origen = require('../services/origen');
 const router = express.Router();
 
 // El reparto general (porcentajes, pausas, equipos) está en services/asignacion.js.
@@ -98,6 +100,25 @@ async function asignarLeadBot(ownerId) {
 
   console.warn(`[whatsapp-bot] ${owner.name} (${owner.id}) no tiene vendedores activos debajo — round-robin general`);
   return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (equipo vacío)' };
+}
+
+/** De dónde vino: nunca hace fallar el alta del lead. */
+async function registrarOrigen(leadId, telefono, datos) {
+  try {
+    if (datos && origen.hayDatos(datos)) await origen.guardar(leadId, datos);
+    await origen.aplicarPendiente(leadId, telefono);
+  } catch (e) {
+    console.warn(`[origen] lead #${leadId}: ${e.message}`);
+  }
+}
+
+/** Formulario de Meta si trae datos de Meta (anuncio, campaña o formulario) o la fuente es facebook/instagram. */
+function datosFormulario(b, fuente) {
+  const camp = origen.datosCampania(b);
+  const utm = origen.datosUtm(b);
+  const deMeta = Object.values(camp).some(Boolean) || ['facebook', 'instagram'].includes(String(fuente || '').toLowerCase());
+  const formulario = b.formulario && typeof b.formulario === 'object' ? b.formulario : Array.isArray(b.field_data) ? b.field_data : null;
+  return { canal: deMeta ? 'formulario_meta' : 'web', ...camp, ...utm, formulario };
 }
 
 /**
@@ -175,6 +196,8 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
       acceso.emitLead('lead:created', lead);
     }
     await asignacion.notificarAsignado(lead, 'WhatsApp');
+    // Si el cliente escribió desde un anuncio (referral de la API oficial o externalAdReply de Baileys)
+    await registrarOrigen(result.insertId, telefono, origen.anuncioWhatsApp(req.body));
 
     res.json({
       ok: true,
@@ -251,6 +274,8 @@ router.post('/zapier-formularios', intakeAuth, async (req, res) => {
       acceso.emitLead('lead:created', lead);
     }
     await asignacion.notificarAsignado(lead, 'formulario');
+    // Campaña, conjunto, anuncio y ad_id (Zapier/Make con Meta Lead Ads) y UTM
+    await registrarOrigen(result.insertId, telefono, datosFormulario(b, extra.fuente));
 
     res.json({
       ok: true,
@@ -436,11 +461,40 @@ router.post('/derivar', intakeAuth, async (req, res) => {
       telefono: b.telefono, nombre: b.nombre, motivo: b.motivo, contexto: b.contexto, ultimo_mensaje: b.ultimo_mensaje,
     });
     console.log(`[derivar] ${req.tenant.slug}: lead #${r.lead.id} -> usuario ${r.asignado_a ?? 'sin asignar'} (${b.motivo || 'pedido_bot'})`);
+    if (r.creado) await registrarOrigen(r.lead.id, b.telefono, origen.anuncioWhatsApp(b));
     res.json({ ok: true, lead_id: r.lead.id, creado: r.creado, asignado_a: r.asignado_a, mensaje: r.mensaje });
   } catch (e) {
     if (e.status) return res.status(e.status).json({ ok: false, error: e.message });
     console.error('[webhooks] derivar:', e.message);
     res.status(500).json({ ok: false, error: 'No se pudo derivar el lead', mensaje: await ajustes.get('ia_mensaje_derivacion').catch(() => null) });
+  }
+});
+
+// ========================================
+// POST /api/webhooks/whatsapp-anuncio
+// El bot avisa que un cliente escribió desde un anuncio (Click-to-WhatsApp).
+// Body: { telefono, referral } (API oficial: el objeto `referral` del mensaje)
+//    o  { telefono, externalAdReply } (Baileys: message.*.contextInfo.externalAdReply)
+// Si el lead ya existe, se le guarda el origen (solo la primera vez); si
+// todavía no, queda pendiente y se aplica cuando el bot lo cree.
+// ========================================
+router.post('/whatsapp-anuncio', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const telefono = b.telefono || b.from || b.phone;
+    if (!telefono || origen.claveTel(telefono).length < 8) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
+    const datos = origen.anuncioWhatsApp(b);
+    if (!datos || !origen.hayDatos(datos)) return res.status(400).json({ ok: false, error: 'No vinieron datos del anuncio (referral o externalAdReply)' });
+    const lead = await origen.leadPorTelefono(telefono);
+    if (lead) {
+      const nuevo = await origen.guardar(lead.id, datos);
+      return res.json({ ok: true, lead_id: lead.id, guardado: nuevo, ya_tenia_origen: !nuevo });
+    }
+    const pendiente = await origen.guardarPendiente(telefono, datos);
+    res.json({ ok: true, lead_id: null, pendiente: true, ya_estaba_pendiente: !pendiente });
+  } catch (e) {
+    console.error('[webhooks] whatsapp-anuncio:', e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo guardar el anuncio' });
   }
 });
 

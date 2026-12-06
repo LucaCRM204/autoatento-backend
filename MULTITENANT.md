@@ -98,8 +98,9 @@ Las únicas rutas sin tenant son `/api/health`, `/api/public/*` y `/api/superadm
 - la cookie se llama `session_<slug>`, porque el backend es uno solo para todos los dominios;
 - `requireAuth` mira primero el header y después la cookie.
 
-**Rutas que antes no pedían token y ahora sí:** `/api/calls`, `/api/metas` y
-`/api/users`. El front las llama con token (`api.ts` y `CallPanel`).
+**Rutas que antes no pedían token y ahora sí:** `/api/metas` y `/api/users`.
+El front las llama con token (`api.ts`). `/api/calls` ya no existe: el módulo de
+llamadas se sacó (la tabla `call_logs` queda en la base, sin uso).
 
 ## 3. Base de control (`autoatento_control`)
 
@@ -135,6 +136,8 @@ Ver `control/schema.sql`.
 | `agent_provider`, `agent_model` | no | Proveedor y modelo del agente para este tenant |
 | `agent_mcp_key` | **sí** | Key del MCP del tenant. Sin ella, `/api/t/<slug>/mcp` responde 404 |
 | `leads_publicos` | no | `false` apaga el formulario web público (`POST /api/public/leads/<slug>` responde 404). Por defecto está prendido (sección 16 quater) |
+| `meta` | no | `{ activo, page_id, page_name, conectado_at }`: formularios de Meta (Lead Ads) directo por webhook. Se edita en Panel > tenant > Meta (sección 16 quinquies) |
+| `meta_page_token` | **sí** | Token de la página de Facebook del cliente (leads_retrieval, ads_read). Nunca vuelve a mostrarse |
 
 ### Marcas del lead
 
@@ -422,6 +425,8 @@ npm.cmd run tenant:add -- --slug fiat-autodelsol --nombre "Auto del Sol Fiat" --
 | `007_password_resets` | Tabla `password_resets` (invitaciones y recuperación de contraseña). Solo crea la tabla |
 | `008_leads_atender_humano` | Columnas `leads.atender_humano`, `atender_motivo` y `atender_desde` (marca "Para atender" cuando la IA deriva). Solo agrega |
 | `009_indices_listados` | Índices de `leads` (teléfono, último cambio de etapa, vendedor+etapa+fecha) y de notas sin leer, para listados paginados con miles de leads. Solo agrega índices |
+| `010_sin_rechazado_supervisor` | Se retiró la etapa "Rechazado por supervisor": los leads en `rechazado_supervisor` pasan a `perdido`, con una fila en `lead_history`. El estado anterior queda en la tabla `migracion_010_rechazados` (la reversa está en el comentario del archivo). No borra nada |
+| `011_lead_origen` | Tablas `lead_origen` (de dónde vino: canal, anuncio, campaña, UTM, formulario), `lead_origen_media` (copia propia de la imagen del anuncio) y `lead_origen_pendiente` (anuncio de WhatsApp que llegó antes que el lead). Solo crea tablas |
 
 ```bash
 npm run migrate                                        # tenants activos
@@ -863,7 +868,7 @@ npm run migrate -- --tenant fiat-autodelsol --incluir-suspendidos
    - [ ] Notas, recordatorios (crear y completar), alertas, tareas asignadas y metas.
    - [ ] *Mi Equipo* muestra la distribución; *Análisis Diario* y Ranking cargan.
    - [ ] Agente IA: `/api/agent/status` en el panel del agente; acciones pendientes visibles.
-   - [ ] Registrar una llamada desde el panel de llamadas.
+   - [ ] ~~Registrar una llamada desde el panel de llamadas.~~ (el módulo de llamadas se sacó; no aplica)
    - [ ] En el panel superadmin: uso del mes de Fiat con usuarios y leads; estado del bot "Responde".
    - [ ] Logs de Railway del backend nuevo sin `sin tenant en el contexto` ni errores de SQL.
 9. **Semana de respaldo.** El backend viejo (con `AGENT_DISABLED=1`) y el proyecto viejo de Vercel quedan deployados una semana.
@@ -894,7 +899,7 @@ mysql --host=<host> --port=<puerto> --user=root --password --default-character-s
 2. **Horario del flujo de ofertas:** pasa a ser 9:30 a 19:30 de Argentina (antes, por la hora del servidor, era 6:30 a 16:30). El flujo hoy está apagado.
 3. **URLs de webhooks:** pasan a `/api/t/fiat-autodelsol/...`. Las keys son las mismas.
 4. **Ya no hay defaults hardcodeados:** la URL del bot, las marcas (`fiat`) y los usuarios excluidos del reparto salen de la config del tenant.
-5. **`/api/calls`, `/api/metas` y `/api/users`** piden token (el front nuevo lo manda).
+5. **`/api/metas` y `/api/users`** piden token (el front nuevo lo manda). `/api/calls` ya no existe.
 6. **Cookie de sesión:** se llama `session_fiat-autodelsol`.
 
 ### 14.5 Checklist para migrar otro clon (GoldPlan, Peugeot, Pergamino, ALRA)
@@ -1165,6 +1170,38 @@ await fetch('https://autoatento-backend-production.up.railway.app/api/public/lea
 });
 ```
 
+## 16 quinquies. De dónde vino cada lead y conexión con Meta
+
+Detalle para el usuario y pasos de Meta: **`META-SETUP.md`**.
+
+**Ficha del lead** (`routes/fichaLead.js`, montada antes de `routes/leads.js`, mismos permisos que el lead):
+- `GET /api/leads/:id/ficha`: lead, vendedor, origen, última actividad, historial unificado (etapas, reasignaciones, cambios, notas, recordatorios y mensajes, con quién y cuándo), notas, recordatorios y hasta 500 mensajes de WhatsApp.
+- `GET /api/leads/:id/origen/imagen`: la copia propia de la imagen del anuncio.
+- `GET /api/leads/reporte-publicidad?desde&hasta`: leads y ventas (etapas de tipo `ganada`) por campaña y por anuncio, filtrado por lo que ve el usuario.
+
+En el front: `/t/<slug>/leads/<id>` (o `/leads/<id>` con dominio propio).
+
+**Origen** (`services/origen.js`, tabla `lead_origen`, una fila por lead; **gana el primero**: no se pisa):
+
+| Entrada | Canal | Qué guarda |
+|---|---|---|
+| `POST /webhooks/whatsapp-bot` y `derivar` con `externalAdReply` (Baileys) o `referral` (Cloud API) | `anuncio_whatsapp` | Anuncio, título, texto, imagen o video, link, `ctwa_clid` |
+| `POST /webhooks/whatsapp-anuncio` `{ telefono, externalAdReply \| referral }` | `anuncio_whatsapp` | Lo mismo. Si el lead no existe todavía, queda en `lead_origen_pendiente` (por los últimos 10 dígitos) y se aplica cuando el bot lo crea |
+| `POST /webhooks/zapier-formularios` con campaña/anuncio | `formulario_meta` | Campaña, conjunto, anuncio, `ad_id`, formulario |
+| `POST /api/public/leads/<slug>` | `web` | `utm_*`, `fbclid`, `gclid`, `landing_url` (de ahí salen los UTM si no vienen sueltos) y campaña/anuncio |
+| `POST /api/meta/leadgen` (webhook de Meta) | `formulario_meta` | Todo lo anterior más las respuestas del formulario y la creatividad |
+
+La imagen se descarga al recibirla (solo https de `fbcdn.net`, `facebook.com`, `fbsbx.com`, `whatsapp.net`, `cdninstagram.com`, `instagram.com`; jpeg/png/webp/gif hasta 5 MB) y queda en `lead_origen_media`. Si no hay URL, usa la miniatura en bytes de Baileys. `ORIGEN_MEDIA_LOCAL=1` permite localhost (solo tests).
+
+**Lead Ads directo** (`routes/metaWebhook.js`, `services/metaLeads.js`), montado en `/api/meta` **antes** de resolver el tenant:
+- `GET /api/meta/leadgen`: verificación de Meta con `META_VERIFY_TOKEN` (sin la variable, 503).
+- `POST /api/meta/leadgen`: firma `X-Hub-Signature-256` con `META_APP_SECRET` sobre el cuerpo crudo (sin firma o inválida, 401). Responde 200 y procesa después: busca el tenant con `config.meta.activo` y ese `page_id`, pide el lead y la creatividad a la Graph API (`META_GRAPH_URL`, por defecto v21.0) con el token cifrado del tenant, deduplica por `leadgen_id` y crea el lead con el reparto de siempre.
+- Panel: `PUT /superadmin/tenants/:id/meta { page_id, page_token?, activo }` (al activar, prueba y suscribe la página) y `POST /superadmin/tenants/:id/meta/probar`. Queda en la auditoría como `conectar_meta`.
+
+Variables **nuevas** (no cambian ninguna existente): `META_APP_SECRET`, `META_VERIFY_TOKEN`. Sin ellas, todo lo demás funciona y el webhook responde 503.
+
+**Tests:** `testing/graphFalsa.js` es una Graph API falsa (backend y E2E). Nunca se habla con Meta en los tests.
+
 ## 17. Bugs previos detectados
 
 **Corregidos en autoatento y en el repo de producción de Fiat:**
@@ -1185,7 +1222,8 @@ await fetch('https://autoatento-backend-production.up.railway.app/api/public/lea
 
 ## 18. Pendiente
 
-- **`multi_marca`, `motos` y `scoring`:** los flags existen, pero el CRM base no tiene pantallas para eso (por ejemplo, un selector de marca al cargar un lead). **Decisión: se definen cuando se migre GoldPlan.**
+- **`multi_marca`, `motos` y `scoring`:** los flags existen, pero el CRM base no tiene pantallas para eso (por ejemplo, un selector de marca al cargar un lead). **Decisión: se definen cuando se migre GoldPlan.** El flujo viejo de scoring ("Rechazado por supervisor", reactivar) se sacó (migración 010).
+- **Bot de WhatsApp y anuncios:** el bot tiene que mandar `externalAdReply` al crear el lead o a `whatsapp-anuncio` (código en `META-SETUP.md`).
 - **Admin del bot por tenant** (sección 16).
 - **"Dar de baja usuario" con redistribución automática de sus leads:** pedido, sin implementar.
 - **Facturación automática:** el plan sigue siendo informativo; la suspensión por falta de pago es manual desde el panel.

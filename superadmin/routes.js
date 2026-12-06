@@ -45,6 +45,7 @@ const subdominios = require('../tenancy/subdominios');
 const db = require('../db');
 const rubros = require('../rubros');
 const usoIa = require('../services/usoIa');
+const metaLeads = require('../services/metaLeads');
 
 const router = express.Router();
 
@@ -221,6 +222,51 @@ router.get('/tenants/:id/secretos/:clave', h(async (req, res) => {
   await auditar(req, 'ver_secreto', row.id, { slug: row.slug, clave });
   res.set('Cache-Control', 'no-store');
   res.json({ ok: true, clave, valor });
+}));
+
+// ─── Conectar Meta (formularios de Lead Ads) ───
+// Guarda Page ID y token de la página (cifrado con TENANT_DB_KEY) y la bandera.
+// Al activar, suscribe la página al webhook de leads de la app.
+router.put('/tenants/:id/meta', h(async (req, res) => {
+  const row = await filaTenant(req.params.id);
+  const b = req.body || {};
+  const config = parseJSON(row.config, {});
+  const actual = config.meta || {};
+  const pageId = String(b.page_id ?? actual.page_id ?? '').trim();
+  const activo = b.activo === undefined ? !!actual.activo : !!b.activo;
+  const token = typeof b.page_token === 'string' && b.page_token.trim() ? b.page_token.trim() : null;
+  if (!pageId) return res.status(400).json({ ok: false, error: 'Falta el Page ID' });
+  if (activo && !token && !config.meta_page_token) return res.status(400).json({ ok: false, error: 'Para activar hace falta el token de la página' });
+  const meta = { ...actual, page_id: pageId, activo };
+  if (activo) {
+    const tk = token || registry.secretsOf(await registry.getById(row.id))?.meta_page_token;
+    try {
+      const p = await metaLeads.probarConexion(pageId, tk);
+      meta.page_name = p.page_name;
+      await metaLeads.suscribirPagina(pageId, tk);
+      meta.conectado_at = new Date().toISOString();
+    } catch (e) {
+      return res.status(400).json({ ok: false, error: `Meta rechazó la conexión: ${e.message}` });
+    }
+  }
+  await provision.actualizarTenant(row.id, { config: { meta, ...(token ? { meta_page_token: token } : {}) } });
+  await auditar(req, 'conectar_meta', row.id, { slug: row.slug, page_id: pageId, activo, token_nuevo: !!token });
+  res.json({ ok: true, tenant: vistaTenant(await filaTenant(row.id)) });
+}));
+
+router.post('/tenants/:id/meta/probar', h(async (req, res) => {
+  const row = await filaTenant(req.params.id);
+  const config = parseJSON(row.config, {});
+  const pageId = String(req.body?.page_id || config.meta?.page_id || '').trim();
+  const token = (typeof req.body?.page_token === 'string' && req.body.page_token.trim())
+    || registry.secretsOf(await registry.getById(row.id))?.meta_page_token;
+  if (!pageId || !token) return res.status(400).json({ ok: false, error: 'Cargá el Page ID y el token de la página' });
+  try {
+    const p = await metaLeads.probarConexion(pageId, token);
+    res.json({ ok: true, ...p });
+  } catch (e) {
+    res.status(400).json({ ok: false, error: `Meta rechazó la conexión: ${e.message}` });
+  }
 }));
 
 router.post('/tenants/:id/migrar', h(async (req, res) => {
