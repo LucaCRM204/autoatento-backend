@@ -56,6 +56,28 @@ function iniciarGraph() {
   });
 }
 
+// Bot de WhatsApp de PymeAtenta falso (pymeatenta-bot): anota lo que le pide el CRM
+const BOT_SECRETO = 'secreto-bot-pymeatenta-de-prueba-123';
+const botF = { pedidos: [], estado: { registrado: true, estado: 'esperando_qr', telefono: null, qr: 'data:image/png;base64,QRPRUEBA' } };
+function iniciarBotFalso() {
+  return new Promise((resolve) => {
+    botF.srv = http.createServer((req, res) => {
+      let b = '';
+      req.on('data', (c) => { b += c; });
+      req.on('end', () => {
+        const body = b ? JSON.parse(b) : null;
+        botF.pedidos.push({ metodo: req.method, ruta: req.url, key: req.headers['x-agent-key'], body });
+        const json = (o, st = 200) => { res.writeHead(st, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+        if (req.headers['x-agent-key'] !== BOT_SECRETO) return json({ ok: false, error: 'No autorizado' }, 401);
+        if (req.url.endsWith('/enviar')) return json({ ok: true, wa_id: `WA${botF.pedidos.length}` });
+        if (req.url.endsWith('/desconectar')) return json({ ok: true, registrado: true, estado: 'desconectado' });
+        json({ ok: true, ...botF.estado });
+      });
+    });
+    botF.srv.listen(0, '127.0.0.1', () => { botF.url = `http://127.0.0.1:${botF.srv.address().port}`; resolve(); });
+  });
+}
+
 // Emails del server de prueba (MAIL_TRANSPORT=archivo): una línea JSON por email
 const MAILS = path.join(os.tmpdir(), `pymeatenta-mails-${process.pid}.jsonl`);
 const mails = () => (fs.existsSync(MAILS) ? fs.readFileSync(MAILS, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -100,6 +122,7 @@ before(async () => {
   C = await E.crearTenant('c', { rubro: 'servicios' });
   await E.crearSuperadmin();
   await iniciarGraph();
+  await iniciarBotFalso();
   srv = await levantarServer({
     META_GRAPH_URL: GRAPH,
     META_APP_SECRET: META.secreto,
@@ -119,6 +142,8 @@ before(async () => {
     PUBLIC_LEADS_POR_MINUTO: '3',
     PUBLIC_LEADS_POR_HORA: '100',
     PUBLIC_LEADS_TENANT_POR_HORA: '1000',
+    PYMEATENTA_BOT_URL: botF.url,
+    PYMEATENTA_BOT_SECRET: BOT_SECRETO,
   });
   tok.A = (await login(A)).token;
   tok.B = (await login(B)).token;
@@ -130,6 +155,7 @@ before(async () => {
 after(async () => {
   if (srv) await srv.stop();
   if (graphSrv) graphSrv.close();
+  if (botF.srv) botF.srv.close();
   try { fs.unlinkSync(MAILS); } catch { /* no estaba */ }
   await E.limpiar();
 });
@@ -1868,6 +1894,199 @@ describe('ranking calculado en el servidor', () => {
     assert.equal(r.status, 400);
     const ok = await comoA(api().get('/api/ranking').query({ mes: '2026-12' }));
     assert.equal(ok.status, 200);
+  });
+});
+
+describe('Bot de WhatsApp de PymeAtenta (pymeatenta-bot)', () => {
+  const mysql = require('mysql2/promise');
+  let W; // tenant sin bot propio: usa el de PymeAtenta
+  let sa;
+  let tokW;
+  const comoW = (r) => r.set('X-Tenant', W.slug).set('Authorization', `Bearer ${tokW}`);
+  const comoSA = (r) => r.set('Authorization', `Bearer ${sa}`);
+  const wh = (ruta) => api().post(`/api/t/${W.slug}/webhooks/${ruta}`).set('x-api-key', W.keys['whatsapp-bot']);
+  async function enW(sql, p = []) {
+    const db = await mysql.createConnection({ uri: W.dbUrl });
+    try { return (await db.execute(sql, p))[0]; } finally { await db.end(); }
+  }
+  const TEL = '5491166660001';
+
+  before(async () => {
+    W = await E.crearTenant('w', { rubro: 'inmobiliaria' });
+    const provision = require('../tenancy/provision');
+    await provision.actualizarTenant(W.id, { config: { wa_bot_url: null, lead_api_keys: { 'sheet-emanuel': W.keys['sheet-emanuel'] } } });
+    await new Promise((r) => setTimeout(r, 700)); // caché del registro
+    sa = (await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).body.token;
+    tokW = (await login(W)).token;
+  });
+
+  it('el tenant nuevo arranca con la plantilla de "Entrenamiento del bot" de su rubro', async () => {
+    const r = await comoW(api().get('/api/ia/negocio'));
+    assert.equal(r.status, 200, txt(r));
+    assert.match(r.body.info.productos, /Venta y alquiler/);
+    assert.ok(r.body.info.faq && r.body.info.tono, 'trae preguntas frecuentes y tono');
+    assert.equal(r.body.rubro, 'inmobiliaria');
+    const p = await comoW(api().get('/api/ia/negocio/plantilla?rubro=consultorio'));
+    assert.match(p.body.plantilla.tono, /médic/);
+  });
+
+  it('panel: generar la key whatsapp-bot (sin pisar las otras) y conectar (QR)', async () => {
+    let r = await comoSA(api().get(`/api/superadmin/tenants/${W.id}/whatsapp`));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.configurado, true);
+    assert.equal(r.body.tiene_key, false);
+    r = await comoSA(api().post(`/api/superadmin/tenants/${W.id}/whatsapp/key`));
+    assert.equal(r.body.creada, true, txt(r));
+    assert.deepEqual(r.body.tenant.secretos.lead_api_keys.sort(), ['sheet-emanuel', 'whatsapp-bot']);
+    assert.equal((await comoSA(api().post(`/api/superadmin/tenants/${W.id}/whatsapp/key`))).body.creada, false, 'no la pisa');
+    const sec = await comoSA(api().get(`/api/superadmin/tenants/${W.id}/secretos/lead_api_keys`));
+    W.keys['whatsapp-bot'] = sec.body.valor['whatsapp-bot'];
+    botF.pedidos = [];
+    r = await comoSA(api().post(`/api/superadmin/tenants/${W.id}/whatsapp/conectar`));
+    assert.equal(r.status, 200, txt(r));
+    const p = botF.pedidos.find((x) => x.ruta === `/t/${W.slug}/conectar`);
+    assert.ok(p, JSON.stringify(botF.pedidos));
+    assert.equal(p.body.crm_key, W.keys['whatsapp-bot'], 'el bot recibe la key del tenant');
+    r = await comoSA(api().get(`/api/superadmin/tenants/${W.id}/whatsapp`));
+    assert.equal(r.body.estado.estado, 'esperando_qr');
+    assert.match(r.body.estado.qr, /^data:image\/png/);
+    // en el CRM, el dueño ve "esperando QR"
+    const e = await comoW(api().get('/api/whatsapp/estado'));
+    assert.equal(e.body.resumen, 'esperando_qr', txt(e));
+    assert.ok(!txt(e).includes(botF.url), 'no expone la URL del bot');
+  });
+
+  it('wa-mensaje guarda el chat (con el audio), devuelve el historial y el estado de la charla', async () => {
+    const audio = Buffer.from('OggS-audio-de-prueba');
+    let r = await wh('wa-mensaje').send({ telefono: TEL, direccion: 'in', texto: '🎤 Hola, busco un 2 ambientes', nombre: 'Lucía', wa_id: 'IN-1', media: { tipo: 'audio', mime: 'audio/ogg', base64: audio.toString('base64') } });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.pausado, false);
+    assert.equal(r.body.baja, false);
+    assert.deepEqual(r.body.historial, [{ rol: 'cliente', texto: '🎤 Hola, busco un 2 ambientes' }]);
+    assert.equal((await wh('wa-mensaje').send({ telefono: TEL, direccion: 'in', texto: 'x', wa_id: 'IN-1' })).body.duplicado, true, 'mismo wa_id: no se repite');
+    r = await wh('wa-mensaje').send({ telefono: TEL, direccion: 'out', enviado_por: 'bot', texto: '¡Hola Lucía! ¿Para alquilar o comprar?', wa_id: 'OUT-1' });
+    assert.equal(r.body.historial, undefined);
+    // el bot carga el lead y el chat queda en su ficha, con el audio
+    const alta = await wh('whatsapp-bot').send({ nombre: 'Lucía', telefono: TEL, modelo: '2 ambientes', etiqueta: 'tibio' });
+    assert.equal(alta.status, 200, txt(alta));
+    W.leadBot = alta.body.leadId;
+    const chat = await comoW(api().get(`/api/whatsapp/leads/${W.leadBot}`));
+    assert.equal(chat.status, 200, txt(chat));
+    assert.equal(chat.body.messages.length, 2);
+    const conAudio = chat.body.messages.find((m) => m.media_type === 'audio');
+    assert.match(conAudio.media_url, new RegExp(`^http://127\\.0\\.0\\.1:\\d+/api/t/${W.slug}/whatsapp/media/[a-f0-9]{40}$`));
+    const bajado = await fetch(conAudio.media_url);
+    assert.equal(bajado.status, 200);
+    assert.equal(bajado.headers.get('content-type'), 'audio/ogg');
+    assert.equal(bajado.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    assert.equal(Buffer.from(await bajado.arrayBuffer()).toString(), audio.toString());
+    assert.equal((await fetch(conAudio.media_url.replace(/[a-f0-9]{40}$/, 'a'.repeat(40)))).status, 404);
+    const ficha = await comoW(api().get(`/api/leads/${W.leadBot}/ficha`));
+    assert.ok(ficha.body.mensajes.some((m) => /^http/.test(m.media_url || '')), 'la ficha también trae el link');
+  });
+
+  it('wa-lead actualiza la temperatura del lead (no lo crea)', async () => {
+    let r = await wh('wa-lead').send({ telefono: TEL, etiqueta: 'caliente' });
+    assert.equal(r.status, 200, txt(r));
+    assert.deepEqual(r.body.cambios, ['etiqueta']);
+    const [l] = await enW('SELECT etiqueta FROM leads WHERE id = ?', [W.leadBot]);
+    assert.equal(l.etiqueta, 'caliente');
+    r = await wh('wa-lead').send({ telefono: '5491166669999', etiqueta: 'frio' });
+    assert.equal(r.status, 404);
+  });
+
+  it('vendedor escribe desde la ficha: sale por el bot y el bot se calla; "Volver a activar bot" lo reactiva', async () => {
+    botF.pedidos = [];
+    let r = await comoW(api().post(`/api/whatsapp/leads/${W.leadBot}/send`)).send({ message: 'Hola Lucía, soy de la inmobiliaria' });
+    assert.equal(r.status, 200, txt(r));
+    const env = botF.pedidos.find((p) => p.ruta === `/t/${W.slug}/enviar`);
+    assert.equal(env.body.telefono, TEL);
+    assert.equal(env.body.texto, 'Hola Lucía, soy de la inmobiliaria');
+    let chat = await comoW(api().get(`/api/whatsapp/leads/${W.leadBot}`));
+    assert.equal(chat.body.conversation.vendorTakeover, true);
+    assert.equal(chat.body.conversation.pausaMotivo, 'vendedor');
+    assert.equal(chat.body.messages.at(-1).sent_by, 'vendedor');
+    assert.equal((await wh('wa-mensaje').send({ telefono: TEL, direccion: 'in', texto: 'Gracias!', wa_id: 'IN-2' })).body.pausado, true, 'el bot no responde');
+    r = await comoW(api().post(`/api/whatsapp/leads/${W.leadBot}/takeover`)).send({ vendedor: false });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal((await wh('wa-mensaje').send({ telefono: TEL, direccion: 'in', texto: 'Hola?', wa_id: 'IN-3' })).body.pausado, false);
+    // imagen desde la ficha
+    r = await comoW(api().post(`/api/whatsapp/leads/${W.leadBot}/send-image`)).send({ base64: PNG.toString('base64'), mimetype: 'image/png', caption: 'Plano' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(botF.pedidos.at(-1).body.imagen.mimetype, 'image/png');
+    // a un lead que nunca escribió no se le escribe en frío
+    const [frio] = await enW("INSERT INTO leads (nombre, telefono, estado, fuente, assigned_to) VALUES ('Frío', '5491166660777', 'nuevo', 'web', ?)", [W.ids.v1]).then((x) => [x]);
+    r = await comoW(api().post(`/api/whatsapp/leads/${frio.insertId}/send`)).send({ message: 'Hola' });
+    assert.equal(r.status, 409);
+    assert.match(r.body.error, /primer mensaje lo tiene que mandar él/);
+  });
+
+  it('un vendedor responde desde el teléfono (wa-mensaje out vendedor) -> pausa; derivar -> pausa', async () => {
+    let r = await wh('wa-mensaje').send({ telefono: TEL, direccion: 'out', enviado_por: 'vendedor', texto: 'Te llamo', wa_id: 'OUT-TEL-1' });
+    assert.equal(r.body.pausado, true);
+    assert.equal(r.body.pausa_motivo, 'vendedor');
+    await comoW(api().post(`/api/whatsapp/leads/${W.leadBot}/takeover`)).send({ vendedor: false });
+    r = await wh('derivar').send({ telefono: TEL, motivo: 'listo_para_comprar' });
+    assert.equal(r.status, 200, txt(r));
+    const c = await enW('SELECT vendor_takeover, pausa_motivo FROM wa_conversations WHERE phone = ?', [TEL]);
+    assert.equal(Number(c[0].vendor_takeover), 1);
+    assert.equal(c[0].pausa_motivo, 'derivado');
+  });
+
+  it('"baja": se marca, el bot no responde, no se puede reactivar ni escribirle', async () => {
+    let r = await wh('wa-baja').send({ telefono: TEL });
+    assert.equal(r.body.nuevo, true, txt(r));
+    assert.equal(r.body.lead_id, W.leadBot);
+    assert.equal((await wh('wa-baja').send({ telefono: TEL })).body.nuevo, false);
+    r = await wh('wa-mensaje').send({ telefono: TEL, direccion: 'in', texto: 'hola', wa_id: 'IN-4' });
+    assert.equal(r.body.baja, true);
+    assert.equal((await comoW(api().post(`/api/whatsapp/leads/${W.leadBot}/takeover`)).send({ vendedor: false })).status, 409);
+    assert.equal((await comoW(api().post(`/api/whatsapp/leads/${W.leadBot}/send`)).send({ message: 'hola' })).status, 409);
+    const chat = await comoW(api().get(`/api/whatsapp/leads/${W.leadBot}`));
+    assert.equal(chat.body.conversation.baja, true);
+    const h = await enW("SELECT new_value FROM lead_history WHERE lead_id = ? AND action = 'whatsapp_baja'", [W.leadBot]);
+    assert.equal(h.length, 1);
+  });
+
+  it('wa-estado: si se cae el WhatsApp, aviso al dueño (campana) y en el panel; desconectar manual no avisa', async () => {
+    assert.equal((await wh('wa-estado').send({ estado: 'conectado', telefono: '5491100001111' })).status, 200);
+    await new Promise((r) => setTimeout(r, 700));
+    const r = await wh('wa-estado').send({ estado: 'cerrada' });
+    assert.equal(r.body.avisado, true, txt(r));
+    const al = await enW("SELECT message FROM alertas WHERE type = 'whatsapp_desconectado'");
+    assert.ok(al.length >= 1);
+    assert.match(al[0].message, /escaneando el QR/);
+    const av = await comoSA(api().get('/api/superadmin/avisos?estado=nuevo'));
+    assert.ok(av.body.avisos.some((a) => a.tenant_id === W.id && a.tipo === 'whatsapp_desconectado'));
+    await wh('wa-estado').send({ estado: 'conectado', telefono: '5491100001111' });
+    await new Promise((r2) => setTimeout(r2, 700));
+    assert.equal((await wh('wa-estado').send({ estado: 'desconectado', manual: true })).body.avisado, false);
+    assert.equal((await wh('wa-estado').send({ estado: 'raro' })).status, 400);
+  });
+
+  it('bot-config trae el entrenamiento y el horario; el dueño los edita', async () => {
+    let r = await comoW(api().put('/api/ia/negocio')).send({ zona: 'Palermo y Belgrano', faq: '¿Piden garantía? Sí, propietaria o seguro de caución', tono: 'Cercano' });
+    assert.equal(r.status, 200, txt(r));
+    r = await comoW(api().put('/api/ia/horario')).send({ dias: [1, 2, 3, 4, 5], desde: '09:00', hasta: '18:00' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal((await comoW(api().put('/api/ia/horario')).send({ dias: [1], desde: '18:00', hasta: '09:00' })).status, 400);
+    assert.equal((await comoW(api().put('/api/ia/horario')).send({ dias: [], desde: '09:00', hasta: '18:00' })).status, 400);
+    await new Promise((r2) => setTimeout(r2, 700));
+    const c = await api().get(`/api/t/${W.slug}/webhooks/bot-config`).set('x-api-key', W.keys['whatsapp-bot']);
+    assert.equal(c.status, 200, txt(c));
+    assert.equal(c.body.entrenamiento.zona, 'Palermo y Belgrano');
+    assert.match(c.body.entrenamiento.productos, /Venta y alquiler/);
+    assert.deepEqual(c.body.horario, { dias: [1, 2, 3, 4, 5], desde: '09:00', hasta: '18:00' });
+    assert.ok(c.body.zona_horaria);
+    const v = await api().put('/api/ia/negocio').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`).send({ zona: 'x' });
+    assert.equal(v.status, 403, 'el vendedor no entrena al bot');
+  });
+
+  it('panel: desconectar el WhatsApp', async () => {
+    botF.pedidos = [];
+    const r = await comoSA(api().post(`/api/superadmin/tenants/${W.id}/whatsapp/desconectar`));
+    assert.equal(r.status, 200, txt(r));
+    assert.ok(botF.pedidos.some((p) => p.ruta === `/t/${W.slug}/desconectar`));
   });
 });
 

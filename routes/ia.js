@@ -8,7 +8,9 @@
  *   GET  /            consumo del mes: respuestas usadas, cupo, extra, estado
  *   POST /pedir-mas   { respuestas?, mensaje? } -> aviso para el superadmin
  *   GET  /negocio     información del negocio que usan el bot y el agente
- *   PUT  /negocio     { horarios?, precios?, productos?, otros? }
+ *   PUT  /negocio     { productos?, precios?, horarios?, zona?, faq?, tono?, otros? }  (Entrenamiento del bot)
+ *   GET  /negocio/plantilla?rubro=  plantilla del rubro para empezar
+ *   PUT  /horario     { dias, desde, hasta } | { activo: false }  horario de atención del bot
  */
 const router = require('express').Router();
 const { authenticateToken } = require('../middleware/auth');
@@ -21,7 +23,9 @@ const { auditarUsuario } = require('../superadmin/audit');
 const { getControlPool } = require('../tenancy/control');
 
 const ADMIN = ['owner', 'director'];
-const CAMPOS_NEGOCIO = ['horarios', 'precios', 'productos', 'otros'];
+const entrenamiento = require('../rubros/entrenamiento');
+const rubros = require('../rubros');
+const CAMPOS_NEGOCIO = entrenamiento.CAMPOS;
 const MAX_NEGOCIO = 4000;
 
 router.use(authenticateToken, (req, res, next) => {
@@ -91,7 +95,25 @@ router.post('/pedir-mas', responder(async (req, res) => {
 }));
 
 router.get('/negocio', responder(async (req, res) => {
-  res.json({ ok: true, info: req.tenant.config?.info_negocio || {}, max: MAX_NEGOCIO });
+  res.json({
+    ok: true, info: req.tenant.config?.info_negocio || {}, max: MAX_NEGOCIO,
+    horario: req.tenant.config?.bot_horario || null, rubro: rubros.configCrm(req.tenant.config || {}).rubro,
+  });
+}));
+
+router.get('/negocio/plantilla', responder(async (req, res) => {
+  const rubro = String(req.query.rubro || rubros.configCrm(req.tenant.config || {}).rubro || 'comercio');
+  res.json({ ok: true, rubro, plantilla: entrenamiento.plantilla(rubro) });
+}));
+
+router.put('/horario', responder(async (req, res) => {
+  const b = req.body || {};
+  const horario = b.activo === false ? null : { dias: (Array.isArray(b.dias) ? b.dias : []).map(Number), desde: String(b.desde || ''), hasta: String(b.hasta || '') };
+  if (horario && !horario.dias.length) return res.status(400).json({ ok: false, error: 'Elegí al menos un día de atención' });
+  await actualizarTenant(req.tenant.id, { config: { bot_horario: horario } });
+  registry.invalidate();
+  await auditarUsuario(req, 'bot_horario', { horario });
+  res.json({ ok: true, horario, mensaje: horario ? 'Horario de atención guardado' : 'El bot atiende sin horario' });
 }));
 
 router.put('/negocio', responder(async (req, res) => {

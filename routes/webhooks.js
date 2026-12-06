@@ -50,6 +50,9 @@ const ajustes = require('../services/ajustes');
 const derivacion = require('../services/derivacion');
 const asignacion = require('../services/asignacion');
 const origen = require('../services/origen');
+const waBot = require('../services/waBot');
+const avisos = require('../services/avisos');
+const provision = require('../tenancy/provision');
 const router = express.Router();
 
 // El reparto general (porcentajes, pausas, equipos) está en services/asignacion.js.
@@ -404,6 +407,10 @@ router.get('/bot-config', intakeAuth, (req, res) => {
     info_negocio: tenantConfig('info_negocio', null, null),
     // Lo decide el superadmin: si la IA está prendida y con qué modelo (null = el default del bot)
     ia: { activa: tenant.config?.ia_activa !== false, modelo: tenant.config?.agent_model || null },
+    // Entrenamiento del bot (Configuración > Entrenamiento del bot) y horario de atención
+    entrenamiento: tenantConfig('info_negocio', null, null) || {},
+    horario: tenant.config?.bot_horario || null,
+    zona_horaria: tenant.config?.timezone || 'America/Argentina/Buenos_Aires',
   });
 });
 
@@ -462,6 +469,8 @@ router.post('/derivar', intakeAuth, async (req, res) => {
     });
     console.log(`[derivar] ${req.tenant.slug}: lead #${r.lead.id} -> usuario ${r.asignado_a ?? 'sin asignar'} (${b.motivo || 'pedido_bot'})`);
     if (r.creado) await registrarOrigen(r.lead.id, b.telefono, origen.anuncioWhatsApp(b));
+    // Derivado: el bot se calla en esa charla hasta que alguien lo vuelva a activar desde la ficha
+    await waBot.pausarPorClave(b.telefono, 'derivado').catch(() => {});
     res.json({ ok: true, lead_id: r.lead.id, creado: r.creado, asignado_a: r.asignado_a, mensaje: r.mensaje });
   } catch (e) {
     if (e.status) return res.status(e.status).json({ ok: false, error: e.message });
@@ -495,6 +504,113 @@ router.post('/whatsapp-anuncio', requireModulo('whatsapp_bot'), intakeAuth, asyn
   } catch (e) {
     console.error('[webhooks] whatsapp-anuncio:', e.message);
     res.status(500).json({ ok: false, error: 'No se pudo guardar el anuncio' });
+  }
+});
+
+// ========================================
+// Bot de WhatsApp de PymeAtenta (pymeatenta-bot): el bot no toca la base,
+// guarda todo por acá. Ver services/waBot.js.
+//   POST /wa-mensaje { telefono, direccion: 'in'|'out', enviado_por, texto, media?, wa_id, timestamp, nombre }
+//        -> { lead_id, pausado, pausa_motivo, baja, historial }  (lo que el bot necesita para responder)
+//   POST /wa-lead    { telefono, nombre?, etiqueta?, necesidad?, notas? }  actualiza el lead (no lo crea)
+//   POST /wa-baja    { telefono }  el cliente pidió que no le escriban más
+//   POST /wa-estado  { estado, telefono }  conexión del número (avisa al dueño si se desconecta)
+// ========================================
+const TEL_OK = (t) => String(t || '').replace(/\D/g, '').length >= 8;
+
+router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
+    const direccion = b.direccion === 'out' ? 'out' : 'in';
+    const enviadoPor = direccion === 'in' ? 'cliente' : (['bot', 'vendedor'].includes(b.enviado_por) ? b.enviado_por : 'bot');
+    const media = b.media && typeof b.media === 'object' ? b.media : null;
+    const g = await waBot.guardarMensaje({
+      telefono: b.telefono, direccion, enviadoPor, texto: b.texto, media, waId: b.wa_id, timestamp: b.timestamp, nombre: b.nombre,
+    });
+    // Un vendedor contestó desde el teléfono (no desde el bot): el bot se calla en esa charla
+    if (!g.duplicado && direccion === 'out' && enviadoPor === 'vendedor') await waBot.pausar(b.telefono, 'vendedor');
+    const estado = await waBot.estadoCharla(b.telefono);
+    res.json({ ok: true, mensaje_id: g.id, duplicado: g.duplicado, ...estado, historial: direccion === 'in' ? await waBot.historial(b.telefono, 20) : undefined });
+  } catch (e) {
+    console.error('[webhooks] wa-mensaje:', e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo guardar el mensaje' });
+  }
+});
+
+router.post('/wa-lead', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
+    const lead = await waBot.leadDe(b.telefono);
+    if (!lead) return res.status(404).json({ ok: false, lead_id: null, error: 'Todavía no hay lead con ese teléfono' });
+    const [[actual]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [lead.id]);
+    const cambios = {};
+    const etiquetas = (crmTenant(req.tenant).etiquetas || []).map((e) => e.key);
+    if (b.etiqueta && etiquetas.includes(b.etiqueta) && b.etiqueta !== actual.etiqueta) cambios.etiqueta = b.etiqueta;
+    const nombre = String(b.nombre || '').trim().slice(0, 100);
+    if (nombre && (!actual.nombre || /^\+?\d[\d\s-]*$/.test(actual.nombre) || /^cliente/i.test(actual.nombre))) cambios.nombre = nombre;
+    const necesidad = String(b.necesidad || '').trim().slice(0, 100);
+    if (necesidad && (!actual.modelo || actual.modelo === 'Consultar')) cambios.modelo = necesidad;
+    const notas = String(b.notas || '').trim().slice(0, 1000);
+    if (notas) cambios.notas = actual.notas ? `${actual.notas}\n${notas}`.slice(-4000) : notas;
+    if (Object.keys(cambios).length) {
+      const cols = Object.keys(cambios);
+      await pool.execute(`UPDATE leads SET ${cols.map((c) => `\`${c}\` = ?`).join(', ')} WHERE id = ?`, [...cols.map((c) => cambios[c]), lead.id]);
+      for (const c of cols.filter((x) => x !== 'notas')) {
+        await pool.execute(
+          'INSERT INTO lead_history (lead_id, action, field_name, old_value, new_value, user_id, user_name) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          [lead.id, 'update', c, actual[c] ?? null, cambios[c], null, 'Bot de WhatsApp']).catch(() => {});
+      }
+      const [[nuevo]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [lead.id]);
+      acceso.emitLead('lead:updated', nuevo, { antes: actual });
+    }
+    res.json({ ok: true, lead_id: lead.id, cambios: Object.keys(cambios) });
+  } catch (e) {
+    console.error('[webhooks] wa-lead:', e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo actualizar el lead' });
+  }
+});
+
+router.post('/wa-baja', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
+    const r = await waBot.marcarBaja(b.telefono);
+    if (r.nuevo) console.log(`[wa-baja] ${req.tenant.slug}: un cliente pidió no recibir más mensajes${r.lead_id ? ` (lead #${r.lead_id})` : ''}`);
+    res.json({ ok: true, ...r });
+  } catch (e) {
+    console.error('[webhooks] wa-baja:', e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo marcar la baja' });
+  }
+});
+
+const ESTADOS_WA = ['conectado', 'desconectado', 'esperando_qr', 'conectando', 'cerrada'];
+router.post('/wa-estado', intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!ESTADOS_WA.includes(b.estado)) return res.status(400).json({ ok: false, error: 'Estado inválido' });
+    const t = req.tenant;
+    const antes = t.config?.wa_estado || {};
+    const telefono = b.telefono ? String(b.telefono).replace(/\D/g, '').slice(0, 20) : (antes.telefono || null);
+    if (antes.estado !== b.estado || antes.telefono !== telefono) {
+      await provision.actualizarTenant(t.id, { config: { wa_estado: { estado: b.estado, telefono, desde: new Date().toISOString() } } });
+    }
+    // manual = lo desconectó PymeAtenta desde el panel: no es una caída, no se avisa
+    const seCayo = !b.manual && antes.estado === 'conectado' && ['desconectado', 'cerrada'].includes(b.estado);
+    if (seCayo) {
+      const cerrada = b.estado === 'cerrada';
+      const mensaje = cerrada
+        ? 'El WhatsApp del bot se desvinculó (se cerró la sesión en el teléfono). El bot no está respondiendo: hay que volver a conectarlo escaneando el QR.'
+        : 'El WhatsApp del bot se desconectó. Estamos reintentando solos; si en unos minutos sigue así, revisá que el teléfono tenga internet.';
+      await avisos.avisarDuenos(t, { tipo: 'whatsapp_desconectado', titulo: 'WhatsApp desconectado', mensaje }).catch((e) => console.error('[wa-estado] aviso dueños:', e.message));
+      await avisos.crear({ tenantId: t.id, tipo: 'whatsapp_desconectado', nivel: cerrada ? 'alerta' : 'info', titulo: `${t.nombre} (${t.slug}): WhatsApp ${cerrada ? 'desvinculado' : 'desconectado'}`, detalle: { telefono, estado: b.estado } }).catch(() => {});
+    }
+    console.log(`[wa-estado] ${t.slug}: ${antes.estado || '-'} -> ${b.estado}`);
+    res.json({ ok: true, avisado: seCayo });
+  } catch (e) {
+    console.error('[webhooks] wa-estado:', e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo guardar el estado' });
   }
 });
 

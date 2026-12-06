@@ -269,6 +269,70 @@ router.post('/tenants/:id/meta/probar', h(async (req, res) => {
   }
 }));
 
+// ─── WhatsApp del bot de PymeAtenta (un número por tenant) ───
+//   GET  /tenants/:id/whatsapp              estado (conectado, esperando_qr con el QR, desconectado)
+//   POST /tenants/:id/whatsapp/key          genera la key whatsapp-bot si no tiene (no pisa la que hay)
+//   POST /tenants/:id/whatsapp/conectar     genera la key si falta, registra el tenant en el bot y pide el QR
+//   POST /tenants/:id/whatsapp/desconectar  cierra la sesión de WhatsApp (hay que volver a escanear)
+const waBotSrv = require('../services/waBot');
+
+/** Key whatsapp-bot del tenant; si no tiene, la crea (sin tocar las otras keys). */
+async function asegurarKeyBot(row) {
+  const t = await tenantVivo(row.id);
+  const keys = { ...(registry.secretsOf(t)?.lead_api_keys || {}) };
+  if (keys['whatsapp-bot']) return { key: keys['whatsapp-bot'], creada: false };
+  keys['whatsapp-bot'] = require('crypto').randomBytes(24).toString('base64url');
+  await provision.actualizarTenant(row.id, { config: { lead_api_keys: keys } });
+  registry.invalidate();
+  return { key: keys['whatsapp-bot'], creada: true };
+}
+
+const botDe = async (row) => {
+  const t = await tenantVivo(row.id);
+  return { t, llamar: (m, ruta, body, op = {}) => runWithTenant(t, () => waBotSrv.llamarBot(m, ruta, body, { tenant: t, ...op })) };
+};
+
+router.get('/tenants/:id/whatsapp', h(async (req, res) => {
+  const row = await filaTenant(req.params.id);
+  const { t } = await botDe(row);
+  const configurado = !!(process.env.PYMEATENTA_BOT_URL && process.env.PYMEATENTA_BOT_SECRET);
+  const propio = !!parseJSON(row.config, {}).wa_bot_url;
+  const estado = configurado && !propio ? await runWithTenant(t, () => waBotSrv.estadoConexion(t)) : null;
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    ok: true, configurado, bot_propio: propio,
+    tiene_key: !!registry.secretsOf(t)?.lead_api_keys?.['whatsapp-bot'],
+    estado, ultimo: parseJSON(row.config, {}).wa_estado || null,
+  });
+}));
+
+router.post('/tenants/:id/whatsapp/key', h(async (req, res) => {
+  const row = await filaTenant(req.params.id);
+  const r = await asegurarKeyBot(row);
+  if (r.creada) await auditar(req, 'generar_key_bot', row.id, { slug: row.slug });
+  res.json({ ok: true, creada: r.creada, tenant: vistaTenant(await filaTenant(row.id)) });
+}));
+
+router.post('/tenants/:id/whatsapp/conectar', h(async (req, res) => {
+  const row = await filaTenant(req.params.id);
+  if (row.estado !== 'activo') return res.status(409).json({ ok: false, error: 'El tenant no está activo' });
+  const k = await asegurarKeyBot(row);
+  const { llamar } = await botDe(row);
+  const soloRegistrar = req.body?.solo_registrar === true; // para pruebas: el bot conoce al tenant pero no abre WhatsApp
+  const r = await llamar('post', soloRegistrar ? '/registrar' : '/conectar', { crm_key: k.key }, { timeout: 20000 });
+  await auditar(req, soloRegistrar ? 'registrar_bot' : 'conectar_whatsapp', row.id, { slug: row.slug, key_nueva: k.creada });
+  res.json({ ok: true, key_nueva: k.creada, estado: r });
+}));
+
+router.post('/tenants/:id/whatsapp/desconectar', h(async (req, res) => {
+  const row = await filaTenant(req.params.id);
+  const { llamar } = await botDe(row);
+  const r = await llamar('post', '/desconectar', {}, { timeout: 20000 });
+  await provision.actualizarTenant(row.id, { config: { wa_estado: { estado: 'desconectado', telefono: null, desde: new Date().toISOString() } } });
+  await auditar(req, 'desconectar_whatsapp', row.id, { slug: row.slug });
+  res.json({ ok: true, estado: r });
+}));
+
 router.post('/tenants/:id/migrar', h(async (req, res) => {
   const t = await tenantVivo(req.params.id);
   try {

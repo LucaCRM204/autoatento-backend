@@ -43,7 +43,7 @@ const EVENTOS = {
     `Un gerente pidió que revises este lead.${p.instruccion ? ` Su instrucción: "${p.instruccion}"` : ' Analizalo y hacé lo que haga falta para que avance.'}`,
 };
 
-const ETIQUETAS_INFO = { horarios: 'Horarios', precios: 'Precios', productos: 'Productos y servicios', otros: 'Otros datos' };
+const ETIQUETAS_INFO = { productos: 'Qué vende', precios: 'Precios', horarios: 'Horarios', zona: 'Zona y dirección', faq: 'Preguntas frecuentes', otros: 'Otros datos' };
 /** config.info_negocio ({ horarios, precios, productos, otros }) como texto para el prompt. */
 function textoInfoNegocio(info) {
   if (!info || typeof info !== 'object') return '';

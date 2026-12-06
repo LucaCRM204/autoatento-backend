@@ -32,6 +32,7 @@ const CONFIG_KEYS = [
   'timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url',
   'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
   'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos', 'meta',
+  'bot_horario', 'wa_estado',
   ...SECRET_KEYS,
 ];
 const BRANDING_KEYS = ['nombre', 'logo_url', 'favicon_url', 'color_primario'];
@@ -217,6 +218,15 @@ function validarValorConfig(k, v) {
       if (v.page_id !== undefined && v.page_id !== null && !/^\d{5,25}$/.test(String(v.page_id))) fail('El Page ID son solo números (lo ves en la página de Facebook > Información)');
       for (const k2 of Object.keys(v)) if (!['activo', 'page_id', 'page_name', 'conectado_at'].includes(k2)) fail(`meta: clave desconocida ${k2}`);
       break;
+    case 'bot_horario': // Horario de atención del bot: { dias: [0..6], desde: 'HH:MM', hasta: 'HH:MM' }
+      if (typeof v !== 'object' || Array.isArray(v)) fail('bot_horario tiene que ser { dias, desde, hasta }');
+      if (!Array.isArray(v.dias) || v.dias.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) fail('Días de atención inválidos');
+      for (const h of [v.desde, v.hasta]) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(h))) fail('El horario va como HH:MM (por ejemplo 09:00)');
+      if (v.desde >= v.hasta) fail('La hora de cierre tiene que ser después de la de apertura');
+      break;
+    case 'wa_estado': // Último estado que informó el bot de PymeAtenta: { estado, telefono, desde }
+      if (typeof v !== 'object' || Array.isArray(v)) fail('wa_estado tiene que ser un objeto');
+      break;
     case 'meta_page_token':
       if (typeof v !== 'string' || v.trim().length < 20 || /\s/.test(v.trim())) fail('El token de la página no parece válido');
       break;
@@ -257,7 +267,7 @@ function validarValorConfig(k, v) {
     case 'info_negocio': {
       if (!v || typeof v !== 'object' || Array.isArray(v)) fail('info_negocio tiene que ser un objeto');
       for (const [ik, iv] of Object.entries(v)) {
-        if (!['horarios', 'precios', 'productos', 'otros'].includes(ik)) fail(`info_negocio.${ik}: campo desconocido`);
+        if (!require('../rubros/entrenamiento').CAMPOS.includes(ik)) fail(`info_negocio.${ik}: campo desconocido`);
         if (typeof iv !== 'string' || iv.length > 4000) fail(`info_negocio.${ik}: texto de hasta 4000 caracteres`);
       }
       break;
@@ -350,7 +360,9 @@ async function crearTenant(opts) {
   const rubro = opts.rubro || opts.config?.rubro;
   if (rubro) {
     if (!rubros.RUBROS[rubro]) fail(`Rubro inválido (${Object.keys(rubros.RUBROS).join(', ')})`);
-    opts = { ...opts, config: { ...(opts.config || {}), rubro }, modulos: { ...rubros.modulosRubro(rubro), ...(opts.modulos || {}) } };
+    // Entrenamiento del bot: arranca con la plantilla del rubro (el dueño la completa)
+    const infoNegocio = opts.config?.info_negocio || require('../rubros/entrenamiento').plantilla(rubro);
+    opts = { ...opts, config: { ...(opts.config || {}), rubro, info_negocio: infoNegocio }, modulos: { ...rubros.modulosRubro(rubro), ...(opts.modulos || {}) } };
   }
   if (!opts.nombre) fail('Falta el nombre');
   if (opts.plan && !PLANES.includes(opts.plan)) fail(`Plan inválido (${PLANES.join(', ')})`);

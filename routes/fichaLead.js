@@ -143,7 +143,7 @@ router.get('/:id/ficha', authenticateToken, async (req, res) => {
       eventos,
       notas,
       recordatorios: recordatorios.map((r) => ({ ...r, completado: !!r.completado })),
-      mensajes,
+      mensajes: require('../services/waBot').conLinks(req, mensajes),
     });
   } catch (e) {
     console.error('[ficha]', e);

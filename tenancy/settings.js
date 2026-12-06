@@ -49,12 +49,20 @@ function puedeUsarBotGlobal(t = currentTenant()) {
   return !t.config?.rubro;
 }
 
-function waBot() {
-  const global = puedeUsarBotGlobal();
-  return {
-    url: String(tenantConfig('wa_bot_url', global ? 'WA_BOT_URL' : null, '') || '').replace(/\/$/, ''),
-    key: tenantSecret('wa_bot_key', global ? 'WA_BOT_KEY' : null, '') || '',
-  };
+/**
+ * Bot de WhatsApp del tenant, en este orden:
+ *   1. bot propio del tenant (config.wa_bot_url / wa_bot_key)          tipo 'propio'
+ *   2. bot global viejo (WA_BOT_URL / WA_BOT_KEY, ver puedeUsarBotGlobal) tipo 'propio'
+ *   3. bot de PymeAtenta, multi-cliente (PYMEATENTA_BOT_URL + PYMEATENTA_BOT_SECRET):
+ *      url = <PYMEATENTA_BOT_URL>/t/<slug>                              tipo 'pymeatenta'
+ */
+function waBot(t = currentTenant()) {
+  const global = puedeUsarBotGlobal(t);
+  const url = String(tenantConfig('wa_bot_url', global ? 'WA_BOT_URL' : null, '') || '').replace(/\/$/, '');
+  if (url) return { url, key: tenantSecret('wa_bot_key', global ? 'WA_BOT_KEY' : null, '') || '', tipo: 'propio' };
+  const base = String(process.env.PYMEATENTA_BOT_URL || '').replace(/\/$/, '');
+  if (base && t) return { url: `${base}/t/${t.slug}`, key: process.env.PYMEATENTA_BOT_SECRET || '', tipo: 'pymeatenta', base };
+  return { url: '', key: '', tipo: null };
 }
 
 // ---------- Marcas del tenant ----------

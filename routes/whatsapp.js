@@ -17,6 +17,7 @@ const pool = require('../db');
 const { authenticateToken } = require('../middleware/auth');
 
 const { waBot } = require('../tenancy/settings');
+const wa = require('../services/waBot');
 
 const router = express.Router();
 
@@ -78,6 +79,21 @@ async function charlaDelLead(lead) {
  */
 router.get('/estado', authenticateToken, async (req, res) => {
   try {
+    if (wa.usaBotPymeatenta()) {
+      // Bot de PymeAtenta: un número por tenant, el estado lo da el bot
+      const e = await wa.estadoConexion();
+      const resumen = !e.alcanzable ? 'sin_respuesta'
+        : e.estado === 'conectado' ? 'conectado'
+          : e.estado === 'esperando_qr' ? 'esperando_qr'
+            : e.registrado ? 'desconectado' : 'sin_configurar';
+      res.set('Cache-Control', 'no-store');
+      return res.json({
+        ok: true, resumen, conectadas: e.estado === 'conectado' ? 1 : 0, total: e.registrado ? 1 : 0, falta_key: false, bot: 'pymeatenta',
+        ...(['owner', 'dueño', 'director', 'gerente'].includes(req.user.role)
+          ? { sesiones: e.registrado ? [{ nombre: 'Bot de WhatsApp', telefono: e.telefono, estado: e.estado, bot_activo: true, actualizado: e.desde }] : [] }
+          : {}),
+      });
+    }
     const e = await require('../superadmin/uso').estadoBot();
     const conectadas = (e.sesiones || []).filter((x) => /^(connected|conectad|open|ready)/i.test(String(x.status || ''))).length;
     let resumen;
@@ -105,6 +121,29 @@ router.get('/estado', authenticateToken, async (req, res) => {
   }
 });
 
+/**
+ * GET /api/t/<slug>/whatsapp/media/:token — foto, audio o documento de un chat.
+ * Sin login: el token (160 bits al azar) es el permiso, como los links de WhatsApp.
+ */
+router.get('/media/:token', async (req, res) => {
+  try {
+    if (!/^[a-f0-9]{40}$/.test(req.params.token)) return res.status(404).end();
+    const [[m]] = await pool.execute('SELECT mime, nombre, datos FROM wa_media WHERE token = ?', [req.params.token]);
+    if (!m) return res.status(404).end();
+    res.set('Content-Type', m.mime);
+    res.set('Cache-Control', 'private, max-age=86400');
+    res.set('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.set('X-Content-Type-Options', 'nosniff');
+    if (!/^(image|audio|video)\//.test(m.mime)) {
+      res.set('Content-Disposition', `attachment; filename="${String(m.nombre || 'archivo').replace(/[^\w.\- ]/g, '_')}"`);
+    }
+    res.send(m.datos);
+  } catch (e) {
+    console.error('[whatsapp] media:', e.message);
+    res.status(500).end();
+  }
+});
+
 router.get('/leads/:leadId', authenticateToken, async (req, res) => {
   try {
     const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
@@ -127,8 +166,10 @@ router.get('/leads/:leadId', authenticateToken, async (req, res) => {
         origen: conv.origen,
         vendorTakeover: !!conv.vendor_takeover,
         leadSent: !!conv.lead_sent,
+        pausaMotivo: conv.pausa_motivo || null,
+        baja: !!conv.baja,
       },
-      messages: rows.reverse(),
+      messages: wa.conLinks(req, rows.reverse()),
     });
   } catch (e) {
     console.error('[whatsapp] GET charla:', e);
@@ -140,6 +181,7 @@ async function enviarPorBot(req, res, extra) {
   const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
   if (error) return responderError(res, error);
   const bot = waBot();
+  if (bot.tipo === 'pymeatenta') return enviarPorBotPymeatenta(req, res, lead, extra);
   if (!bot.url || !bot.key) return res.status(500).json({ ok: false, error: 'El bot de WhatsApp no está configurado para esta cuenta (wa_bot_url / wa_bot_key)' });
 
   const { phone, session } = await charlaDelLead(lead);
@@ -160,6 +202,32 @@ async function enviarPorBot(req, res, extra) {
     const msg = e.response?.data?.error || 'El bot de WhatsApp no respondió';
     console.error('[whatsapp] enviar:', msg);
     res.status(e.response?.status === 409 ? 409 : 502).json({ ok: false, error: msg });
+  }
+}
+
+/**
+ * Vendedor que escribe desde la ficha, por el bot de PymeAtenta (el número del negocio).
+ * Para cuidar el número: solo a clientes que ya escribieron y que no pidieron la baja.
+ * Al escribir el vendedor, el bot se calla en esa charla.
+ */
+async function enviarPorBotPymeatenta(req, res, lead, extra) {
+  const { phone, conv } = await charlaDelLead(lead);
+  const destino = phone || telefonoWhatsApp(lead.telefono);
+  if (conv?.baja) return res.status(409).json({ ok: false, error: 'Este cliente pidió que no le escriban más por WhatsApp' });
+  if (!(await wa.escribioAlguna(destino))) {
+    return res.status(409).json({ ok: false, error: 'Este cliente todavía no escribió a tu WhatsApp. Para cuidar el número, el primer mensaje lo tiene que mandar él.' });
+  }
+  try {
+    const r = await wa.llamarBot('post', '/enviar', { telefono: destino, texto: extra.texto || '', imagen: extra.imagen || null }, { timeout: 30000 });
+    await wa.guardarMensaje({
+      telefono: destino, direccion: 'out', enviadoPor: 'vendedor', texto: extra.texto || null, waId: r.wa_id,
+      media: extra.imagen ? { tipo: 'image', mime: extra.imagen.mimetype, base64: extra.imagen.base64 } : null,
+    });
+    await wa.pausar(destino, 'vendedor');
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[whatsapp] enviar (bot PymeAtenta):', e.message);
+    res.status(e.status === 409 ? 409 : 502).json({ ok: false, error: e.message });
   }
 }
 
@@ -188,7 +256,8 @@ router.post('/leads/:leadId/takeover', authenticateToken, async (req, res) => {
     const { conv } = await charlaDelLead(lead);
     if (!conv) return res.status(404).json({ ok: false, error: 'Este lead no tiene charla con el bot' });
     const activo = req.body?.vendedor !== false;
-    await pool.execute('UPDATE wa_conversations SET vendor_takeover = ? WHERE phone = ?', [activo ? 1 : 0, conv.phone]);
+    if (!activo && conv.baja) return res.status(409).json({ ok: false, error: 'Este cliente pidió que no le escriban más: el bot no lo va a atender' });
+    await pool.execute('UPDATE wa_conversations SET vendor_takeover = ?, pausa_motivo = ? WHERE phone = ?', [activo ? 1 : 0, activo ? 'vendedor' : null, conv.phone]);
     res.json({ ok: true, vendorTakeover: activo });
   } catch (e) {
     console.error('[whatsapp] takeover:', e);
