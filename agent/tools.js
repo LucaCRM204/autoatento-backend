@@ -25,11 +25,11 @@ const agentState = require('./state');
 // tenancy/settings.waBot). Ver src/routes/agent.js del bot.
 
 // Estados del embudo del tenant (rubros/index.js + config.crm.etapas).
-// El agente puede mover a cualquiera salvo las "bloqueadas" (rechazado_supervisor).
+// El agente puede mover a cualquier etapa del rubro.
 const ESTADOS_AGENTE = () => etapasTenant('abierta', 'ganada', 'perdida', 'invalida');
 const ESTADOS_TODOS = () => etapasTenant();
-/** Cerrados: ganada, perdida, inválida y bloqueada (siempre incluye los de sistema). */
-const ESTADOS_CERRADOS_TENANT = () => [...new Set(['vendido', 'perdido', 'rechazado_supervisor', ...etapasTenant('ganada', 'perdida', 'invalida', 'bloqueada')])];
+/** Cerrados: ganada, perdida e inválida (siempre incluye los de sistema). */
+const ESTADOS_CERRADOS_TENANT = () => [...new Set(['vendido', 'perdido', ...etapasTenant('ganada', 'perdida', 'invalida')])];
 
 // Multi-tenant: ctx resuelve todo contra el tenant del contexto actual.
 // Se mantiene la forma ctx.pool / ctx.io / ctx.agentUser para no tocar cada herramienta.
@@ -93,7 +93,7 @@ const TOOLS = [
   {
     name: 'get_lead',
     readOnly: true,
-    description: 'Devuelve un lead con todo su contexto: datos, vendedor asignado, historial de cambios, notas internas, llamadas, recordatorios pendientes, últimos mensajes de WhatsApp y cotizaciones.',
+    description: 'Devuelve un lead con todo su contexto: datos, vendedor asignado, historial de cambios, notas internas, recordatorios pendientes, últimos mensajes de WhatsApp y cotizaciones.',
     input_schema: {
       type: 'object',
       properties: { lead_id: { type: 'integer' } },
@@ -108,8 +108,6 @@ const TOOLS = [
         'SELECT field_name, old_value, new_value, user_name, created_at FROM lead_history WHERE lead_id = ? ORDER BY id DESC LIMIT 25', [lead_id]);
       const [notas] = await p.execute(
         'SELECT texto, usuario, timestamp FROM notas_internas WHERE lead_id = ? ORDER BY id DESC LIMIT 15', [lead_id]);
-      const [llamadas] = await p.execute(
-        'SELECT c.resultado, c.duracion_segundos, c.notas, c.created_at, u.name AS usuario FROM call_logs c LEFT JOIN users u ON u.id = c.user_id WHERE c.lead_id = ? ORDER BY c.id DESC LIMIT 15', [lead_id]);
       const [recordatorios] = await p.execute(
         'SELECT id, fecha, hora, descripcion FROM recordatorios WHERE lead_id = ? AND completado = 0 ORDER BY fecha, hora LIMIT 10', [lead_id]);
       const [cotizaciones] = await p.execute(
@@ -135,7 +133,6 @@ const TOOLS = [
         },
         historial: historial.map((h) => ({ ...h, old_value: cut(h.old_value, 120), new_value: cut(h.new_value, 120) })),
         notas_internas: notas.map((n) => ({ ...n, texto: cut(n.texto, 400) })),
-        llamadas,
         recordatorios_pendientes: recordatorios,
         whatsapp_ultimos: whatsapp, // sent_by: cliente | bot | vendedor (desde el celular) | agente
         cotizaciones,
@@ -154,7 +151,7 @@ const TOOLS = [
       properties: {
         telefono: { type: 'string', description: 'Se compara por los últimos 8 dígitos' },
         nombre: { type: 'string' },
-        get estado() { return { type: 'string', enum: [...new Set([...ESTADOS_TODOS(), 'rechazado_supervisor'])] }; },
+        get estado() { return { type: 'string', enum: ESTADOS_TODOS() }; },
         assigned_to: { type: 'integer' },
         excluir_lead_id: { type: 'integer' },
         limit: { type: 'integer', minimum: 1, maximum: 25 },
@@ -199,7 +196,7 @@ const TOOLS = [
       }
       const [rows] = await ctx.pool.execute(
         `SELECT u.id, u.name, u.reportsTo, s.name AS supervisor,
-                (SELECT COUNT(*) FROM leads l WHERE l.assigned_to = u.id AND l.estado NOT IN ('vendido','perdido','numero_invalido','rechazado_supervisor')) AS leads_abiertos,
+                (SELECT COUNT(*) FROM leads l WHERE l.assigned_to = u.id AND l.estado NOT IN ('vendido','perdido','numero_invalido')) AS leads_abiertos,
                 (SELECT COUNT(*) FROM leads l WHERE l.assigned_to = u.id AND l.assigned_at >= CURDATE()) AS leads_hoy,
                 (SELECT COUNT(*) FROM user_sessions us WHERE us.user_id = u.id AND us.date = CURDATE()) > 0 AS conectado_hoy
            FROM users u LEFT JOIN users s ON s.id = u.reportsTo
@@ -311,7 +308,6 @@ const TOOLS = [
       if (!ESTADOS_AGENTE().includes(estado)) fail(`Estado inválido: ${estado}`);
       const lead = await getLeadRow(lead_id);
       if (!lead) fail(`No existe el lead #${lead_id}`);
-      if (lead.estado === 'rechazado_supervisor') fail('El lead está rechazado por supervisor: solo lo cambia un gerente');
       if (lead.estado === estado) return { ok: true, sin_cambios: true };
       await ctx.pool.execute('UPDATE leads SET estado = ?, last_status_change = NOW() WHERE id = ?', [estado, lead_id]);
       await logHistory(lead_id, 'Estado', lead.estado, estado);

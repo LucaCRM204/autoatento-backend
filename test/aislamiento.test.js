@@ -515,7 +515,7 @@ describe('permisos sobre leads según la jerarquía', () => {
     assert.ok(ids.includes(deV1.id) && ids.includes(deV2.id));
   });
 
-  it('lead ajeno: GET, PUT, historial, notas, recordatorios y llamadas -> 403', async () => {
+  it('lead ajeno: GET, PUT, historial, notas y recordatorios -> 403', async () => {
     const id = deV2.id;
     assert.equal((await comoV1(api().get(`/api/leads/${id}`))).status, 403);
     assert.equal((await comoV1(api().put(`/api/leads/${id}`)).send({ estado: 'contactado' })).status, 403);
@@ -525,11 +525,19 @@ describe('permisos sobre leads según la jerarquía', () => {
     assert.equal((await comoV1(api().post(`/api/notas/leads/${id}/notas`)).send({ texto: 'x' })).status, 403);
     assert.equal((await comoV1(api().get(`/api/recordatorios/leads/${id}/recordatorios`))).status, 403);
     assert.equal((await comoV1(api().post('/api/recordatorios/recordatorios')).send({ leadId: id, fecha: '2030-01-01', hora: '10:00', descripcion: 'x' })).status, 403);
-    assert.equal((await comoV1(api().get(`/api/calls/${id}`))).status, 403);
+    // El módulo de llamadas se retiró: la API ya no existe
+    assert.equal((await comoV1(api().get(`/api/calls/${id}`))).status, 404);
     // el suyo sí
     assert.equal((await comoV1(api().get(`/api/leads/${deV1.id}`))).status, 200);
     assert.equal((await comoV1(api().put(`/api/leads/${deV1.id}`)).send({ estado: 'contactado' })).status, 200);
     assert.equal((await comoV1(api().get(`/api/notas/leads/${deV1.id}/notas`))).status, 200);
+  });
+
+  it('"Rechazado por supervisor" ya no existe: ni en la config ni como etapa', async () => {
+    const cfg = await api().get('/api/public/tenant').query({ host: `${A.slug}.localhost` });
+    assert.ok(!cfg.body.crm.etapas.some((e) => e.key === 'rechazado_supervisor' || e.tipo === 'bloqueada'));
+    const r = await comoV1(api().put(`/api/leads/${deV1.id}`)).send({ estado: 'rechazado_supervisor' });
+    assert.equal(r.status, 400);
   });
 
   it('cambiar de etapa guarda la fecha del cambio (last_status_change)', async () => {

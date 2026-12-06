@@ -8,7 +8,7 @@
  *
  *   lead.created     -> lead con id mayor al último visto
  *   lead.no_contesta -> cambio de estado a no_contesta_N (hecho por personas)
- *   lead.sla_nuevo   -> asignado hace > SLA y sin llamadas ni notas (nivel 1,
+ *   lead.sla_nuevo   -> asignado hace > SLA y sin notas ni WhatsApp (nivel 1,
  *                       aviso); si sigue igual 2×SLA después del aviso
  *                       (nivel 2: propone reasignar)
  *   lead.estancado   -> etapa abierta en curso del rubro (en concesionaria:
@@ -17,7 +17,7 @@
  *   lead.respondio   -> el cliente contestó un seguimiento del agente
  * Además (sin IA, aunque el agente esté apagado): cuando vence un
  * recordatorio, le deja una alerta ⏰ al vendedor del lead.
- * "Actividad" incluye llamadas, notas y WhatsApp escrito por el vendedor.
+ * "Actividad" incluye notas y WhatsApp escrito por el vendedor.
  * Los dos últimos solo se detectan en horario comercial.
  */
 const config = require('./config');
@@ -121,7 +121,6 @@ async function scanSLA(cfg) {
       WHERE l.estado = 'nuevo' AND l.assigned_to IS NOT NULL
         AND l.assigned_at < NOW() - INTERVAL ? MINUTE
         AND l.assigned_at > NOW() - INTERVAL 3 DAY
-        AND NOT EXISTS (SELECT 1 FROM call_logs c WHERE c.lead_id = l.id AND c.created_at >= l.assigned_at)
         AND NOT EXISTS (SELECT 1 FROM notas_internas n WHERE n.lead_id = l.id AND n.user_id <> ? AND n.timestamp >= l.assigned_at)
         AND NOT EXISTS (SELECT 1 FROM wa_messages w WHERE w.lead_id = l.id AND w.direction = 'out' AND w.sent_by = 'vendedor' AND w.created_at >= l.assigned_at)
       ORDER BY l.assigned_at LIMIT 50`, [sla, agentUserId()]);
@@ -156,9 +155,8 @@ async function scanEstancados(cfg) {
         AND l.updated_at > NOW() - INTERVAL 45 DAY
         AND NOT EXISTS (SELECT 1 FROM recordatorios r WHERE r.lead_id = l.id AND r.completado = 0 AND r.fecha >= CURDATE())
         AND NOT EXISTS (SELECT 1 FROM notas_internas n WHERE n.lead_id = l.id AND n.timestamp > NOW() - INTERVAL ? DAY)
-        AND NOT EXISTS (SELECT 1 FROM call_logs c WHERE c.lead_id = l.id AND c.created_at > NOW() - INTERVAL ? DAY)
         AND NOT EXISTS (SELECT 1 FROM wa_messages w WHERE w.lead_id = l.id AND w.created_at > NOW() - INTERVAL ? DAY)
-      ORDER BY l.updated_at DESC LIMIT 20`, [enCurso, d, d, d, d]);
+      ORDER BY l.updated_at DESC LIMIT 20`, [enCurso, d, d, d]);
   let n = 0;
   for (const l of rows) {
     if (await enqueue('lead.estancado', l.id, { estado: l.estado, dias: d }, `estancado:${l.id}:${l.semana}`)) n++;

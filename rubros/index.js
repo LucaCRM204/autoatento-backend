@@ -16,8 +16,7 @@
  *   nuevo    -> donde entra todo lead
  *   vendido  -> venta / cierre ganado (reportes, ranking, metas)
  *   perdido  -> cierre perdido
- * Opcionales con lógica propia: numero_invalido, rechazado_supervisor
- * (protegido), rellamado (destino de las reasignaciones masivas) y
+ * Opcionales con lógica propia: numero_invalido, rellamado (destino de las reasignaciones masivas) y
  * no_contesta_1..3 (el agente IA programa rellamados).
  *
  * Colores: nombres de una paleta fija (ver COLORES), el front los traduce a
@@ -26,7 +25,9 @@
 
 const COLORES = ['gris', 'azul', 'celeste', 'turquesa', 'verde', 'lima', 'amarillo', 'ambar', 'naranja', 'rojo', 'rosa', 'violeta', 'indigo', 'marron', 'negro'];
 
-const TIPOS_ETAPA = ['abierta', 'ganada', 'perdida', 'invalida', 'bloqueada'];
+const TIPOS_ETAPA = ['abierta', 'ganada', 'perdida', 'invalida'];
+/** Etapas que ya no existen (eran del scoring). Se filtran aunque el tenant las tenga guardadas. */
+const ETAPAS_RETIRADAS = ['rechazado_supervisor'];
 const ETAPAS_SISTEMA = { nuevo: 'abierta', vendido: 'ganada', perdido: 'perdida' };
 const TIPOS_CAMPO = ['texto', 'texto_largo', 'numero', 'moneda', 'fecha', 'select', 'si_no', 'telefono', 'email'];
 /** Columnas existentes de leads que un campo puede usar (el resto va a leads.campos JSON). */
@@ -76,7 +77,6 @@ const RUBROS = {
       { key: 'no_contesta_2', label: 'No contesta 2', color: 'naranja', tipo: 'abierta' },
       { key: 'no_contesta_3', label: 'No contesta 3', color: 'rojo', tipo: 'abierta' },
       { key: 'rellamado', label: 'Rellamado', color: 'naranja', tipo: 'abierta' },
-      { key: 'rechazado_supervisor', label: 'Rechazado por Supervisor', color: 'marron', tipo: 'bloqueada' },
     ],
     campos: [
       { key: 'modelo', label: 'Modelo', tipo: 'texto', columna: 'modelo', requerido: true, en_lista: true, placeholder: 'Ej: Cronos Drive 1.3' },
@@ -329,6 +329,7 @@ function configCrm(tenantConfig = {}) {
     out[s] = propia[s] !== undefined ? propia[s] : base[s];
   }
   // vocabulario y roles: se completan con la plantilla si el tenant guardó solo algunas claves
+  out.etapas = (out.etapas || []).filter((e) => !ETAPAS_RETIRADAS.includes(e.key) && e.tipo !== 'bloqueada');
   out.vocabulario = { ...base.vocabulario, ...(propia.vocabulario || {}) };
   out.roles = { ...base.roles, ...(propia.roles || {}) };
   out.personalizado = SECCIONES.filter((s) => propia[s] !== undefined);
@@ -376,7 +377,7 @@ const lista = (v, nombre, max) => {
 const VALIDAR = {
   etapas(v) {
     lista(v, 'etapas', 30);
-    const out = v.map((e) => ({
+    const out = v.filter((e) => !ETAPAS_RETIRADAS.includes(String(e && e.key)) && e.tipo !== 'bloqueada').map((e) => ({
       key: String(e.key || ''),
       label: texto(e.label, 40, `etapa ${e.key}`),
       color: color(e.color, `etapa ${e.key}`),

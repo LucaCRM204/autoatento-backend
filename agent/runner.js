@@ -31,8 +31,8 @@ const EVENTOS = {
     `Entró un lead nuevo${p.fuente ? ` por ${p.fuente}` : ''}. Revisalo: ¿es duplicado de otro lead reciente (buscá por teléfono)? ¿El vendedor asignado está activo? ¿Faltan datos clave (${datosClave()})? Dejale al vendedor una nota corta con el contexto útil y el primer paso concreto.`,
   'lead.sla_nuevo': (p) =>
     p.nivel === 2
-      ? `El lead sigue en "nuevo" ${p.minutos} minutos después de asignado, sin llamadas ni notas, y el vendedor ya fue avisado. Proponé reasignarlo a un vendedor activo del mismo equipo con poca carga y que se haya conectado hoy, y avisale al supervisor del vendedor actual.`
-      : `El lead lleva ${p.minutos} minutos en "nuevo" sin llamadas ni notas del vendedor. Avisale al vendedor con un mensaje corto y directo para que lo contacte ya.`,
+      ? `El lead sigue en "nuevo" ${p.minutos} minutos después de asignado, sin notas ni WhatsApp del vendedor, y el vendedor ya fue avisado. Proponé reasignarlo a un vendedor activo del mismo equipo con poca carga y que se haya conectado hoy, y avisale al supervisor del vendedor actual.`
+      : `El lead lleva ${p.minutos} minutos en "nuevo" sin notas ni WhatsApp del vendedor. Avisale al vendedor con un mensaje corto y directo para que lo contacte ya.`,
   'lead.no_contesta': (p) =>
     `El vendedor marcó el lead como "${p.estado}". Programá un recordatorio de rellamado en otra franja horaria (si antes se llamó a la mañana, a la tarde, y al revés).${p.estado !== 'no_contesta_1' ? ' Si el lead tiene charla de WhatsApp, proponé además un mensaje corto de seguimiento con send_whatsapp retomando lo que había consultado. No lo des por perdido.' : ''}`,
   'lead.respondio': (p) =>
@@ -62,7 +62,7 @@ async function systemPrompt() {
   const empresa = tenantNombre(currentTenant());
   const conPlanes = tools.has('list_planes') && !!currentTenant()?.modulos?.presupuestos;
   const precios = conPlanes ? 'usá list_planes' : 'no los des: que los confirme el vendedor';
-  const etapas = (crm.etapas || []).filter((e) => e.tipo !== 'bloqueada').map((e) => `${e.key} (${e.label})`).join(', ');
+  const etapas = (crm.etapas || []).map((e) => `${e.key} (${e.label})`).join(', ');
   const contextoRubro = completar(crm.prompt_agente || '', { empresa, item: crm.vocabulario?.item || '', pais });
   const infoNegocio = textoInfoNegocio(tenantConfig('info_negocio', null, null));
   return `Sos el agente operativo del CRM de ${empresa}, ${crm.negocio || 'una empresa'} de ${pais}. No conversás con clientes (eso lo hacen el bot y los vendedores): trabajás para el equipo comercial y, como mucho, mandás seguimientos puntuales por WhatsApp. Tu objetivo es que ningún lead se enfríe por falta de seguimiento.${contextoRubro ? `
@@ -74,7 +74,7 @@ ${infoNegocio}` : ''}
 
 Ahora es ${ahora.iso} (hora local). Horario comercial: ${cfg.horario_inicio}:00 a ${cfg.horario_fin}:00. Nunca programes recordatorios fuera de ese horario ni en domingo.
 
-Estados posibles: ${etapas}. "rechazado_supervisor" no lo tocás nunca.
+Estados posibles: ${etapas}.
 
 Reglas:
 - Actuás solo con las herramientas. ${aprob}${cfg.mode !== 'shadow' && cfg.whatsapp_automatico ? ' Los WhatsApp a clientes salen directo, sin revisión: escribilos con cuidado.' : ' Los WhatsApp a clientes pasan por aprobación.'}
@@ -84,7 +84,7 @@ Reglas:
 - Notas y alertas en español rioplatense, cortas, concretas y accionables. Nada de saludos ni relleno.
 - No inventes precios ni promociones: si los necesitás, ${precios}.
 - No marques un lead como perdido o vendido por tu cuenta, salvo que un gerente lo pida en una instrucción manual.
-- No reasignes si el vendedor actual tuvo actividad en el lead en las últimas horas (llamadas, notas o WhatsApp con sent_by "vendedor").
+- No reasignes si el vendedor actual tuvo actividad en el lead en las últimas horas (notas o WhatsApp con sent_by "vendedor").
 - send_whatsapp: solo si el lead ya chateó por WhatsApp, máximo uno por análisis, 2-3 líneas, tono natural de ${empresa}, retomando lo que consultó. Sin precios inventados (${precios}), sin firmar como una persona y, si te preguntan, no digas que sos humano.
 - Siempre terminá llamando a finish con un resumen de una o dos oraciones.${cfg.instrucciones_extra ? `\n\nInstrucciones del dueño:\n${cfg.instrucciones_extra}` : ''}`;
 }

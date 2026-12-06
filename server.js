@@ -121,11 +121,10 @@ app.use('/api/leads', leadsRouter);
 app.use('/api/presupuestos', requireModulo('presupuestos'), require('./routes/presupuestos'));
 app.use('/api/webhooks', require('./routes/webhooks')); // whatsapp-bot y zapier-formularios (emiten sockets internamente)
 app.use('/api/activity', activityRouter);
-// calls, metas y users no tenían auth: ahora piden token (el front ya lo manda)
+// metas y users no tenían auth: ahora piden token (el front ya lo manda)
 app.use('/api/metas', requireModulo('metas'), authenticateToken, metasRouter(pool));
 app.use('/api/ranking', requireModulo('ranking'), authenticateToken, require('./routes/ranking'));
 app.use('/api/distribution', require('./routes/distribution'));
-app.use('/api/calls', authenticateToken, require('./routes/calls'));
 app.use('/api/notas', require('./routes/notas'));
 app.use('/api/recordatorios', require('./routes/recordatorios'));
 app.use('/api/cotizaciones', require('./routes/cotizaciones'));

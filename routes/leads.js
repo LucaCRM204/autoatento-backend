@@ -3,7 +3,6 @@
  * ROUTES/LEADS.JS - PYMEATENTA (multi-rubro)
  * ============================================
  * FEATURES:
- * - Estados protegidos (rechazado_supervisor)
  * - Asignación directa por round-robin / distribución ponderada
  * - Sistema de aceptación en tiempo real (10 min, ver socket-server.js)
  * - Etapas, campos personalizados (leads.campos) y etiquetas según el rubro del tenant (rubros/)
@@ -41,33 +40,6 @@ try {
   socketFunctions = require('../socket-server');
 } catch (e) {
   console.log('Socket server not loaded yet');
-}
-
-// ============================================
-// ESTADOS PROTEGIDOS
-// ============================================
-const ESTADOS_PROTEGIDOS = ['rechazado_supervisor'];
-
-function validarCambioEstadoLead(estadoActual, nuevoEstado, role, esAutomatico = false) {
-  const ROLES_SUPER = ['owner', 'gerente', 'director'];
-
-  if (ESTADOS_PROTEGIDOS.includes(estadoActual)) {
-    if (!ROLES_SUPER.includes(role)) {
-      return {
-        permitido: false,
-        error: `El estado "${estadoActual}" es final y solo puede ser modificado por el Owner, Director o Gerente.`
-      };
-    }
-  }
-
-  if (ESTADOS_PROTEGIDOS.includes(nuevoEstado) && !esAutomatico) {
-    return {
-      permitido: false,
-      error: `No se puede cambiar manualmente a "${nuevoEstado}". Este estado solo se asigna automáticamente.`
-    };
-  }
-
-  return { permitido: true };
 }
 
 // Utilidad para mapear
@@ -408,12 +380,6 @@ router.post('/', authenticateToken, async (req, res) => {
     const marca = req.body.marca ? normMarca(req.body.marca) : marcaDefault();
     if (req.body.marca && !marcaPermitida(req.body.marca)) {
       return res.status(400).json({ error: 'Marca inválida' });
-    }
-
-    if (ESTADOS_PROTEGIDOS.includes(estado)) {
-      return res.status(400).json({
-        error: `No se puede crear un lead con estado "${estado}".`
-      });
     }
 
     // Determinar vendedor asignado
@@ -770,26 +736,6 @@ router.put('/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'No tenés acceso a este lead' });
     }
 
-    // Validar estados protegidos
-    if (updates.estado && updates.estado !== leadActual.estado) {
-      const validacion = validarCambioEstadoLead(
-        leadActual.estado,
-        updates.estado,
-        req.user.role,
-        false
-      );
-
-      if (!validacion.permitido) {
-        return res.status(403).json({ error: validacion.error });
-      }
-    }
-
-    if (ESTADOS_PROTEGIDOS.includes(leadActual.estado) && !['owner', 'gerente', 'director'].includes(req.user.role)) {
-      return res.status(403).json({
-        error: `Este lead está en estado "${leadActual.estado}" y no puede ser modificado.`
-      });
-    }
-
     const allowedFields = [
       'nombre', 'telefono', 'modelo', 'marca', 'formaPago', 'estado', 'etiqueta',
       'fuente', 'notas', 'assigned_to', 'vendedor', 'infoUsado', 'entrega', 'fecha'
@@ -945,62 +891,6 @@ router.put('/:id', authenticateToken, async (req, res) => {
   }
 });
 
-// POST reactivar lead (solo owner)
-router.post('/:id/reactivar', authenticateToken, async (req, res) => {
-  const { id } = req.params;
-  const { role } = req.user;
-  const { nuevo_estado, motivo } = req.body;
-
-  if (role !== 'owner') {
-    return res.status(403).json({ error: 'Solo el Owner puede reactivar leads rechazados' });
-  }
-
-  try {
-    const [leads] = await pool.execute('SELECT * FROM leads WHERE id = ?', [id]);
-
-    if (leads.length === 0) {
-      return res.status(404).json({ error: 'Lead no encontrado' });
-    }
-
-    const lead = leads[0];
-
-    if (!ESTADOS_PROTEGIDOS.includes(lead.estado)) {
-      return res.status(400).json({ error: 'Este lead no está en estado rechazado' });
-    }
-
-    if (!nuevo_estado) {
-      return res.status(400).json({ error: 'Debe especificar el nuevo estado' });
-    }
-
-    if (ESTADOS_PROTEGIDOS.includes(nuevo_estado)) {
-      return res.status(400).json({ error: 'No se puede reactivar a un estado de rechazo' });
-    }
-
-    const timestamp = new Date().toISOString();
-    const notaReactivacion = `\n[${timestamp}] REACTIVADO por Owner desde "${lead.estado}": ${motivo || 'Sin motivo'}`;
-
-    await pool.execute(`
-      UPDATE leads 
-      SET estado = ?, last_status_change = NOW(),
-          notas = CONCAT(IFNULL(notas, ''), ?),
-          updated_at = NOW()
-      WHERE id = ?
-    `, [nuevo_estado, notaReactivacion, id]);
-
-    const [leadActualizado] = await pool.execute('SELECT * FROM leads WHERE id = ?', [id]);
-
-    res.json({
-      ok: true,
-      mensaje: `Lead reactivado a "${nuevo_estado}"`,
-      lead: mapLead(leadActualizado[0])
-    });
-
-  } catch (error) {
-    console.error('Error al reactivar lead:', error);
-    res.status(500).json({ error: 'Error interno del servidor' });
-  }
-});
-
 // DELETE eliminar lead
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
@@ -1009,10 +899,6 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     }
     const lead = await acceso.leadAccesible(req, res, req.params.id);
     if (!lead) return;
-
-    if (ESTADOS_PROTEGIDOS.includes(lead.estado) && req.user.role !== 'owner') {
-      return res.status(403).json({ error: `No se puede eliminar un lead en estado "${lead.estado}".` });
-    }
 
     await pool.execute('DELETE FROM leads WHERE id = ?', [lead.id]);
     console.log(`🗑️ Lead #${lead.id} eliminado por ${req.user.email} (${req.user.role})`);
