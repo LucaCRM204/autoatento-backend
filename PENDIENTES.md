@@ -202,6 +202,11 @@ Este archivo (back `ba255a1`, front `8134b0a`).
   contraseñas). Tenant `demo` creado en producción (concesionaria, 7 leads de ejemplo) y prueba de punta
   a punta 25/25 OK; el tenant de prueba `prueba-inmo-20261206` quedó **suspendido**.
 - **Railway:** `railway.json` migrado a `.railway/railway.ts` (IaC, solo este servicio, sin variables).
+- **Tenants en producción (6/12):** `demo` (concesionaria), `pymeatenta` (servicios, clientes propios de
+  PymeAtenta), `demo-inmo` (inmobiliaria) y `demo-salud` (consultorio), los demos con datos de ejemplo;
+  `prueba-inmo-20261206` suspendido. La landing manda sus leads a `POST /api/public/leads/pymeatenta`
+  (MULTITENANT.md, 16 quater); `CORS_ORIGINS` incluye `https://pymeatenta.vercel.app`.
+- Pendiente de la landing: pedir teléfono o email (hoy no los manda) y agregar el campo oculto `website`.
 - **Test de suspensión intermitente:** falló una vez en una corrida y pasó en las siguientes.
   Probablemente es de timing (`SUSPENSION_WATCH_MS`). Vigilarlo.
 - **Facturación:** el plan sigue siendo informativo y la suspensión por falta de pago es manual.
