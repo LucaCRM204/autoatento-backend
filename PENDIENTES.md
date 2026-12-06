@@ -195,11 +195,13 @@ Este archivo (back `ba255a1`, front `8134b0a`).
 ### Lo que quedó
 - **"Dar de baja usuario" con redistribución automática de leads:** pedido, sin código. Hoy
   existe desactivar o borrar el usuario, pero sus leads no se reparten solos.
-- **Deploy de esta versión** (ver los pasos de abajo). Requiere aplicar las migraciones 006 y 007
-  en producción, con tu aprobación y un backup.
-- **Front en `pymeatenta-app.vercel.app`:** no se creó el proyecto todavía, porque el front nuevo
-  necesita el backend nuevo. Si ese nombre está tomado, Vercel asigna otro: avisar cuál quedó y
-  cargarlo en `APP_URL`.
+- **Deploy (hecho el 6/12/2026, ver `INFORME-DEPLOY.md` en la carpeta de arriba de los repos):**
+  backend y front en producción; front nuevo en https://pymeatenta-app.vercel.app; `APP_URL` y
+  `CORS_ORIGINS` cargadas. Producción no tenía ningún tenant, así que no hubo migraciones para aplicar.
+- **BLOQUEANTE: `TENANT_DB_KEY` de Railway es inválida** (96 caracteres hex = 48 bytes; tiene que
+  ser de 32 bytes = 64 hex). Hasta corregirla no se puede dar de alta ningún tenant en producción.
+  Como no hay tenants, cambiarla no rompe nada. Después: crear el tenant demo y correr la prueba
+  de punta a punta (pasos en el informe).
 - **Test de suspensión intermitente:** falló una vez en una corrida y pasó en las siguientes.
   Probablemente es de timing (`SUSPENSION_WATCH_MS`). Vigilarlo.
 - **Facturación:** el plan sigue siendo informativo y la suspensión por falta de pago es manual.
