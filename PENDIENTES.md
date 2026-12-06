@@ -198,10 +198,10 @@ Este archivo (back `ba255a1`, front `8134b0a`).
 - **Deploy (hecho el 6/12/2026, ver `INFORME-DEPLOY.md` en la carpeta de arriba de los repos):**
   backend y front en producción; front nuevo en https://pymeatenta-app.vercel.app; `APP_URL` y
   `CORS_ORIGINS` cargadas. Producción no tenía ningún tenant, así que no hubo migraciones para aplicar.
-- **BLOQUEANTE: `TENANT_DB_KEY` de Railway es inválida** (96 caracteres hex = 48 bytes; tiene que
-  ser de 32 bytes = 64 hex). Hasta corregirla no se puede dar de alta ningún tenant en producción.
-  Como no hay tenants, cambiarla no rompe nada. Después: crear el tenant demo y correr la prueba
-  de punta a punta (pasos en el informe).
+- **`TENANT_DB_KEY` corregida el 6/12/2026** (64 hex; copia fuera de los repos para el gestor de
+  contraseñas). Tenant `demo` creado en producción (concesionaria, 7 leads de ejemplo) y prueba de punta
+  a punta 25/25 OK; el tenant de prueba `prueba-inmo-20261206` quedó **suspendido**.
+- **Railway:** `railway.json` migrado a `.railway/railway.ts` (IaC, solo este servicio, sin variables).
 - **Test de suspensión intermitente:** falló una vez en una corrida y pasó en las siguientes.
   Probablemente es de timing (`SUSPENSION_WATCH_MS`). Vigilarlo.
 - **Facturación:** el plan sigue siendo informativo y la suspensión por falta de pago es manual.
