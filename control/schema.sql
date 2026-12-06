@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   slug VARCHAR(60) NOT NULL,
   nombre VARCHAR(150) NOT NULL,
   estado ENUM('activo','suspendido','baja') NOT NULL DEFAULT 'activo',
-  plan ENUM('esencial','pro','arm') NOT NULL DEFAULT 'esencial',
+  plan ENUM('esencial','pro','arm','bot','crm','pack') NOT NULL DEFAULT 'esencial',
   db_url_cifrada TEXT NOT NULL,          -- AES-256-GCM con TENANT_DB_KEY
   dominios JSON NULL,                    -- ["crm5alluma.com.ar"]
   modulos JSON NULL,                     -- {"agente_ia": true, ...}
@@ -103,6 +103,29 @@ CREATE TABLE IF NOT EXISTS planes (
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 INSERT IGNORE INTO planes (plan, nombre) VALUES ('esencial', 'Esencial'), ('pro', 'Pro'), ('arm', 'A medida');
+
+-- Planes que se venden (landing): Bot, CRM y Pack. Usuario extra del CRM con precio aparte.
+-- tenants.plan suma 'bot','crm','pack' (los viejos quedan). Idempotente.
+SET @tipo := (SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenants' AND COLUMN_NAME = 'plan');
+SET @sql := IF(@tipo NOT LIKE '%pack%',
+  "ALTER TABLE tenants MODIFY COLUMN plan ENUM('esencial','pro','arm','bot','crm','pack') NOT NULL DEFAULT 'esencial'",
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'planes' AND COLUMN_NAME = 'usuarios_incluidos');
+SET @sql := IF(@c = 0,
+  'ALTER TABLE planes ADD COLUMN usuarios_incluidos INT NULL AFTER ia_respuestas_mes, ADD COLUMN precio_usuario_extra DECIMAL(14,2) NOT NULL DEFAULT 0 AFTER usuarios_incluidos',
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+INSERT IGNORE INTO planes (plan, nombre, precio_mensual, ia_respuestas_mes, usuarios_incluidos, precio_usuario_extra) VALUES
+  ('bot', 'Bot', 120000, 1500, 2, 20000),
+  ('crm', 'CRM', 160000, 300, 5, 20000),
+  ('pack', 'Pack', 220000, 1500, 5, 20000);
 
 -- Ajustes globales clave/valor (tope global de IA, mensaje de derivación,
 -- catálogo de paquetes extra, cotización del dólar para el reporte).

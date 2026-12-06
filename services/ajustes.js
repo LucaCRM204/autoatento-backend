@@ -101,14 +101,17 @@ let planesAt = 0;
 async function planes() {
   if (planesCache && Date.now() - planesAt < TTL) return planesCache;
   const [rows] = await getControlPool().query(
-    "SELECT plan, nombre, precio_mensual, ia_respuestas_mes FROM planes ORDER BY FIELD(plan, 'esencial', 'pro', 'arm'), plan");
-  planesCache = rows.map((r) => ({ ...r, precio_mensual: Number(r.precio_mensual), ia_respuestas_mes: Number(r.ia_respuestas_mes) }));
+    "SELECT plan, nombre, precio_mensual, ia_respuestas_mes, usuarios_incluidos, precio_usuario_extra FROM planes ORDER BY FIELD(plan, 'bot', 'crm', 'pack', 'esencial', 'pro', 'arm'), plan");
+  planesCache = rows.map((r) => ({
+    ...r, precio_mensual: Number(r.precio_mensual), ia_respuestas_mes: Number(r.ia_respuestas_mes),
+    usuarios_incluidos: r.usuarios_incluidos === null ? null : Number(r.usuarios_incluidos), precio_usuario_extra: Number(r.precio_usuario_extra || 0),
+  }));
   planesAt = Date.now();
   return planesCache;
 }
 
 async function plan(clave) {
-  return (await planes()).find((p) => p.plan === clave) || { plan: clave, nombre: clave, precio_mensual: 0, ia_respuestas_mes: RESPUESTAS_DEFAULT };
+  return (await planes()).find((p) => p.plan === clave) || { plan: clave, nombre: clave, precio_mensual: 0, ia_respuestas_mes: RESPUESTAS_DEFAULT, usuarios_incluidos: null, precio_usuario_extra: 0 };
 }
 
 async function guardarPlan(clave, cambios) {
@@ -124,7 +127,13 @@ async function guardarPlan(clave, cambios) {
   if (!Number.isFinite(precio) || precio < 0 || precio > 1e9) throw err('Precio mensual inválido');
   const cupo = cambios.ia_respuestas_mes === undefined ? actual.ia_respuestas_mes : Number(cambios.ia_respuestas_mes);
   if (!Number.isInteger(cupo) || cupo < 0 || cupo > 1e7) throw err('Respuestas de IA por mes: un número entero entre 0 y 10.000.000');
-  await getControlPool().execute('UPDATE planes SET nombre = ?, precio_mensual = ?, ia_respuestas_mes = ? WHERE plan = ?', [nombre, precio, cupo, clave]);
+  const incl = cambios.usuarios_incluidos === undefined ? actual.usuarios_incluidos
+    : (cambios.usuarios_incluidos === null || cambios.usuarios_incluidos === '' ? null : Number(cambios.usuarios_incluidos));
+  if (incl !== null && (!Number.isInteger(incl) || incl < 0 || incl > 10000)) throw err('Usuarios incluidos: un número entero (vacío = sin límite)');
+  const extra = cambios.precio_usuario_extra === undefined ? actual.precio_usuario_extra : Number(cambios.precio_usuario_extra);
+  if (!Number.isFinite(extra) || extra < 0 || extra > 1e9) throw err('Precio por usuario extra inválido');
+  await getControlPool().execute('UPDATE planes SET nombre = ?, precio_mensual = ?, ia_respuestas_mes = ?, usuarios_incluidos = ?, precio_usuario_extra = ? WHERE plan = ?',
+    [nombre, precio, cupo, incl, extra, clave]);
   invalidar();
   return plan(clave);
 }

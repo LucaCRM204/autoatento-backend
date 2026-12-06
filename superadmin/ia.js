@@ -6,7 +6,7 @@
  *
  *   GET   /ia                         planes, ajustes globales, gasto global del mes,
  *                                     costo promedio real por respuesta, avisos nuevos
- *   PUT   /ia/planes/:plan            { nombre?, precio_mensual?, ia_respuestas_mes? }
+ *   PUT   /ia/planes/:plan            { nombre?, precio_mensual?, ia_respuestas_mes?, usuarios_incluidos?, precio_usuario_extra? }
  *   PUT   /ia/ajustes                 { ia_tope_global_usd?, ia_mensaje_derivacion?, ia_paquetes?, moneda?, cotizacion_usd? }
  *   GET   /ia/reporte?mes=YYYY-MM     consumo y costo por tenant contra lo que paga
  *   GET   /tenants/:id/ia             estado de la IA del tenant (con costo), paquetes del mes, prompts
@@ -119,7 +119,14 @@ router.get('/ia/reporte', h(async (req, res) => {
     const respuestas = Number(u?.n || 0);
     const costoUsd = Number(u?.usd || 0);
     const extraResp = Number(p?.respuestas || 0);
-    const paga = Number(plan.precio_mensual) + Number(p?.precio || 0);
+    // Usuarios del CRM por encima de los que incluye el plan: se cobran aparte
+    let usuarios = null;
+    if (vivo && plan.usuarios_incluidos !== null) {
+      try { [[{ n: usuarios }]] = await require('../tenancy/pools').getPool(vivo).query('SELECT COUNT(*) n FROM users WHERE active = 1'); usuarios = Number(usuarios); } catch { usuarios = null; }
+    }
+    const usuariosExtra = usuarios !== null && plan.usuarios_incluidos !== null ? Math.max(0, usuarios - plan.usuarios_incluidos) : 0;
+    const pagaUsuarios = usuariosExtra * Number(plan.precio_usuario_extra || 0);
+    const paga = Number(plan.precio_mensual) + Number(p?.precio || 0) + pagaUsuarios;
     const cupo = Number(cupoPlan) + extraResp;
     filas.push({
       id: t.id, slug: t.slug, nombre: t.nombre, plan: t.plan, plan_nombre: plan.nombre, estado: t.estado,
@@ -129,6 +136,7 @@ router.get('/ia/reporte', h(async (req, res) => {
       costo_usd: Number(costoUsd.toFixed(4)),
       costo_por_respuesta_usd: respuestas ? Number((costoUsd / respuestas).toFixed(6)) : null,
       paga, paga_plan: Number(plan.precio_mensual), paga_extra: Number(p?.precio || 0),
+      usuarios, usuarios_incluidos: plan.usuarios_incluidos, usuarios_extra: usuariosExtra, paga_usuarios: pagaUsuarios,
       costo_en_moneda: cot ? Number((costoUsd * cot).toFixed(2)) : null,
       margen: cot ? Number((paga - costoUsd * cot).toFixed(2)) : null,
     });

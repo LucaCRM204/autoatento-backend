@@ -23,7 +23,9 @@ const { problemaSlug, esDeBaseDomain } = require('./subdominios');
 const rubros = require('../rubros');
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,59}$/;
-const PLANES = ['esencial', 'pro', 'arm'];
+const PLANES = ['bot', 'crm', 'pack', 'esencial', 'pro', 'arm'];
+/** Módulos que prende o apaga cada plan al crear el tenant (lo demás, según el rubro). */
+const MODULOS_PLAN = { bot: { whatsapp_bot: true, chat_whatsapp: true }, crm: { whatsapp_bot: false }, pack: { whatsapp_bot: true, chat_whatsapp: true } };
 const ESTADOS = ['activo', 'suspendido', 'baja'];
 const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
@@ -362,8 +364,9 @@ async function crearTenant(opts) {
     if (!rubros.RUBROS[rubro]) fail(`Rubro inválido (${Object.keys(rubros.RUBROS).join(', ')})`);
     // Entrenamiento del bot: arranca con la plantilla del rubro (el dueño la completa)
     const infoNegocio = opts.config?.info_negocio || require('../rubros/entrenamiento').plantilla(rubro);
-    opts = { ...opts, config: { ...(opts.config || {}), rubro, info_negocio: infoNegocio }, modulos: { ...rubros.modulosRubro(rubro), ...(opts.modulos || {}) } };
+    opts = { ...opts, config: { ...(opts.config || {}), rubro, info_negocio: infoNegocio }, modulos: { ...rubros.modulosRubro(rubro), ...(MODULOS_PLAN[opts.plan] || {}), ...(opts.modulos || {}) } };
   }
+  else if (MODULOS_PLAN[opts.plan]) opts = { ...opts, modulos: { ...MODULOS_PLAN[opts.plan], ...(opts.modulos || {}) } };
   if (!opts.nombre) fail('Falta el nombre');
   if (opts.plan && !PLANES.includes(opts.plan)) fail(`Plan inválido (${PLANES.join(', ')})`);
   // Validar todo lo validable antes de tocar ninguna base
@@ -470,5 +473,5 @@ async function actualizarTenant(id, cambios = {}) {
 module.exports = {
   crearTenant, actualizarTenant, registerTenant, ensureOwner, testConnection,
   createTenantSchema, dropTenantSchema, schemaTableCount, runSqlFile, mergeConfig,
-  validarSlug, validarSlugNuevo, schemaName, quoteId, maskDbUrl, PLANES, ESTADOS, CONFIG_KEYS, BRANDING_KEYS,
+  validarSlug, validarSlugNuevo, schemaName, quoteId, maskDbUrl, PLANES, MODULOS_PLAN, ESTADOS, CONFIG_KEYS, BRANDING_KEYS,
 };
