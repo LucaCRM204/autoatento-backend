@@ -77,6 +77,12 @@ async function main() {
     MAIL_ARCHIVO: mailArchivo,
   });
 
+  // E2E_LOG_SERVER=1: los logs del server salen por stderr (para depurar un E2E)
+  if (process.env.E2E_LOG_SERVER === '1') {
+    srv.child.stdout.on('data', (d) => process.stderr.write(d));
+    srv.child.stderr.on('data', (d) => process.stderr.write(d));
+  }
+
   let cerrando = false;
   const fin = async () => {
     if (cerrando) return;
