@@ -90,7 +90,11 @@ Chequeo de tipos y build: `npm run build` (o `npm.cmd run build`).
 - **Datos de ejemplo por rubro:** `npm run demo:rubros -- --tenant <slug>` ([MULTITENANT.md, 16 bis](MULTITENANT.md)).
 - **Comparar el esquema de otro clon** (solo lectura): `npm.cmd run comparar-esquema -- --clon '<mysql://...>' --referencia <slug> --salida informe.md`.
 - **Capacidad** (conexiones a MySQL según la cantidad de tenants, `TENANT_POOL_LIMIT`): [MULTITENANT.md, sección 15](MULTITENANT.md).
-- **Archivos de Railway:** `railway.json` (Dockerfile, healthcheck `/api/health`, 1 réplica) y `Dockerfile` (Node 22).
+- **Archivos de Railway:** `.railway/railway.ts` (Dockerfile, `npm start`, healthcheck `/api/health`, 1 réplica; reinicio ON_FAILURE ×10, que es el default) y `Dockerfile` (Node 22). Reemplaza a `railway.json` (Config as Code, deprecado) desde el 6/12/2026.
+  - Ver cambios: `railway config plan`. Aplicarlos: `railway config apply`. Solo maneja este servicio; las variables no (`variables: unmanaged`).
+  - En Windows, si dice *requires Railway CLI 5.42.1 or newer* con una CLI más nueva, el SDK no encuentra el ejecutable: en PowerShell, `$env:_ = "$env:APPDATA
+pm
+ode_modules@railwaycliinailway.exe"` y repetir.
 
 ## Tests
 

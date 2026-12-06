@@ -651,7 +651,7 @@ git ls-files | Select-String -Pattern '(^|/)\.env($|\.(?!example$))|\.sql\.gz$|\
 **Proyecto nuevo** (separado del de Fiat): *New Project*.
 
 1. ***+ New → Database → MySQL*.** Llamalo `mysql-control`. Va a tener `autoatento_control` y los schemas `crm_<slug>` de los clientes nuevos.
-2. ***+ New → GitHub Repo → autoatento-backend*.** Railway lee `railway.json`:
+2. ***+ New → GitHub Repo → autoatento-backend*.** La configuración del servicio está en `.railway/railway.ts` (IaC de Railway; se aplica con `railway config apply`, ver README):
    - build con el `Dockerfile` (Node 22);
    - `npm start`;
    - healthcheck `GET /api/health`;

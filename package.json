@@ -39,6 +39,7 @@
   },
   "devDependencies": {
     "nodemon": "^3.0.1",
+    "railway": "3.20.3",
     "socket.io-client": "^4.8.1",
     "supertest": "^7.3.1"
   },
