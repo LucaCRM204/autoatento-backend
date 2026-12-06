@@ -189,8 +189,8 @@ Este archivo (back `ba255a1`, front `8134b0a`).
   (suspendido, sin migrar) y la migración con verificación de filas. Probado contra una copia del
   esquema de Fiat en `crm_test_*`. **Nunca se corrió contra la base real.**
 - Se sacaron los `console.log` con datos de leads de `getAccessibleUserIds` (CRM.tsx).
-- Tests: `npm test` 110/110 (aislamiento, multi-rubro, permisos por rol, invitaciones con y sin email, IA,
-  WhatsApp, CORS, alta con invitación, datos demo y migración de Fiat). Front: `tsc` + `vite build` OK.
+- Tests: `npm test` 119/119 (aislamiento, multi-rubro, permisos por rol, invitaciones con y sin email, IA,
+  WhatsApp, CORS, formulario web público, alta con invitación, datos demo y migración de Fiat). Front: `tsc` + `vite build` OK.
 
 ### Lo que quedó
 - **"Dar de baja usuario" con redistribución automática de leads:** pedido, sin código. Hoy

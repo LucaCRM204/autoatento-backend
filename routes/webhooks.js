@@ -430,3 +430,4 @@ router.get('/health', (req, res) => {
 });
 
 module.exports = router;
+module.exports.asignarVendedor = asignarVendedor; // también lo usa routes/publicLeads.js

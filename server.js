@@ -74,6 +74,7 @@ app.options('*', cors(corsOpts));
 
 // Rutas sin tenant
 app.get('/api/health', (_req, res) => res.json({ ok: true, ts: new Date().toISOString() }));
+app.use('/api/public/leads', require('./routes/publicLeads')); // formulario web, sin login
 app.use('/api/public', publicTenantRouter);
 
 // Panel superadmin de PymeAtenta (login propio, sin tenant)

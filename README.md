@@ -87,6 +87,7 @@ Chequeo de tipos y build: `npm run build` (o `npm.cmd run build`).
 
 - **Deploy** (GitHub, Railway y Vercel), **Día D de Fiat** con rollback, y checklist para migrar otros clones: [MULTITENANT.md, sección 14](MULTITENANT.md).
 - **Migrar Fiat (crm5) como tenant:** `npm run migrar:fiat` (solo lectura por defecto; guardas de producción y backup): [MULTITENANT.md, 14.4](MULTITENANT.md).
+- **Formulario web público (leads sin login):** `POST /api/public/leads/<slug>` ([MULTITENANT.md, 16 quater](MULTITENANT.md)).
 - **Datos de ejemplo por rubro:** `npm run demo:rubros -- --tenant <slug>` ([MULTITENANT.md, 16 bis](MULTITENANT.md)).
 - **Comparar el esquema de otro clon** (solo lectura): `npm.cmd run comparar-esquema -- --clon '<mysql://...>' --referencia <slug> --salida informe.md`.
 - **Capacidad** (conexiones a MySQL según la cantidad de tenants, `TENANT_POOL_LIMIT`): [MULTITENANT.md, sección 15](MULTITENANT.md).
@@ -100,7 +101,7 @@ ode_modules@railwaycliinailway.exe"` y repetir.
 
 | bash | PowerShell 5 | Qué prueba | Duración |
 |---|---|---|---|
-| `npm test` | `npm.cmd test` | **Tests de aislamiento** (node:test + supertest, 110 tests: aislamiento, multi-rubro, roles, invitaciones con y sin email, IA, CORS, demo por rubro y migración de Fiat) | ~5 min |
+| `npm test` | `npm.cmd test` | **Tests de aislamiento** (node:test + supertest, 119 tests: aislamiento, multi-rubro, roles, invitaciones con y sin email, IA, CORS, formulario web público, demo por rubro y migración de Fiat) | ~5 min |
 | `npm run smoke` | `npm.cmd run smoke` | Smoke de la Fase 1 (54 checks). Correrlo después de `dev:seed` | ~1 min |
 | `npm run smoke:fase2` | `npm.cmd run smoke:fase2` | Smoke de la Fase 2 (50 checks). Al final deja todo como `dev:seed` | ~2 min |
 

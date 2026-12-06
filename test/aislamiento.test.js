@@ -31,6 +31,7 @@ let srv;
 const BASE = 'pymeatenta.test'; // BASE_DOMAIN del server de prueba
 let A; // tenant con todos los módulos
 let B; // tenant con el módulo metas apagado
+let C; // rubro servicios: formulario web público
 const tok = {}; // tokens: tok.A, tok.B, tok.vendA, ...
 
 const api = () => request(srv.base);
@@ -61,6 +62,7 @@ before(async () => {
   await E.preparar();
   A = await E.crearTenant('a');
   B = await E.crearTenant('b', { modulos: { metas: false }, tz: 'America/Montevideo', rubro: 'inmobiliaria' });
+  C = await E.crearTenant('c', { rubro: 'servicios' });
   await E.crearSuperadmin();
   srv = await levantarServer({
     TENANTS_SOLO_PREFIJO: E.PREFIJO, // los loops solo procesan los tenants de esta corrida
@@ -74,6 +76,9 @@ before(async () => {
     CORS_ORIGINS: 'https://permitido.test',
     RESEND_API_KEY: '',
     IA_TOPE_USD_DEFAULT: '',
+    PUBLIC_LEADS_POR_MINUTO: '3',
+    PUBLIC_LEADS_POR_HORA: '100',
+    PUBLIC_LEADS_TENANT_POR_HORA: '1000',
   });
   tok.A = (await login(A)).token;
   tok.B = (await login(B)).token;
@@ -709,6 +714,118 @@ describe('panel superadmin', () => {
       const ok = await E.esperar(async () => (await comoB(api().get('/api/leads'))).status === 200, { ms: 3000, cada: 200 });
       assert.ok(ok);
     });
+  });
+});
+
+describe('leads públicos desde una web: POST /api/public/leads/:slug', () => {
+  const mysql = require('mysql2/promise');
+  const ORIGEN = 'https://permitido.test';
+  let ipN = 0;
+  const ipNueva = () => `10.77.${Math.floor(++ipN / 250)}.${(ipN % 250) + 1}`;
+  const enviar = (slug, body, ip = ipNueva()) => api().post(`/api/public/leads/${slug}`)
+    .set('Origin', ORIGEN).set('X-Forwarded-For', ip).send(body);
+  const landing = (extra = {}) => ({
+    nombre: `Web ${Math.random().toString(36).slice(2, 8)}`, negocio: 'Estudio Pérez', rubro: 'Contable',
+    ciudad: 'Rosario', necesidad: 'Quiero ordenar las consultas de WhatsApp', origen: 'landing',
+    fecha: '2026-12-06T15:00:00.000Z', ...extra,
+  });
+  async function leadsDe(t, nombre) {
+    const db = await mysql.createConnection({ uri: t.dbUrl });
+    try {
+      const [rows] = await db.execute('SELECT * FROM leads WHERE nombre = ?', [nombre]);
+      return rows.map((r) => ({ ...r, campos: typeof r.campos === 'string' ? JSON.parse(r.campos) : r.campos }));
+    } finally { await db.end(); }
+  }
+
+  it('preflight (OPTIONS) desde un origen permitido: 200 con Content-Type permitido; origen ajeno sin CORS', async () => {
+    const pre = (origin) => api().options(`/api/public/leads/${C.slug}`)
+      .set('Origin', origin).set('Access-Control-Request-Method', 'POST').set('Access-Control-Request-Headers', 'content-type');
+    const ok = await pre(ORIGEN);
+    assert.ok([200, 204].includes(ok.status), String(ok.status));
+    assert.equal(ok.headers['access-control-allow-origin'], ORIGEN);
+    assert.match(ok.headers['access-control-allow-methods'], /POST/);
+    assert.match(ok.headers['access-control-allow-headers'], /Content-Type/i);
+    assert.equal((await pre('https://evil.example.com')).headers['access-control-allow-origin'], undefined);
+  });
+
+  it('servicios: crea el lead sin login, con los datos en sus campos y el resto en notas', async () => {
+    const b = landing();
+    const r = await enviar(C.slug, b);
+    assert.equal(r.status, 201, txt(r));
+    assert.deepEqual(Object.keys(r.body).sort(), ['mensaje', 'ok'], 'no expone el lead ni a quién se asignó');
+    assert.equal(r.headers['access-control-allow-origin'], ORIGEN);
+    const [l] = await leadsDe(C, b.nombre);
+    assert.ok(l, 'el lead está en la base del tenant');
+    assert.equal(l.estado, 'nuevo');
+    assert.equal(l.fuente, 'web');
+    assert.equal(l.campos.empresa, 'Estudio Pérez');
+    assert.equal(l.campos.rubro_cliente, 'Contable');
+    assert.equal(l.modelo, b.necesidad);
+    assert.match(l.notas, /Ciudad: Rosario/);
+    assert.match(l.notas, /Necesidad: Quiero ordenar/);
+    assert.match(l.notas, /landing/);
+    assert.ok([C.ids.v1, C.ids.v2].includes(l.assigned_to), `asignado a un vendedor (${l.assigned_to})`);
+    assert.equal((await leadsDe(A, b.nombre)).length + (await leadsDe(B, b.nombre)).length, 0, 'no cae en otro tenant');
+  });
+
+  it('teléfono y email opcionales; en inmobiliaria la ciudad va a "zona"', async () => {
+    const b = landing({ telefono: '+54 9 341 555-1234', email: 'cliente@ejemplo.com' });
+    assert.equal((await enviar(B.slug, b)).status, 201);
+    const [l] = await leadsDe(B, b.nombre);
+    assert.equal(l.telefono, '+54 9 341 555-1234');
+    assert.equal(l.campos.zona, 'Rosario');
+    assert.match(l.notas, /Email: cliente@ejemplo.com/, 'inmobiliaria no tiene campo email: va a notas');
+  });
+
+  it('el mismo envío repetido (doble click) no duplica el lead', async () => {
+    const b = landing();
+    assert.equal((await enviar(C.slug, b)).status, 201);
+    assert.equal((await enviar(C.slug, b)).status, 201);
+    assert.equal((await leadsDe(C, b.nombre)).length, 1);
+  });
+
+  it('honeypot completado: responde igual que un envío bueno, pero no guarda nada', async () => {
+    const b = landing({ website: 'http://spam.example' });
+    const r = await enviar(C.slug, b);
+    assert.equal(r.status, 201);
+    assert.equal(r.body.ok, true);
+    assert.equal((await leadsDe(C, b.nombre)).length, 0);
+  });
+
+  it('validación: sin nombre o con email inválido -> 400; tenant inexistente -> 404', async () => {
+    assert.equal((await enviar(C.slug, landing({ nombre: '' }))).status, 400);
+    assert.equal((await enviar(C.slug, landing({ email: 'no-es-email' }))).status, 400);
+    assert.equal((await enviar(C.slug, landing({ telefono: 'llamame' }))).status, 400);
+    assert.equal((await enviar(`${E.PREFIJO}nada`, landing())).status, 404);
+  });
+
+  it('rate limit por IP: después de PUBLIC_LEADS_POR_MINUTO envíos -> 429 con Retry-After; otra IP sigue pasando', async () => {
+    const ip = ipNueva();
+    for (let i = 0; i < 3; i++) assert.equal((await enviar(C.slug, landing(), ip)).status, 201);
+    const r = await enviar(C.slug, landing(), ip);
+    assert.equal(r.status, 429);
+    assert.ok(Number(r.headers['retry-after']) > 0);
+    assert.equal((await enviar(C.slug, landing())).status, 201);
+  });
+
+  it('sin vendedores activos, el lead va al dueño', async () => {
+    const db = await mysql.createConnection({ uri: C.dbUrl });
+    try { await db.execute("UPDATE users SET active = 0 WHERE role = 'vendedor'"); } finally { await db.end(); }
+    const b = landing();
+    assert.equal((await enviar(C.slug, b)).status, 201);
+    assert.equal((await leadsDe(C, b.nombre))[0].assigned_to, C.ids.owner);
+  });
+
+  it('tenant suspendido -> 403 y no guarda', async () => {
+    await getControlPool().execute("UPDATE tenants SET estado = 'suspendido' WHERE id = ?", [C.id]);
+    try {
+      await new Promise((r) => setTimeout(r, 700)); // TENANT_CACHE_TTL_MS
+      const b = landing();
+      assert.equal((await enviar(C.slug, b)).status, 403);
+      assert.equal((await leadsDe(C, b.nombre)).length, 0);
+    } finally {
+      await getControlPool().execute("UPDATE tenants SET estado = 'activo' WHERE id = ?", [C.id]);
+    }
   });
 });
 

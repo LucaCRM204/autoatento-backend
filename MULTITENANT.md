@@ -134,6 +134,7 @@ Ver `control/schema.sql`.
 | `openai_api_key` / `anthropic_api_key` | **sí** | Key propia del tenant para el Agente IA. Si falta, usa el env |
 | `agent_provider`, `agent_model` | no | Proveedor y modelo del agente para este tenant |
 | `agent_mcp_key` | **sí** | Key del MCP del tenant. Sin ella, `/api/t/<slug>/mcp` responde 404 |
+| `leads_publicos` | no | `false` apaga el formulario web público (`POST /api/public/leads/<slug>` responde 404). Por defecto está prendido (sección 16 quater) |
 
 ### Marcas del lead
 
@@ -1106,6 +1107,51 @@ Nunca expone la URL del bot.
 tenants de `WA_BOT_FALLBACK_TENANTS` (o, sin la lista, los tenants sin
 `config.rubro`, es decir, los anteriores al multi-rubro). Así un tenant nuevo
 nunca cae en el bot de otro.
+
+## 16 quater. Formulario web público (leads sin login)
+
+`POST /api/public/leads/<slug>` (`routes/publicLeads.js`) recibe leads de una
+web —la landing de PymeAtenta o el sitio de un cliente— sin login ni API key.
+
+**Body (JSON):**
+- `nombre` (obligatorio);
+- `negocio`, `rubro`, `ciudad`, `necesidad`, `origen` (ej. `"landing"`), `fecha`;
+- `telefono` y `email`, opcionales pero recomendados: sin ellos el lead no tiene cómo contactarse;
+- `website`: **campo trampa** (honeypot). Va oculto en el formulario. Si llega con algo, se
+  responde 201 como siempre y no se guarda nada.
+
+**Respuesta:** `201 { ok: true, mensaje }`, sin datos del lead. Errores: `400` (falta nombre, email
+o teléfono inválidos), `404` (tenant inexistente o con `leads_publicos: false`), `403` (suspendido),
+`429` con `Retry-After`.
+
+**Dónde queda cada dato:**
+- Va a los campos del rubro que existan: `negocio` → `empresa`, `rubro` → `rubro_cliente`,
+  `ciudad` → `zona` (inmobiliaria), `email` → `email` (servicios).
+- Lo que no tiene campo va a las **notas**, junto con la necesidad completa, el origen y la fecha.
+- `modelo` = la necesidad (120 caracteres).
+- Fuente: `origen` si es una fuente del rubro; `landing`/`web` → `web`; si no, la de formularios.
+- `created_at` es la hora del servidor; la `fecha` del formulario solo queda en las notas.
+- **Asignación:** igual que `zapier-formularios` (round-robin entre vendedores activos). Sin
+  vendedores, al dueño. Emite `lead:created` y la notificación al asignado.
+
+**Protección:**
+- **Rate limit por IP** (en memoria; el backend corre con 1 réplica): `PUBLIC_LEADS_POR_MINUTO` (5) y
+  `PUBLIC_LEADS_POR_HORA` (20). Cuenta todos los intentos, también los inválidos.
+- **Tope por tenant:** `PUBLIC_LEADS_TENANT_POR_HORA` (200).
+- **Doble click:** el mismo envío (mismo nombre y datos) en 10 minutos no se duplica.
+- **CORS:** el preflight lo responde el CORS global. La web tiene que estar en `CORS_ORIGINS` (o ser
+  `APP_URL` o un dominio del tenant). Un envío servidor a servidor (sin `Origin`) no necesita CORS.
+  Para el sitio propio de un cliente, sumar su dominio a `CORS_ORIGINS`.
+
+**Ejemplo (desde la landing):**
+```js
+await fetch('https://autoatento-backend-production.up.railway.app/api/public/leads/pymeatenta', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ nombre, negocio, rubro, ciudad, necesidad, telefono, email,
+    origen: 'landing', fecha: new Date().toISOString(), website: form.website.value }),
+});
+```
 
 ## 17. Bugs previos detectados
 
