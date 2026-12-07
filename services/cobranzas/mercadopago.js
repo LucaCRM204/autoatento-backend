@@ -4,7 +4,9 @@
  *     crédito en cuotas o débito, dinero en cuenta, Rapipago y Pago Fácil.
  *   Suscripciones (preapproval) para el débito automático del abono.
  *   Webhooks firmados (x-signature, MP_WEBHOOK_SECRET).
- * MP_API_URL permite apuntar a un mock (tests). MP_SANDBOX=1 usa el sandbox_init_point.
+ * MP_API_URL permite apuntar a un mock (tests). Siempre se usa init_point (www.mercadopago.com.ar):
+ * con las cuentas de prueba el sandbox_init_point da error COW00; el modo prueba lo dan las credenciales.
+ * notification_url: PUBLIC_API_URL o, si falta, el dominio público de Railway (RAILWAY_PUBLIC_DOMAIN).
  */
 const crypto = require('crypto');
 const axios = require('axios');
@@ -13,8 +15,10 @@ const { r2, flag } = require('./util');
 const base = () => String(process.env.MP_API_URL || 'https://api.mercadopago.com').replace(/\/+$/, '');
 const habilitado = () => flag('MP_HABILITADO') && !!process.env.MP_ACCESS_TOKEN;
 
-const API_PUBLICA = () => String(process.env.PUBLIC_API_URL || '').replace(/\/+$/, '');
-const urlWebhook = () => (API_PUBLICA() ? `${API_PUBLICA()}/pagos/mp/webhook` : null);
+const API_PUBLICA = () => String(process.env.PUBLIC_API_URL
+  || (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}/api` : '')).replace(/\/+$/, '');
+// source_news=webhooks: solo avisos nuevos (firmados), no los IPN viejos sin firma
+const urlWebhook = () => (API_PUBLICA() ? `${API_PUBLICA()}/pagos/mp/webhook?source_news=webhooks` : null);
 
 async function llamar(metodo, ruta, data, { idem = null } = {}) {
   try {
@@ -46,9 +50,11 @@ async function crearPreferencia({ cobro, tenant, fact }) {
     statement_descriptor: 'PYMEATENTA',
     metadata: { cobro_id: cobro.id, tenant_id: tenant.id },
   };
-  const r = await llamar('POST', '/checkout/preferences', body, { idem: `pref-${cobro.id}-${Math.round(cobro.total * 100)}` });
+  // La clave cambia si cambia la URL de aviso: así un link regenerado no devuelve la preferencia vieja
+  const huella = crypto.createHash('sha256').update(`${body.notification_url || ''}|${app || ''}`).digest('hex').slice(0, 10);
+  const r = await llamar('POST', '/checkout/preferences', body, { idem: `pref-${cobro.id}-${Math.round(cobro.total * 100)}-${huella}` });
   if (!r.ok) return r;
-  return { ok: true, id: r.data.id, init_point: flag('MP_SANDBOX') ? (r.data.sandbox_init_point || r.data.init_point) : r.data.init_point };
+  return { ok: true, id: r.data.id, init_point: r.data.init_point };
 }
 
 /** Suscripción (débito automático): el cliente adhiere la tarjeta una vez desde init_point. */
@@ -85,6 +91,18 @@ async function buscarPagos({ dias = 3 } = {}) {
   return llamar('GET', `/v1/payments/search?${q}`);
 }
 
+/** Pagos de una external_reference (cobro:<id> o tenant:<id>), los más nuevos primero. */
+async function pagosPorReferencia(ref, { dias = null } = {}) {
+  const q = new URLSearchParams({ external_reference: ref, sort: 'date_created', criteria: 'desc', limit: '50' });
+  if (dias) {
+    const fin = new Date();
+    q.set('range', 'date_created');
+    q.set('begin_date', new Date(fin.getTime() - dias * 86400000).toISOString());
+    q.set('end_date', fin.toISOString());
+  }
+  return llamar('GET', `/v1/payments/search?${q}`);
+}
+
 /**
  * Valida x-signature: "ts=<ts>,v1=<hmac>". Manifiesto:
  *   id:<data.id del query, en minúsculas si es alfanumérico>;request-id:<x-request-id>;ts:<ts>;
@@ -107,5 +125,5 @@ function verificarFirma({ firma, requestId, dataId, secreto = process.env.MP_WEB
 
 module.exports = {
   habilitado, crearPreferencia, crearSuscripcion, actualizarSuscripcion, obtenerPago, obtenerSuscripcion,
-  obtenerCobroSuscripcion, buscarPagos, verificarFirma, urlWebhook,
+  obtenerCobroSuscripcion, buscarPagos, pagosPorReferencia, verificarFirma, urlWebhook,
 };

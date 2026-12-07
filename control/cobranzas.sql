@@ -80,6 +80,15 @@ CREATE TABLE IF NOT EXISTS facturacion_clientes (
   CONSTRAINT fk_fact_tenant FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Setup 50 % + 50 %: la segunda mitad queda pendiente hasta que se marca "Entregado" en el panel
+-- (se revierte con el DROP TABLE de cobranzas.down.sql)
+SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturacion_clientes' AND COLUMN_NAME = 'setup_entrega_monto');
+SET @sql := IF(@c = 0, 'ALTER TABLE facturacion_clientes ADD COLUMN setup_entrega_monto DECIMAL(14,2) NULL AFTER precio_setup, ADD COLUMN setup_entregado_at DATETIME NULL AFTER setup_entrega_monto, ADD COLUMN setup_entregado_por VARCHAR(190) NULL AFTER setup_entregado_at', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
 -- Cobros: abono mensual, setup, bloques comprados, extras.
 CREATE TABLE IF NOT EXISTS cobros (
   id INT AUTO_INCREMENT PRIMARY KEY,

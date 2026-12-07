@@ -10,13 +10,15 @@
  *   GET  /tenants/:id/facturacion           datos, precios acordados (+ historial), cobros, comprobantes
  *   PUT  /tenants/:id/facturacion           datos de facturación, fecha de alta, no facturar
  *   PUT  /tenants/:id/precios               { abono, usuario_extra, bloque, setup, motivo } (null = el del plan)
- *   POST /tenants/:id/setup                 { monto?, modalidad: '50' | '100' } -> cobros de setup
+ *   POST /tenants/:id/setup                 { monto?, modalidad: '50' | '100' } -> cobro de setup (con 50: solo la 1.ª mitad)
+ *   POST /tenants/:id/setup/entregado       genera el cobro del 50 % a la entrega y avisa al cliente
  *   POST /tenants/:id/mora                  { pausada: true | false }
  *   POST /cobros/:id/condonar               condona el recargo
  *   POST /cobros/:id/prorroga               { dias } unos días más
  *   POST /cobros/:id/confirmar              { comprobante_id?, monto? } confirma la transferencia
  *   POST /cobros/:id/anular                 { motivo } (con nota de crédito si estaba facturado)
  *   POST /cobros/:id/link                   link de pago de Mercado Pago
+ *   POST /cobros/:id/verificar              busca el pago en Mercado Pago (external_reference) y lo aplica
  *   POST /cobros/:id/factura                reintenta la factura C
  *   GET  /comprobantes/:id                  archivo del comprobante
  *   POST /comprobantes/:id/rechazar
@@ -34,11 +36,13 @@ const panel = require('../services/cobranzas/panel');
 const job = require('../services/cobranzas/job');
 const transferencias = require('../services/cobranzas/transferencias');
 const mp = require('../services/cobranzas/mercadopago');
+const verificar = require('../services/cobranzas/verificar');
+const notificar = require('../services/cobranzas/notificar');
 const arca = require('../services/cobranzas/arca/factura');
 const estadoCobranza = require('../services/cobranzas/estado');
 const { validarDatos } = require('../routes/facturacion');
 const { auditar } = require('./audit');
-const { r2, hoyAR, fecha, flag, sumarDias } = require('../services/cobranzas/util');
+const { r2, plata, hoyAR, fecha, flag, sumarDias } = require('../services/cobranzas/util');
 
 const h = (fn) => (req, res) => fn(req, res).catch((e) => {
   if (e.status) return res.status(e.status).json({ ok: false, error: e.message });
@@ -133,7 +137,10 @@ router.get('/tenants/:id/facturacion', h(async (req, res) => {
   res.json({
     ok: true,
     tenant: { id: t.id, slug: t.slug, nombre: t.nombre, plan: t.plan },
-    datos: fact ? { ...fact, fecha_alta: fecha(fact.fecha_alta), no_facturar: !!fact.no_facturar, mora_pausada: !!fact.mora_pausada, medio_caido: !!fact.medio_caido, saldo_recargos: r2(fact.saldo_recargos) } : null,
+    datos: fact ? {
+      ...fact, fecha_alta: fecha(fact.fecha_alta), no_facturar: !!fact.no_facturar, mora_pausada: !!fact.mora_pausada, medio_caido: !!fact.medio_caido,
+      saldo_recargos: r2(fact.saldo_recargos), setup_entrega_monto: fact.setup_entrega_monto === null || fact.setup_entrega_monto === undefined ? null : r2(fact.setup_entrega_monto),
+    } : null,
     precios: await precios.efectivos(t, fact),
     precios_historial: await precios.historial(t.id),
     precios_por_mes: await precios.porMes(t.id),
@@ -179,6 +186,13 @@ router.post('/tenants/:id/setup', h(async (req, res) => {
   const t = await tenantDe(req);
   await getControlPool().execute('INSERT IGNORE INTO facturacion_clientes (tenant_id) VALUES (?)', [t.id]);
   const ids = await cobros.cobrarSetup(t.id, { monto: req.body?.monto, modalidad: String(req.body?.modalidad || ''), por: quien(req) });
+  const lista = await conLink(t, ids);
+  await auditar(req, 'cobrar_setup', t.id, { modalidad: req.body?.modalidad, monto: req.body?.monto, cobros: ids });
+  const fact = await cobros.datosCliente(t.id);
+  res.json({ ok: true, cobros: lista, setup_entrega_monto: fact?.setup_entrega_monto === null || fact?.setup_entrega_monto === undefined ? null : r2(fact.setup_entrega_monto) });
+}));
+
+async function conLink(t, ids) {
   const fact = await cobros.datosCliente(t.id);
   const lista = [];
   for (const id of ids) {
@@ -187,8 +201,21 @@ router.post('/tenants/:id/setup', h(async (req, res) => {
     if (mp.habilitado()) link = await cobros.linkPago(c, t, fact).catch((e) => { console.error('[cobranzas] link de setup:', e.message); return null; });
     lista.push({ id, descripcion: c.descripcion, total: c.total, monto_transferencia: c.monto_transferencia, link });
   }
-  await auditar(req, 'cobrar_setup', t.id, { modalidad: req.body?.modalidad, monto: req.body?.monto, cobros: ids });
-  res.json({ ok: true, cobros: lista });
+  return lista;
+}
+
+router.post('/tenants/:id/setup/entregado', h(async (req, res) => {
+  const t = await tenantDe(req);
+  const id = await cobros.marcarEntregado(t.id, { por: quien(req) });
+  const [c] = await conLink(t, [id]);
+  const fact = await cobros.datosCliente(t.id);
+  await notificar.cliente({
+    tenant: t, fact, tipo: 'cobranza', titulo: 'Tu bot está entregado',
+    mensaje: `Terminamos la puesta en marcha. Queda el 50 % del setup a la entrega: ${plata(c.total)}. Lo podés pagar desde Mi cuenta → Facturación.`,
+    link: c.link || cobros.linkFacturacion(t), boton: 'Pagar',
+  }).catch((e) => console.error('[cobranzas] aviso de entrega:', e.message));
+  await auditar(req, 'setup_entregado', t.id, { cobro: id, total: c.total });
+  res.json({ ok: true, cobro: c });
 }));
 
 router.post('/tenants/:id/mora', h(async (req, res) => {
@@ -252,6 +279,13 @@ router.post('/cobros/:id/link', h(async (req, res) => {
   if (!mp.habilitado()) return res.status(409).json({ ok: false, error: 'Mercado Pago no está habilitado (MP_HABILITADO + MP_ACCESS_TOKEN)' });
   const t = await registry.getById(c.tenant_id);
   res.json({ ok: true, link: await cobros.linkPago(c, t, await cobros.datosCliente(c.tenant_id)) });
+}));
+
+router.post('/cobros/:id/verificar', h(async (req, res) => {
+  const c = await cobroDe(req);
+  const r = await verificar.verificarCobro(c.id);
+  await auditar(req, 'pago_verificado', c.tenant_id, { cobro: c.id, pagado: r.pagado, pagos: r.pagos.map((p) => `${p.id}:${p.estado}`) });
+  res.json({ ok: true, ...r });
 }));
 
 router.post('/cobros/:id/factura', h(async (req, res) => {

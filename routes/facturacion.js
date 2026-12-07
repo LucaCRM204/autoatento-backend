@@ -7,6 +7,7 @@
  *                                     cobros y facturas, datos para transferir
  *   PUT  /datos                       datos de facturación (razón social, CUIT/DNI, IVA, email, domicilio)
  *   POST /cobros/:id/pagar            link de Mercado Pago (Checkout Pro)
+ *   POST /verificar                   al volver del checkout: busca en MP los pagos de los cobros abiertos
  *   POST /cobros/:id/comprobante      { base64, mime, nombre } comprobante de transferencia
  *   POST /bloques                     { cantidad } compra de bloques por adelantado
  *   POST /debito                      link para adherir o cambiar la tarjeta (débito automático)
@@ -153,6 +154,12 @@ router.post('/cobros/:id/pagar', r(async (req, res) => {
   if (!mp.habilitado()) return res.status(409).json({ ok: false, error: 'El pago con Mercado Pago todavía no está habilitado: pagalo por transferencia con los datos de abajo', transferencia: true });
   const link = await cobros.linkPago(c, req.tenant, await cobros.datosCliente(req.tenant.id));
   res.json({ ok: true, link });
+}));
+
+router.post('/verificar', r(async (req, res) => {
+  if (!mp.habilitado()) return res.json({ ok: true, pagados: [] });
+  const out = await require('../services/cobranzas/verificar').verificarTenant(req.tenant.id);
+  res.json({ ok: true, pagados: out.filter((x) => x.pagado).map((x) => x.cobro.id) });
 }));
 
 router.post('/cobros/:id/comprobante', r(async (req, res) => {

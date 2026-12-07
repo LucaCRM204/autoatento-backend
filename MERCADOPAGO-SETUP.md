@@ -64,7 +64,7 @@ Read-Host "Public key" | railway variable set MP_PUBLIC_KEY --stdin --service au
 Read-Host "Clave secreta del webhook" | railway variable set MP_WEBHOOK_SECRET --stdin --service autoatento-backend
 ```
 ```powershell
-railway variables --service autoatento-backend --set "PUBLIC_API_URL=https://autoatento-backend-production.up.railway.app/api" --set "MP_SANDBOX=1" --set "MP_HABILITADO=1"
+railway variables --service autoatento-backend --set "MP_SANDBOX=1" --set "MP_HABILITADO=1"
 ```
 
 | Variable | Valor |
@@ -73,9 +73,10 @@ railway variables --service autoatento-backend --set "PUBLIC_API_URL=https://aut
 | `MP_PUBLIC_KEY` | Public key. Hoy no se usa porque el checkout es por redirección; queda para los formularios embebidos (Bricks). |
 | `MP_WEBHOOK_SECRET` | Clave secreta del webhook |
 | `MP_HABILITADO` | `1` prende Mercado Pago |
-| `MP_SANDBOX` | `1` usa el checkout de prueba. En producción: borrala o ponela en `0`. |
+| `MP_SANDBOX` | Solo un recordatorio en Panel → Cobranzas → Banderas de que estás con credenciales de prueba. El link de pago es siempre el `init_point` (www.mercadopago.com.ar): con las cuentas de prueba, el link de sandbox da el error COW00. Lo que hace que el pago sea de prueba son las credenciales. |
 | `MP_CONCILIAR_TRANSFERENCIAS` | `1`: cada 30 minutos busca en tu cuenta de MP las transferencias que entraron con el monto único de un cobro y lo marca solo. Opcional. |
-| `PUBLIC_API_URL` | `https://autoatento-backend-production.up.railway.app/api`. **Hay que cargarla** antes de prender MP: es la URL a la que MP manda el webhook. |
+| `PUBLIC_API_URL` | Opcional. Base de la URL a la que MP manda los avisos (`notification_url` de cada link). Sin cargarla se usa el dominio público de Railway: `https://autoatento-backend-production.up.railway.app/api`. |
+| `MP_VERIFICAR_MS` | Opcional. Cada cuánto se verifican los pagos en MP (respaldo del webhook). Por defecto 600000 (10 minutos); `0` lo apaga. |
 
 Railway redeploya solo al cambiar variables. En Panel → Cobranzas → Banderas tiene que figurar
 **Mercado Pago: Prendida**.
@@ -102,5 +103,12 @@ Railway redeploya solo al cambiar variables. En Panel → Cobranzas → Banderas
   suscripción. Ahí el cliente queda marcado y le llega un link para cargar otra tarjeta, y a vos un aviso.
 - **Checkout Pro:** se usa en "Pagar con Mercado Pago" de cada cobro, en "Cobrar setup" del panel
   (50 % + 50 % o 100 % con el descuento vigente) y en la compra de bloques por adelantado.
+- **Respaldo del webhook:** cada 10 minutos (con MP prendido, aunque las cobranzas automáticas estén
+  apagadas) se busca en MP cada cobro abierto por su `external_reference` (`cobro:<id>`) y se marca
+  pagado si hay un pago aprobado. Lo mismo hace el botón **Verificar pago** de cada cobro en el panel,
+  y el CRM del cliente cuando vuelve del checkout. Los débitos automáticos de los últimos 7 días
+  también se revisan.
+- **Avisos rechazados:** todo aviso que no se procesa (firma inválida, sin firma, MP apagado o error
+  al procesar) queda en **Panel → Errores** con el tipo y el id del recurso.
 - **Idempotencia:** cada notificación se procesa una sola vez, y cada pago se aplica una sola vez
   aunque llegue repetido.

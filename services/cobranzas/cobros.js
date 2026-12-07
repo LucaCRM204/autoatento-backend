@@ -289,7 +289,10 @@ async function anular(cobroId, { por, motivo }) {
   return obtener(c.id);
 }
 
-/** Cobro de setup: 50 % + 50 % o 100 % con el descuento vigente. */
+/**
+ * Cobro de setup: 100 % con el descuento vigente, o 50 % + 50 %: la primera mitad ahora y la
+ * segunda queda pendiente (facturacion_clientes.setup_entrega_monto) hasta marcarEntregado().
+ */
 async function cobrarSetup(tenantId, { monto, modalidad, por, hoy = hoyAR() }) {
   // Sin monto: el setup acordado del cliente
   if (monto === undefined || monto === null || monto === '') {
@@ -309,8 +312,33 @@ async function cobrarSetup(tenantId, { monto, modalidad, por, hoy = hoyAR() }) {
     if (modalidad !== '50') throw Object.assign(new Error('Modalidad: 50 (50 % + 50 %) o 100 (pago total con descuento)'), { status: 400 });
     const mitad = r2(total / 2);
     const a = await crear(conn, { tenantId, tipo: 'setup', descripcion: 'Setup: 50 % al inicio', fecha: hoy, items: [{ concepto: 'Setup: 50 % al inicio', cantidad: 1, unitario: mitad, importe: mitad }], creadoPor: por });
-    const b = await crear(conn, { tenantId, tipo: 'setup', descripcion: 'Setup: 50 % a la entrega', fecha: hoy, items: [{ concepto: 'Setup: 50 % a la entrega', cantidad: 1, unitario: r2(total - mitad), importe: r2(total - mitad) }], creadoPor: por });
-    return [a, b];
+    await conn.execute('UPDATE facturacion_clientes SET setup_entrega_monto = ?, setup_entregado_at = NULL, setup_entregado_por = NULL WHERE tenant_id = ?', [r2(total - mitad), tenantId]);
+    return [a];
+  } finally {
+    conn.release();
+  }
+}
+
+/** "Entregado": genera el cobro del 50 % a la entrega del setup. Una sola vez. */
+async function marcarEntregado(tenantId, { por, hoy = hoyAR() }) {
+  const conn = await getControlPool().getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[f]] = await conn.execute('SELECT setup_entrega_monto FROM facturacion_clientes WHERE tenant_id = ? FOR UPDATE', [tenantId]);
+    const monto = r2(f?.setup_entrega_monto || 0);
+    if (!(monto > 0)) {
+      await conn.rollback();
+      throw Object.assign(new Error('No hay un 50 % de setup pendiente de entrega para este cliente'), { status: 409 });
+    }
+    await conn.execute('UPDATE facturacion_clientes SET setup_entrega_monto = NULL, setup_entregado_at = NOW(), setup_entregado_por = ? WHERE tenant_id = ?', [por, tenantId]);
+    await conn.commit();
+    try {
+      return await crear(conn, { tenantId, tipo: 'setup', descripcion: 'Setup: 50 % a la entrega', fecha: hoy, items: [{ concepto: 'Setup: 50 % a la entrega', cantidad: 1, unitario: monto, importe: monto }], creadoPor: por });
+    } catch (e) {
+      // Si no se pudo crear el cobro, la mitad vuelve a quedar pendiente
+      await conn.execute('UPDATE facturacion_clientes SET setup_entrega_monto = ?, setup_entregado_at = NULL, setup_entregado_por = NULL WHERE tenant_id = ?', [monto, tenantId]);
+      throw e;
+    }
   } finally {
     conn.release();
   }
@@ -334,5 +362,5 @@ async function comprarBloques(tenantId, { cantidad, por, hoy = hoyAR() }) {
 
 module.exports = {
   datosCliente, crear, itemsAbono, proximoAbono, generarAbonos, obtener, vista, aplicarPago, linkPago, anular,
-  cobrarSetup, comprarBloques, montoTransferencia, linkFacturacion, ABIERTOS, mesAnterior, flag,
+  cobrarSetup, marcarEntregado, comprarBloques, montoTransferencia, linkFacturacion, ABIERTOS, mesAnterior, flag,
 };

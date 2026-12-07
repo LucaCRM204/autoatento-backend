@@ -15,7 +15,7 @@ const forge = require('node-forge');
 const request = require('supertest');
 
 // ---------- Mercado Pago falso ----------
-const MP = { token: 'TEST-token-de-prueba', secreto: 'secreto-webhook-mp-prueba', prefs: [], subs: new Map(), puts: [], pagos: new Map(), autorizados: new Map(), busqueda: [], n: 0 };
+const MP = { token: 'TEST-token-de-prueba', secreto: 'secreto-webhook-mp-prueba', prefs: [], subs: new Map(), puts: [], pagos: new Map(), autorizados: new Map(), busqueda: [], busquedas: [], n: 0 };
 function iniciarMP() {
   return new Promise((resolve) => {
     MP.srv = http.createServer((req, res) => {
@@ -47,7 +47,11 @@ function iniciarMP() {
           return json(s);
         }
         if (m && req.method === 'GET') return MP.subs.has(m[1]) ? json(MP.subs.get(m[1])) : json({ message: 'not found' }, 404);
-        if (p === '/v1/payments/search') return json({ results: MP.busqueda });
+        if (p === '/v1/payments/search') {
+          const ref = u.searchParams.get('external_reference');
+          MP.busquedas.push(Object.fromEntries(u.searchParams));
+          return json({ results: ref ? [...MP.pagos.values()].filter((x) => x.external_reference === ref) : MP.busqueda });
+        }
         m = /^\/v1\/payments\/(.+)$/.exec(p);
         if (m) return MP.pagos.has(m[1]) ? json(MP.pagos.get(m[1])) : json({ message: 'not found' }, 404);
         m = /^\/authorized_payments\/(.+)$/.exec(p);
@@ -116,10 +120,10 @@ function certificadoDePrueba() {
 const MAILS = path.join(os.tmpdir(), `pymeatenta-mails-cob-${process.pid}.jsonl`);
 const certs = certificadoDePrueba();
 const ENV = {
-  MP_HABILITADO: '1', MP_ACCESS_TOKEN: MP.token, MP_WEBHOOK_SECRET: MP.secreto, MP_CONCILIAR_TRANSFERENCIAS: '1',
+  MP_HABILITADO: '1', MP_SANDBOX: '1', MP_ACCESS_TOKEN: MP.token, MP_WEBHOOK_SECRET: MP.secreto, MP_CONCILIAR_TRANSFERENCIAS: '1',
   ARCA_HABILITADO: '1', ARCA_CUIT: '20123456786', ARCA_PUNTO_VENTA: '3', ARCA_CERT: certs.cert, ARCA_KEY: certs.key,
   ARCA_RAZON_SOCIAL: 'PymeAtenta de prueba', ARCA_DOMICILIO: 'Calle Falsa 123', ARCA_INICIO_ACTIVIDADES: '01/01/2025',
-  COBRANZAS_AUTOMATICAS: '0', COBRANZA_CACHE_MS: '300', PUBLIC_API_URL: 'https://api.pymeatenta.test/api',
+  COBRANZAS_AUTOMATICAS: '0', MP_VERIFICAR_MS: '0', COBRANZA_CACHE_MS: '300', PUBLIC_API_URL: 'https://api.pymeatenta.test/api',
   MAIL_TRANSPORT: 'archivo', MAIL_ARCHIVO: MAILS,
 };
 Object.assign(process.env, ENV);
@@ -434,23 +438,31 @@ describe('Mercado Pago: webhooks firmados e idempotentes, débito automático y 
     [cobro] = await q("SELECT id, total FROM cobros WHERE tenant_id = ? AND periodo = '2027-01'", [P.id]);
   });
 
-  it('firma inválida o faltante -> 401 y no toca nada', async () => {
+  it('firma inválida o faltante -> 401, no toca nada y queda en Panel → Errores', async () => {
+    const [{ m }] = await q('SELECT COALESCE(MAX(id), 0) AS m FROM errores');
     MP.pagos.set(mpId('X1'), { id: mpId('X1'), status: 'approved', transaction_amount: Number(cobro.total), external_reference: `cobro:${cobro.id}` });
     assert.equal((await notificar('payment', mpId('X1'), { firma: 'mala' })).status, 401);
     assert.equal((await notificar('payment', mpId('X1'), { firma: 'sin' })).status, 401);
     const [c] = await q('SELECT estado FROM cobros WHERE id = ?', [cobro.id]);
     assert.equal(c.estado, 'pendiente');
+    await espera();
+    const errs = await q("SELECT mensaje, status, extra FROM errores WHERE id > ? AND ruta = '/api/pagos/mp/webhook' ORDER BY id", [m]);
+    assert.ok(errs.some((e) => /firma inválida/.test(e.mensaje) && e.status === 401), txt({ body: errs }));
+    assert.ok(errs.some((e) => /sin firma/.test(e.mensaje)), 'el aviso sin firma también queda registrado');
+    const extra = typeof errs[0].extra === 'string' ? JSON.parse(errs[0].extra) : errs[0].extra;
+    assert.equal(extra.tipo, 'payment');
+    assert.equal(String(extra.data_id), mpId('X1'));
   });
 
   it('Checkout Pro: link con todos los medios; pago rechazado no marca nada; aprobado marca pagado; duplicado no se aplica dos veces', async () => {
     const l = await como(P, tok)(api().post(`/api/facturacion/cobros/${cobro.id}/pagar`));
     assert.equal(l.status, 200, txt(l));
-    assert.match(l.body.link, /^https:\/\/mp\.test\/checkout\//);
+    assert.match(l.body.link, /^https:\/\/mp\.test\/checkout\//, 'siempre init_point, aunque MP_SANDBOX=1 (el sandbox_init_point da COW00)');
     const pref = MP.prefs.at(-1);
     assert.equal(pref.external_reference, `cobro:${cobro.id}`);
     assert.equal(pref.items[0].unit_price, Number(cobro.total));
     assert.equal(pref.payment_methods.installments, 12);
-    assert.equal(pref.notification_url, 'https://api.pymeatenta.test/api/pagos/mp/webhook');
+    assert.equal(pref.notification_url, 'https://api.pymeatenta.test/api/pagos/mp/webhook?source_news=webhooks');
 
     MP.pagos.set(mpId('R1'), { id: mpId('R1'), status: 'rejected', status_detail: 'cc_rejected_insufficient_amount', transaction_amount: Number(cobro.total), external_reference: `cobro:${cobro.id}` });
     assert.equal((await notificar('payment', mpId('R1'))).status, 200);
@@ -469,6 +481,46 @@ describe('Mercado Pago: webhooks firmados e idempotentes, débito automático y 
     const otra = await notificar('payment', mpId('X1'));
     assert.match(otra.body.resultado, /ya aplicado/, 'el mismo pago no se aplica dos veces');
     assert.equal((await q("SELECT COUNT(*) AS n FROM pagos WHERE ref = ? AND estado = 'approved'", [mpId('X1')]))[0].n, 1);
+  });
+
+  it('respaldo sin webhook: "Verificar pago" busca por external_reference y marca pagado, una sola vez', async () => {
+    const r = await comoSA(api().post(`/api/superadmin/tenants/${P.id}/setup`)).send({ monto: 3000, modalidad: '100' });
+    assert.equal(r.status, 200, txt(r));
+    const c = r.body.cobros[0];
+    assert.match(c.link, /^https:\/\/mp\.test\/checkout\//);
+    MP.pagos.set(mpId('V0'), { id: mpId('V0'), status: 'rejected', status_detail: 'cc_rejected_other_reason', transaction_amount: c.total, external_reference: `cobro:${c.id}` });
+    MP.pagos.set(mpId('V1'), { id: mpId('V1'), status: 'approved', transaction_amount: c.total, external_reference: `cobro:${c.id}`, payment_type_id: 'credit_card' });
+    const v = await comoSA(api().post(`/api/superadmin/cobros/${c.id}/verificar`));
+    assert.equal(v.status, 200, txt(v));
+    assert.equal(v.body.pagado, true);
+    assert.equal(MP.busquedas.at(-1).external_reference, `cobro:${c.id}`);
+    let [x] = await q('SELECT estado, medio_pago FROM cobros WHERE id = ?', [c.id]);
+    assert.equal(x.estado, 'pagado');
+    assert.equal(x.medio_pago, 'mp_checkout');
+    const otra = await comoSA(api().post(`/api/superadmin/cobros/${c.id}/verificar`));
+    assert.equal(otra.body.sin_cambios, true);
+    // Después llega el webhook del mismo pago: no se aplica de nuevo
+    const w = await notificar('payment', mpId('V1'));
+    assert.match(w.body.resultado, /ya aplicado/);
+    assert.equal((await q("SELECT COUNT(*) AS n FROM pagos WHERE ref = ? AND estado = 'approved'", [mpId('V1')]))[0].n, 1);
+
+    // Pasada automática (la de cada 10 min) y verificación del cliente al volver del checkout
+    const r2 = await comoSA(api().post(`/api/superadmin/tenants/${P.id}/setup`)).send({ monto: 5000, modalidad: '100' });
+    const c2 = r2.body.cobros[0];
+    MP.pagos.set(mpId('V2'), { id: mpId('V2'), status: 'approved', transaction_amount: c2.total, external_reference: `cobro:${c2.id}` });
+    const verificar = require('../services/cobranzas/verificar');
+    const auto = await verificar.verificarPendientes();
+    assert.ok(auto.pagados.includes(c2.id), txt({ body: auto }));
+    [x] = await q('SELECT estado FROM cobros WHERE id = ?', [c2.id]);
+    assert.equal(x.estado, 'pagado');
+    assert.deepEqual((await verificar.verificarPendientes()).pagados.filter((id) => id === c2.id), [], 'no se vuelve a aplicar');
+
+    const r3 = await comoSA(api().post(`/api/superadmin/tenants/${P.id}/setup`)).send({ monto: 7000, modalidad: '100' });
+    const c3 = r3.body.cobros[0];
+    MP.pagos.set(mpId('V3'), { id: mpId('V3'), status: 'approved', transaction_amount: c3.total, external_reference: `cobro:${c3.id}` });
+    const cli = await como(P, tok)(api().post('/api/facturacion/verificar'));
+    assert.equal(cli.status, 200, txt(cli));
+    assert.ok(cli.body.pagados.includes(c3.id), txt(cli));
   });
 
   it('débito automático: adhiere la tarjeta, el monto cambia con el precio acordado y el débito aprobado paga el abono', async () => {
@@ -559,11 +611,22 @@ describe('transferencias: monto único, comprobante, confirmación y conciliaci�
     tok = await loginDe(T);
   });
 
-  it('setup 50 % + 50 %: dos cobros del mismo importe con centavos distintos; 100 % con el descuento vigente', async () => {
+  it('setup 50 % + 50 %: el 2.º 50 % se genera al marcar "Entregado", con centavos distintos; 100 % con el descuento vigente', async () => {
     const r = await comoSA(api().post(`/api/superadmin/tenants/${T.id}/setup`)).send({ monto: 400000, modalidad: '50' });
     assert.equal(r.status, 200, txt(r));
-    setup = r.body.cobros;
-    assert.equal(setup.length, 2);
+    assert.equal(r.body.cobros.length, 1, 'solo el 50 % al inicio');
+    assert.equal(r.body.setup_entrega_monto, 200000);
+    let f = await comoSA(api().get(`/api/superadmin/tenants/${T.id}/facturacion`));
+    assert.equal(f.body.datos.setup_entrega_monto, 200000);
+    assert.equal(f.body.cobros.filter((c) => /a la entrega/.test(c.descripcion)).length, 0);
+    const e = await comoSA(api().post(`/api/superadmin/tenants/${T.id}/setup/entregado`));
+    assert.equal(e.status, 200, txt(e));
+    assert.equal(e.body.cobro.descripcion, 'Setup: 50 % a la entrega');
+    setup = [r.body.cobros[0], e.body.cobro];
+    assert.equal((await comoSA(api().post(`/api/superadmin/tenants/${T.id}/setup/entregado`))).status, 409, 'una sola vez');
+    f = await comoSA(api().get(`/api/superadmin/tenants/${T.id}/facturacion`));
+    assert.equal(f.body.datos.setup_entrega_monto, null);
+    assert.equal(f.body.datos.setup_entregado_por, E.SA_EMAIL);
     assert.equal(setup[0].total, 200000);
     assert.equal(setup[1].total, 200000);
     assert.notEqual(setup[0].monto_transferencia, setup[1].monto_transferencia, 'centavos únicos');
