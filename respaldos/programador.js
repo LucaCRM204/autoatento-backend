@@ -2,6 +2,7 @@
  * Servicio pymeatenta-backups (Railway): backup diario de todas las bases a las
  * HORA_BACKUP (hora de Argentina, default 03:00) en BACKUP_DIR (volumen), con
  * retención de RETENCION_DIAS (default 7). Al arrancar, si no hay backup de hoy, hace uno.
+ * Con R2_* cargadas, además sube una copia a Cloudflare R2 (misma retención).
  * Variables: MYSQL_URL (referencia ${{MySQL.MYSQL_URL}}), BACKUP_DIR=/backups.
  */
 const fs = require('fs');
@@ -24,6 +25,7 @@ async function correr(motivo) {
     log(`[backup] empieza (${motivo})`);
     const r = await respaldarTodo({ url: URL_DB, dir: DIR, log });
     podar(DIR, { dias: DIAS, log });
+    await require('./r2').copiar(DIR, r.fecha, { dias: DIAS, log }); // copia fuera de Railway (opcional)
     const bytes = Object.values(r.bases).reduce((a, b) => a + b.bytes, 0);
     log(`[backup] OK ${r.fecha}: ${Object.keys(r.bases).length} bases, ${Math.round(bytes / 1024)} KB, ${Math.round((Date.now() - t0) / 1000)} s`);
   } catch (e) {

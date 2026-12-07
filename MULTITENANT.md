@@ -1250,3 +1250,27 @@ Variables **nuevas** (no cambian ninguna existente): `META_APP_SECRET`, `META_VE
   - `node restaurar.js --listar`
   - `node restaurar.js 2026-12-06 crm_demo` → en una base nueva `crm_demo_restaurada_20261206` (no pisa nada)
   - `node restaurar.js 2026-12-06 crm_demo --pisar --confirmo` → encima de la original (hacer antes un backup manual con `node respaldar.js`)
+
+### Copia en Cloudflare R2 (opcional)
+
+Además del volumen, el backup diario sube una copia a R2 con la misma retención de 7 días.
+Sin las variables sigue igual, y en el log avisa "R2 sin configurar".
+
+1. Cloudflare → **R2 Object Storage** → **Create bucket**: nombre `pymeatenta-backups`, ubicación automática.
+   - Pide activar R2: la capa gratis alcanza de sobra para unos MB por día.
+2. R2 → **Manage R2 API Tokens** → **Create API token**:
+   - permiso **Object Read & Write**;
+   - **Specify bucket**: `pymeatenta-backups`;
+   - **Create**.
+   - Copiá el **Access Key ID** y el **Secret Access Key** (se ven una sola vez).
+   - El **Account ID** está en la columna derecha del panel de R2.
+3. Cargalas en Railway (servicio `pymeatenta-backups`), los secretos por stdin:
+   ```powershell
+   Read-Host "Secret Access Key" | railway variable set R2_SECRET_ACCESS_KEY --stdin --service pymeatenta-backups
+   ```
+   ```powershell
+   railway variables --service pymeatenta-backups --set "R2_ACCOUNT_ID=<account id>" --set "R2_ACCESS_KEY_ID=<access key id>" --set "R2_BUCKET=pymeatenta-backups"
+   ```
+4. En el log del servicio, después del backup, tiene que aparecer `R2: subidos N archivos de <fecha>`.
+   - Para probarlo en el momento: `railway ssh --service pymeatenta-backups` y adentro `node respaldar.js`.
+   - Para restaurar desde R2: bajá el `.sql.gz` del día desde el panel de Cloudflare.
