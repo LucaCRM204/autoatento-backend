@@ -200,6 +200,14 @@ router.post('/tenants/:id/setup', h(async (req, res) => {
   const lista = await conLink(t, ids);
   await auditar(req, 'cobrar_setup', t.id, { modalidad: req.body?.modalidad, monto: req.body?.monto, cobros: ids });
   const fact = await cobros.datosCliente(t.id);
+  // Aviso en la campana del CRM (y mail/WhatsApp cuando estén): el cobro queda siempre a la vista del cliente
+  for (const c of lista) {
+    await notificar.cliente({
+      tenant: t, fact, tipo: 'cobranza', titulo: c.descripcion || 'Setup',
+      mensaje: `Generamos el cobro de ${plata(c.total)} (${c.descripcion || 'setup'}). Lo podés pagar desde Mi cuenta → Facturación.`,
+      link: c.link || cobros.linkFacturacion(t), boton: 'Pagar',
+    }).catch((e) => console.error('[cobranzas] aviso de setup:', e.message));
+  }
   res.json({ ok: true, cobros: lista, setup_entrega_monto: fact?.setup_entrega_monto === null || fact?.setup_entrega_monto === undefined ? null : r2(fact.setup_entrega_monto) });
 }));
 

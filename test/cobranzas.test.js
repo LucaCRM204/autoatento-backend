@@ -624,6 +624,8 @@ describe('transferencias: monto único, comprobante, confirmación y conciliaci�
     let f = await comoSA(api().get(`/api/superadmin/tenants/${T.id}/facturacion`));
     assert.equal(f.body.datos.setup_entrega_monto, 200000);
     assert.equal(f.body.cobros.filter((c) => /a la entrega/.test(c.descripcion)).length, 0);
+    const avisosSetup = await E.enBase(T, "SELECT message FROM alertas WHERE type = 'cobranza' AND message LIKE '%Setup: 50 % al inicio%'");
+    assert.equal(avisosSetup.length, 1, 'el cliente ve el cobro del setup en la campana del CRM');
     const e = await comoSA(api().post(`/api/superadmin/tenants/${T.id}/setup/entregado`));
     assert.equal(e.status, 200, txt(e));
     assert.equal(e.body.cobro.descripcion, 'Setup: 50 % a la entrega');
