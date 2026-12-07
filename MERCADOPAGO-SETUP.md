@@ -64,7 +64,7 @@ Read-Host "Public key" | railway variable set MP_PUBLIC_KEY --stdin --service au
 Read-Host "Clave secreta del webhook" | railway variable set MP_WEBHOOK_SECRET --stdin --service autoatento-backend
 ```
 ```powershell
-railway variables --service autoatento-backend --set "MP_SANDBOX=1" --set "MP_HABILITADO=1"
+railway variables --service autoatento-backend --set "PUBLIC_API_URL=https://autoatento-backend-production.up.railway.app/api" --set "MP_SANDBOX=1" --set "MP_HABILITADO=1"
 ```
 
 | Variable | Valor |
@@ -75,7 +75,7 @@ railway variables --service autoatento-backend --set "MP_SANDBOX=1" --set "MP_HA
 | `MP_HABILITADO` | `1` prende Mercado Pago |
 | `MP_SANDBOX` | `1` usa el checkout de prueba. En producción: borrala o ponela en `0`. |
 | `MP_CONCILIAR_TRANSFERENCIAS` | `1`: cada 30 minutos busca en tu cuenta de MP las transferencias que entraron con el monto único de un cobro y lo marca solo. Opcional. |
-| `PUBLIC_API_URL` | `https://autoatento-backend-production.up.railway.app/api`. Ya está cargada: es la URL a la que MP manda el webhook. |
+| `PUBLIC_API_URL` | `https://autoatento-backend-production.up.railway.app/api`. **Hay que cargarla** antes de prender MP: es la URL a la que MP manda el webhook. |
 
 Railway redeploya solo al cambiar variables. En Panel → Cobranzas → Banderas tiene que figurar
 **Mercado Pago: Prendida**.
