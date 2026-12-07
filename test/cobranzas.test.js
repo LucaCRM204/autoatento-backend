@@ -15,7 +15,7 @@ const forge = require('node-forge');
 const request = require('supertest');
 
 // ---------- Mercado Pago falso ----------
-const MP = { token: 'TEST-token-de-prueba', secreto: 'secreto-webhook-mp-prueba', prefs: [], subs: new Map(), puts: [], pagos: new Map(), autorizados: new Map(), busqueda: [], busquedas: [], n: 0 };
+const MP = { token: 'TEST-token-de-prueba', secreto: 'secreto-webhook-mp-prueba', prefs: [], subs: new Map(), puts: [], pagos: new Map(), autorizados: new Map(), busqueda: [], busquedas: [], n: 0, cuentas: { 'APP_USR-real': ['normal'], 'APP_USR-de-prueba': ['test_user', 'normal'] } };
 function iniciarMP() {
   return new Promise((resolve) => {
     MP.srv = http.createServer((req, res) => {
@@ -24,9 +24,14 @@ function iniciarMP() {
       req.on('end', () => {
         const body = b ? JSON.parse(b) : null;
         const json = (o, s = 200) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
-        if (req.headers.authorization !== `Bearer ${MP.token}`) return json({ message: 'invalid token' }, 401);
         const u = new URL(req.url, 'http://x');
         const p = u.pathname;
+        // /users/me: cualquier token conocido; tags según la cuenta (test_user = cuenta de prueba de MP)
+        if (req.method === 'GET' && p === '/users/me') {
+          const tok = String(req.headers.authorization || '').replace(/^Bearer /, '');
+          return tok in MP.cuentas ? json({ id: 1, tags: MP.cuentas[tok] }) : json({ message: 'invalid token' }, 401);
+        }
+        if (req.headers.authorization !== `Bearer ${MP.token}`) return json({ message: 'invalid token' }, 401);
         if (req.method === 'POST' && p === '/checkout/preferences') {
           const id = `PREF-${++MP.n}`;
           MP.prefs.push({ id, ...body });
@@ -786,3 +791,136 @@ describe('panel: resumen, monotributo, IPC y Excel', () => {
     assert.equal(r.body.subarray(0, 2).toString(), 'PK');
   });
 });
+
+// =====================================================================
+describe('salida a producción: tipo de cuenta, simulacro, estado del sistema y credenciales de MP', () => {
+  let C;
+  let D;
+  before(async () => {
+    C = await E.crearTenant('real');
+    D = await E.crearTenant('demo');
+    for (const t of [C, D]) await provision.actualizarTenant(t.id, { plan: 'bot' });
+    await comoSA(api().put(`/api/superadmin/tenants/${C.id}/facturacion`)).send({ razon_social: 'Cliente Real SRL', doc_tipo: 'DNI', doc_numero: '30111222', condicion_iva: 'consumidor_final', email_facturacion: 'pagos@real.test', fecha_alta: '2027-08-12' });
+    await comoSA(api().put(`/api/superadmin/tenants/${D.id}/facturacion`)).send({ razon_social: 'Demo SA', doc_tipo: 'DNI', doc_numero: '30111333', condicion_iva: 'consumidor_final', email_facturacion: 'demo@demo.test', fecha_alta: '2027-08-12' });
+    registry.invalidate();
+    await espera();
+  });
+
+  it('tipo de cuenta: demo/interno/prueba nunca se facturan y no se puede forzar', async () => {
+    const r = await comoSA(api().put(`/api/superadmin/tenants/${D.id}/facturacion`)).send({ tipo_cuenta: 'demo' });
+    assert.equal(r.status, 200, txt(r));
+    const [f] = await q('SELECT tipo_cuenta, no_facturar FROM facturacion_clientes WHERE tenant_id = ?', [D.id]);
+    assert.equal(f.tipo_cuenta, 'demo');
+    assert.equal(f.no_facturar, 1);
+    const forzar = await comoSA(api().put(`/api/superadmin/tenants/${D.id}/facturacion`)).send({ no_facturar: false });
+    assert.equal(forzar.status, 400, 'una demo no puede pasar a facturarse sin cambiar el tipo de cuenta');
+    assert.equal((await comoSA(api().put(`/api/superadmin/tenants/${D.id}/facturacion`)).send({ tipo_cuenta: 'otra' })).status, 400);
+    const lista = await comoSA(api().get('/api/superadmin/cobranzas/clientes'));
+    if (lista.status === 200) {
+      const d = (lista.body.clientes || []).find((x) => x.id === D.id);
+      if (d) assert.equal(d.tipo_cuenta, 'demo');
+    }
+  });
+
+  it('simulacro: muestra qué cobraría (a quién, cuánto, cuándo) sin crear nada; la demo queda afuera', async () => {
+    const simulacro = require('../services/cobranzas/simulacro');
+    const [{ n: antes }] = await q('SELECT COUNT(*) AS n FROM cobros WHERE tenant_id IN (?, ?)', [C.id, D.id]);
+    const s = await simulacro.simular({ hoy: '2027-09-01', dias: 31 });
+    assert.equal(s.simulacro, true);
+    const mios = s.generaria.filter((g) => g.tenant_id === C.id);
+    assert.equal(mios.length, 1, txt({ body: s.generaria }));
+    assert.equal(mios[0].periodo, '2027-09');
+    assert.equal(mios[0].fecha, '2027-09-12');
+    assert.equal(mios[0].email, 'pagos@real.test');
+    assert.ok(mios[0].total > 0);
+    assert.ok(!s.generaria.some((g) => g.tenant_id === D.id), 'la demo no se cobra');
+    assert.equal(s.excluidos.find((x) => x.tenant_id === D.id)?.motivo, 'cuenta demo');
+    const [{ n: despues }] = await q('SELECT COUNT(*) AS n FROM cobros WHERE tenant_id IN (?, ?)', [C.id, D.id]);
+    assert.equal(Number(despues), Number(antes), 'el simulacro no crea cobros');
+    const r = await comoSA(api().get('/api/superadmin/cobranzas/simulacro?dias=7'));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.simulacro, true);
+  });
+
+  it('Estado del sistema: semáforo por área, sin secretos', async () => {
+    const r = await comoSA(api().get('/api/superadmin/sistema'));
+    assert.equal(r.status, 200, txt(r));
+    for (const a of ['mercadopago', 'cobranzas', 'arca', 'whatsapp', 'mails', 'backups', 'errores']) {
+      assert.ok(['verde', 'amarillo', 'rojo', 'gris'].includes(r.body[a]?.color), `${a}: ${txt({ body: r.body[a] })}`);
+    }
+    assert.ok(['verde', 'amarillo', 'rojo', 'gris'].includes(r.body.color));
+    const todo = JSON.stringify(r.body);
+    for (const secreto of [MP.token, MP.secreto, certs.key.slice(0, 40)]) assert.ok(!todo.includes(secreto), 'no muestra secretos');
+    assert.equal((await api().get('/api/superadmin/sistema')).status, 401, 'solo superadmin');
+  });
+
+  it('link para entrar: el superadmin genera un link copiable de un solo uso (sin depender del mail)', async () => {
+    const u = await comoSA(api().get(`/api/superadmin/tenants/${C.id}/usuarios`));
+    assert.equal(u.status, 200, txt(u));
+    const owner = u.body.usuarios.find((x) => x.email === 'owner@test.local');
+    assert.ok(owner, txt(u));
+    const r = await comoSA(api().post(`/api/superadmin/tenants/${C.id}/usuarios/${owner.id}/link`));
+    assert.equal(r.status, 200, txt(r));
+    assert.match(r.body.link, /restablecer/);
+    assert.match(r.body.link, /token=/);
+    assert.equal((await comoSA(api().post(`/api/superadmin/tenants/${C.id}/usuarios/999999/link`))).status, 404);
+  });
+
+  it('link de débito automático desde el panel (para pasarlo en la llamada del alta)', async () => {
+    const r = await comoSA(api().post(`/api/superadmin/tenants/${C.id}/debito/link`));
+    assert.equal(r.status, 200, txt(r));
+    assert.match(r.body.link, /^https:\/\/mp\.test\/suscripcion\//);
+    assert.ok(r.body.monto > 0);
+    const [f] = await q('SELECT mp_preapproval_estado, mp_init_point FROM facturacion_clientes WHERE tenant_id = ?', [C.id]);
+    assert.equal(f.mp_preapproval_estado, 'pending');
+    assert.equal(f.mp_init_point, r.body.link);
+  });
+
+  it('credenciales de MP: detecta prueba/producción, avisa si no coincide con MP_SANDBOX y regenera links al cambiar', async () => {
+    const mp = require('../services/cobranzas/mercadopago');
+    const mpModo = require('../services/cobranzas/mpModo');
+    const estadoSistema = require('../services/estadoSistema');
+    const antes = { token: process.env.MP_ACCESS_TOKEN, sandbox: process.env.MP_SANDBOX };
+    try {
+      assert.equal((await mp.detectarModo()).modo, 'prueba', 'TEST- es de prueba');
+      process.env.MP_ACCESS_TOKEN = 'APP_USR-de-prueba';
+      assert.equal((await mp.detectarModo()).modo, 'prueba', 'cuenta de prueba de MP (test_user)');
+      process.env.MP_ACCESS_TOKEN = 'APP_USR-real';
+      assert.equal((await mp.detectarModo()).modo, 'produccion');
+      process.env.MP_ACCESS_TOKEN = 'APP_USR-desconocido';
+      assert.equal((await mp.detectarModo()).modo, null, 'si MP no responde no adivina');
+
+      // Producción con MP_SANDBOX=1 -> Panel → Errores
+      process.env.MP_ACCESS_TOKEN = antes.token;
+      process.env.MP_SANDBOX = '0';
+      const [{ v: v0 }] = await q("SELECT COALESCE(SUM(veces), 0) AS v FROM errores WHERE ruta = 'mercadopago/credenciales'");
+      await estadoSistema.guardar('mp_links_modo', { modo: 'prueba' });
+      const r = await mpModo.chequear();
+      assert.equal(r.coincide, false);
+      await espera();
+      const [{ v: v1 }] = await q("SELECT COALESCE(SUM(veces), 0) AS v FROM errores WHERE ruta = 'mercadopago/credenciales'");
+      assert.ok(Number(v1) > Number(v0), 'el desajuste queda en Panel → Errores');
+      assert.equal((await estadoSistema.leer('mp_modo')).coincide, false);
+
+      // Cambio de modo: los links creados con el otro modo se invalidan y se regeneran
+      process.env.MP_SANDBOX = '1';
+      await correr('2027-09-12');
+      const [cobro] = await q("SELECT id FROM cobros WHERE tenant_id = ? AND periodo = '2027-09'", [C.id]);
+      assert.ok(cobro, 'el cliente real tiene su abono');
+      await q("UPDATE cobros SET mp_preference_id = 'PREF-viejo', mp_init_point = 'https://mp.test/checkout/PREF-viejo' WHERE id = ?", [cobro.id]);
+      await estadoSistema.guardar('mp_links_modo', { modo: 'produccion' });
+      const r2 = await mpModo.chequear();
+      assert.equal(r2.coincide, true);
+      assert.ok(r2.regenerados?.links >= 1, txt({ body: r2 }));
+      const [c] = await q('SELECT mp_preference_id, mp_init_point FROM cobros WHERE id = ?', [cobro.id]);
+      assert.notEqual(c.mp_preference_id, 'PREF-viejo');
+      assert.match(c.mp_init_point, /^https:\/\/mp\.test\/checkout\/PREF-/);
+      assert.equal((await estadoSistema.leer('mp_links_modo')).modo, 'prueba');
+      assert.equal((await mpModo.chequear()).regenerados, undefined, 'sin cambio de modo no regenera');
+    } finally {
+      process.env.MP_ACCESS_TOKEN = antes.token;
+      process.env.MP_SANDBOX = antes.sandbox;
+    }
+  });
+});
+

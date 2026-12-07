@@ -86,11 +86,21 @@ Railway redeploya solo al cambiar variables. En Panel → Cobranzas → Banderas
 1. En la app de producción: **Credenciales de producción** → completá los datos que pide Mercado Pago
    (rubro, sitio: `https://pymeatenta.vercel.app`) para activarlas.
 2. Reemplazá `MP_ACCESS_TOKEN` y `MP_PUBLIC_KEY` por las de producción (los mismos comandos del paso 4).
-3. Borrá `MP_SANDBOX`:
+3. Si en la app de producción el webhook tiene otra **clave secreta**, actualizá `MP_WEBHOOK_SECRET`.
+4. `MP_SANDBOX=0`:
    ```powershell
    railway variables --service autoatento-backend --set "MP_SANDBOX=0"
    ```
-4. La clave secreta del webhook es la misma. Si la regenerás, actualizá `MP_WEBHOOK_SECRET`.
+5. Al redeployar, el backend se fija solo (sin mostrar valores) si las credenciales son de prueba o de
+   producción, y lo muestra en **Panel → Estado del sistema → Mercado Pago**:
+   - Si no coinciden con `MP_SANDBOX` (ej. token de prueba con `MP_SANDBOX=0`), queda un error en
+     **Panel → Errores** ("Mercado Pago: las credenciales son de … pero MP_SANDBOX=…").
+   - Si cambiaron respecto de las que crearon los links existentes, los **links de pago abiertos se
+     regeneran** con las credenciales nuevas, y las **suscripciones de débito automático** se recrean
+     pendientes; a cada cliente real le llega el aviso "Volvé a adherir el débito automático".
+     Queda en la auditoría (`mp_cambio_de_credenciales`) y te llega un aviso.
+6. Con el primer pago real, fijate en Estado del sistema que el **último webhook** figure con resultado
+   200. Si no llegó, la verificación automática (cada 10 minutos) lo marca igual.
 
 ## Cómo funciona
 

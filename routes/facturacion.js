@@ -179,19 +179,30 @@ router.post('/bloques', r(async (req, res) => {
   res.json({ ok: true, cobro: { id: c.id, total: c.total, monto_transferencia: c.monto_transferencia }, link });
 }));
 
-router.post('/debito', r(async (req, res) => {
-  if (!mp.habilitado()) return res.status(409).json({ ok: false, error: 'El débito automático todavía no está habilitado' });
+/**
+ * Crea la suscripción de Mercado Pago (débito automático) por el monto del próximo abono y
+ * devuelve el link para adherir la tarjeta. La usan el cliente (Mi cuenta) y el superadmin
+ * (link copiable para pasárselo en la llamada del alta). { ok, link, id, monto } | { ok:false, status, error }
+ */
+async function crearLinkDebito(tenant) {
+  if (!mp.habilitado()) return { ok: false, status: 409, error: 'El débito automático todavía no está habilitado' };
   const pool = getControlPool();
-  await pool.execute('INSERT IGNORE INTO facturacion_clientes (tenant_id) VALUES (?)', [req.tenant.id]);
-  const fact = await cobros.datosCliente(req.tenant.id);
-  const prox = await cobros.proximoAbono(req.tenant, fact).catch(() => null);
-  const monto = prox?.total || (await precios.efectivos(req.tenant, fact)).abono.valor;
-  const s = await mp.crearSuscripcion({ tenant: req.tenant, fact, monto });
-  if (!s.ok) return res.status(400).json({ ok: false, error: s.error });
+  await pool.execute('INSERT IGNORE INTO facturacion_clientes (tenant_id) VALUES (?)', [tenant.id]);
+  const fact = await cobros.datosCliente(tenant.id);
+  const prox = await cobros.proximoAbono(tenant, fact).catch(() => null);
+  const monto = prox?.total || (await precios.efectivos(tenant, fact)).abono.valor;
+  const s = await mp.crearSuscripcion({ tenant, fact, monto });
+  if (!s.ok) return { ok: false, status: 400, error: s.error };
   await pool.execute("UPDATE facturacion_clientes SET mp_preapproval_id = ?, mp_preapproval_estado = 'pending', mp_preapproval_monto = ?, mp_init_point = ? WHERE tenant_id = ?",
-    [String(s.id), monto, s.init_point, req.tenant.id]);
-  await auditarUsuario(req, 'debito_automatico', { preapproval: s.id });
-  res.json({ ok: true, link: s.init_point });
+    [String(s.id), monto, s.init_point, tenant.id]);
+  return { ok: true, link: s.init_point, id: s.id, monto };
+}
+
+router.post('/debito', r(async (req, res) => {
+  const d = await crearLinkDebito(req.tenant);
+  if (!d.ok) return res.status(d.status).json({ ok: false, error: d.error });
+  await auditarUsuario(req, 'debito_automatico', { preapproval: d.id });
+  res.json({ ok: true, link: d.link });
 }));
 
 router.get('/facturas/:id/pdf', r(async (req, res) => {
@@ -205,3 +216,4 @@ router.get('/facturas/:id/pdf', r(async (req, res) => {
 module.exports = router;
 module.exports.validarDatos = validarDatos;
 module.exports.vista = vista;
+module.exports.crearLinkDebito = crearLinkDebito;

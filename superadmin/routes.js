@@ -20,6 +20,9 @@
  *   POST  /tenants/:id/migrar           aplica migraciones pendientes a ese tenant
  *   GET   /tenants/:id/uso              uso por mes + estado del bot + consumo de IA del mes
  *   POST  /tenants/:id/invitar          { email, name, role } crea el usuario y le manda la invitación
+ *                                       (sin envío de mails configurado devuelve el link para copiar)
+ *   GET   /tenants/:id/usuarios         usuarios del CRM del tenant
+ *   POST  /tenants/:id/usuarios/:uid/link   link para elegir contraseña (copiable, no depende del mail)
  *   POST  /tenants/:id/impersonar       token de owner para soporte (auditado)
  *   GET   /uso?mes=YYYY-MM[&recalcular=1]   uso de todos los tenants (facturación)
  *   GET   /auditoria?tenant_id=&limit=
@@ -367,6 +370,31 @@ router.get('/tenants/:id/uso', h(async (req, res) => {
 }));
 
 // Invitar un usuario a un tenant (ej. el dueño, al dar de alta un cliente)
+router.get('/tenants/:id/usuarios', h(async (req, res) => {
+  const t = await tenantVivo(req.params.id);
+  const usuarios = await runWithTenant(t, async () => {
+    const [rows] = await db.execute("SELECT id, name, email, role, active FROM users WHERE email NOT LIKE '%@sistema.local' ORDER BY active DESC, FIELD(role, 'owner', 'director', 'gerente', 'supervisor', 'vendedor'), name");
+    return rows.map((u) => ({ ...u, active: !!u.active }));
+  });
+  res.json({ ok: true, usuarios });
+}));
+
+// Link para que el usuario elija su contraseña (invitación que venció, se olvidó la clave, sin mails).
+// Vence en 72 horas y sirve una sola vez; uno nuevo invalida los anteriores.
+router.post('/tenants/:id/usuarios/:uid/link', h(async (req, res) => {
+  const t = await tenantVivo(req.params.id);
+  const cuentas = require('../services/cuentas');
+  const r = await runWithTenant(t, async () => {
+    const [[u]] = await db.execute('SELECT id, name, email, active FROM users WHERE id = ?', [Number(req.params.uid)]);
+    if (!u) throw Object.assign(new Error('Usuario inexistente'), { status: 404 });
+    if (!u.active) throw Object.assign(new Error('El usuario está desactivado: reactivalo desde el CRM'), { status: 409 });
+    const token = await cuentas.crearToken(u.id, 'invitacion', { ip: req.ip });
+    return { user: { id: u.id, name: u.name, email: u.email }, link: require('../tenancy/urls').linkTenant(t, 'restablecer', { token }) };
+  });
+  await auditar(req, 'link_contrasena', t.id, { slug: t.slug, user_id: r.user.id, email: r.user.email });
+  res.json({ ok: true, ...r, vence_en: '72 horas' });
+}));
+
 router.post('/tenants/:id/invitar', h(async (req, res) => {
   const t = await tenantVivo(req.params.id);
   const email = String(req.body?.email || '').trim().toLowerCase();
@@ -453,5 +481,6 @@ router.get('/auditoria', h(async (req, res) => {
 router.use(require('./ia'));
 router.use(require('./cobranzas'));
 router.use(require('./errores'));
+router.use(require('./sistema'));
 
 module.exports = router;

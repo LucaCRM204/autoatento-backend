@@ -12,6 +12,7 @@
  *   PUT  /tenants/:id/precios               { abono, usuario_extra, bloque, setup, motivo } (null = el del plan)
  *   POST /tenants/:id/setup                 { monto?, modalidad: '50' | '100' } -> cobro de setup (con 50: solo la 1.ª mitad)
  *   POST /tenants/:id/setup/entregado       genera el cobro del 50 % a la entrega y avisa al cliente
+ *   POST /tenants/:id/debito/link           link de débito automático (Mercado Pago) para pasarle al cliente
  *   POST /tenants/:id/mora                  { pausada: true | false }
  *   POST /cobros/:id/condonar               condona el recargo
  *   POST /cobros/:id/prorroga               { dias } unos días más
@@ -50,6 +51,7 @@ const h = (fn) => (req, res) => fn(req, res).catch((e) => {
   res.status(500).json({ ok: false, error: 'Error interno' });
 });
 const quien = (req) => req.superadmin?.email || 'superadmin';
+const TIPOS_CUENTA = ['cliente', 'demo', 'interno', 'prueba'];
 const AJUSTES = ['transferencia', 'bloque_conversaciones', 'bloque_precio', 'bloques_max_mes', 'vencimiento_dias', 'mora_recargo_pct',
   'mora_dias_sin_ia', 'mora_dias_solo_lectura', 'mora_dias_baja', 'setup_descuento_pct', 'monotributo_categoria', 'monotributo_topes', 'monotributo_topes_desde'];
 
@@ -74,7 +76,7 @@ router.get('/cobranzas', h(async (req, res) => {
        FROM comprobantes_transferencia ct JOIN tenants t ON t.id = ct.tenant_id JOIN cobros c ON c.id = ct.cobro_id
       WHERE ct.estado = 'pendiente' ORDER BY ct.id`);
   const [clientes] = await pool.query(
-    `SELECT t.id, t.slug, t.nombre, t.plan, f.no_facturar, f.cobranza_estado, f.dias_atraso, f.fecha_alta, f.mp_preapproval_estado, f.medio_caido
+    `SELECT t.id, t.slug, t.nombre, t.plan, f.no_facturar, f.tipo_cuenta, f.cobranza_estado, f.dias_atraso, f.fecha_alta, f.mp_preapproval_estado, f.medio_caido
        FROM facturacion_clientes f JOIN tenants t ON t.id = f.tenant_id ORDER BY t.nombre`);
   res.json({
     ok: true, meses, morosos, proximos, monotributo, ipc, banderas: banderas(),
@@ -164,11 +166,20 @@ router.put('/tenants/:id/facturacion', h(async (req, res) => {
     d.dia_cobro = b.fecha_alta ? Math.min(28, Number(b.fecha_alta.slice(8))) : null; // los meses cortos cobran el 28
   }
   if (b.no_facturar !== undefined) d.no_facturar = b.no_facturar ? 1 : 0;
+  if (b.tipo_cuenta !== undefined) {
+    if (!TIPOS_CUENTA.includes(b.tipo_cuenta)) return res.status(400).json({ ok: false, error: `Tipo de cuenta: ${TIPOS_CUENTA.join(', ')}` });
+    d.tipo_cuenta = b.tipo_cuenta;
+    if (b.tipo_cuenta !== 'cliente') d.no_facturar = 1; // demo, interno y prueba nunca se facturan
+  }
+  if (d.no_facturar === 0) {
+    const tipo = b.tipo_cuenta ?? (await cobros.datosCliente(t.id))?.tipo_cuenta ?? 'cliente';
+    if (tipo !== 'cliente') return res.status(400).json({ ok: false, error: `Una cuenta ${tipo} no se factura: para cobrarle, cambiá el tipo de cuenta a "cliente"` });
+  }
   if (!Object.keys(d).length) return res.status(400).json({ ok: false, error: 'No mandaste datos' });
   const pool = getControlPool();
   await pool.execute('INSERT IGNORE INTO facturacion_clientes (tenant_id) VALUES (?)', [t.id]);
   await pool.execute(`UPDATE facturacion_clientes SET ${Object.keys(d).map((k) => `${k} = ?`).join(', ')} WHERE tenant_id = ?`, [...Object.values(d), t.id]);
-  if (b.no_facturar !== undefined) await mora.recalcular(t.id, { motivo: 'no_facturar' }).catch(() => {});
+  if (d.no_facturar !== undefined) await mora.recalcular(t.id, { motivo: 'no_facturar' }).catch(() => {});
   estadoCobranza.invalidar(t.id);
   await auditar(req, 'facturacion_datos', t.id, { campos: Object.keys(d) });
   res.json({ ok: true });
@@ -203,6 +214,15 @@ async function conLink(t, ids) {
   }
   return lista;
 }
+
+// Link de débito automático para pasarle al cliente (ej. en la llamada del alta). El mismo que genera él desde Mi cuenta.
+router.post('/tenants/:id/debito/link', h(async (req, res) => {
+  const t = await tenantDe(req);
+  const d = await require('../routes/facturacion').crearLinkDebito(t);
+  if (!d.ok) return res.status(d.status).json({ ok: false, error: d.error });
+  await auditar(req, 'debito_link', t.id, { slug: t.slug, preapproval: d.id, monto: d.monto });
+  res.json({ ok: true, link: d.link, monto: d.monto });
+}));
 
 router.post('/tenants/:id/setup/entregado', h(async (req, res) => {
   const t = await tenantDe(req);

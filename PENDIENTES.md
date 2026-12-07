@@ -59,7 +59,8 @@ Las referencias `archivo:línea` son del estado auditado (commits `c4749dd` back
 - No hay medición de consumo de IA por tenant (solo `agent_runs.input/output_tokens` dentro de
   cada base) ni tope de gasto: todo tenant sin key propia gasta la key global de la plataforma.
 - No hay estado de WhatsApp visible para el tenant (solo el superadmin lo ve en "uso").
-- `services/pdfGenerator.js` no existe: `POST /api/presupuestos/generar-pdf` da 501.
+- ~~`services/pdfGenerator.js` no existe: `POST /api/presupuestos/generar-pdf` da 501.~~ Resuelto: se sacó la
+  ruta; el PDF del presupuesto lo arma el CRM en el navegador.
 - `initiateLeadOffer` (socket-server) nunca se llama. Tres mecanismos de asignación distintos
   (porcentaje en `leads.js`, round-robin de `utils/assign`, round-robin de webhooks).
 - Front:
@@ -129,7 +130,7 @@ Lo estructural está bien resuelto (ver sección 1). Riesgos concretos:
 5. Socket handshake no verifica en la base que el usuario exista y esté activo.
 6. Eventos `notification` se emiten a todo el room del tenant y el front filtra por
    `targetUserId` (fuga dentro del tenant, no entre tenants).
-7. Uploads de multer en una carpeta compartida (`uploads/temp`) y sin limpieza en el 501.
+7. ~~Uploads de multer en una carpeta compartida (`uploads/temp`) y sin limpieza en el 501.~~ Resuelto: se sacó la ruta.
 8. Front: `token` en `localStorage` sin namespace de tenant (en un mismo origen con varios tenants
    la sesión se pisa; el backend rechaza el token ajeno). `/superadmin` se sirve en cualquier
    dominio de cliente. El chat de WhatsApp llama al bot sin JWT ni tenant.

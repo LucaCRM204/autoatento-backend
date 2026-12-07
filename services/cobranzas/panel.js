@@ -23,7 +23,7 @@ async function resumenMeses({ meses = 12, hoy = hoyAR() } = {}) {
   const [fact] = await pool.execute(
     "SELECT DATE_FORMAT(c.fecha, '%Y-%m') AS mes, SUM(c.total) AS total, SUM(CASE WHEN c.estado IN ('pendiente','vencido') THEN c.total ELSE 0 END) AS pendiente FROM cobros c JOIN facturacion_clientes f ON f.tenant_id = c.tenant_id WHERE c.estado <> 'anulado' AND f.no_facturar = 0 AND c.fecha >= ? GROUP BY mes", [desde]);
   const [cob] = await pool.execute(
-    "SELECT DATE_FORMAT(DATE_SUB(c.pagado_at, INTERVAL 3 HOUR), '%Y-%m') AS mes, SUM(c.pagado_monto) AS cobrado FROM cobros c WHERE c.estado = 'pagado' AND c.pagado_at >= ? GROUP BY mes", [desde]);
+    "SELECT DATE_FORMAT(DATE_SUB(c.pagado_at, INTERVAL 3 HOUR), '%Y-%m') AS mes, SUM(c.pagado_monto) AS cobrado FROM cobros c JOIN facturacion_clientes f ON f.tenant_id = c.tenant_id WHERE c.estado = 'pagado' AND f.no_facturar = 0 AND c.pagado_at >= ? GROUP BY mes", [desde]);
   const F = new Map(fact.map((r) => [r.mes, r]));
   const C = new Map(cob.map((r) => [r.mes, r]));
   return lista.map((mes) => ({ mes, facturado: n(F.get(mes)?.total), cobrado: n(C.get(mes)?.cobrado), pendiente: n(F.get(mes)?.pendiente) }));
@@ -77,7 +77,7 @@ async function exportar({ desde, hasta }) {
     `SELECT c.*, t.slug, t.nombre AS tenant, f.razon_social, f.doc_tipo, f.doc_numero, fa.numero AS factura_nro, fa.cae
        FROM cobros c JOIN tenants t ON t.id = c.tenant_id LEFT JOIN facturacion_clientes f ON f.tenant_id = c.tenant_id
        LEFT JOIN facturas fa ON fa.cobro_id = c.id AND fa.tipo = 'factura_c' AND fa.estado = 'emitida'
-      WHERE c.fecha BETWEEN ? AND ? ORDER BY c.fecha, c.id`, [desde, hasta]);
+      WHERE c.fecha BETWEEN ? AND ? AND COALESCE(f.no_facturar, 0) = 0 ORDER BY c.fecha, c.id`, [desde, hasta]);
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('Cobros');
   ws.columns = [

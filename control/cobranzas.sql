@@ -89,6 +89,16 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+-- Tipo de cuenta: solo 'cliente' es plata real. demo (de ventas), interno (PymeAtenta) y prueba
+-- quedan fuera de cobranzas, mora, métricas y topes de monotributo (siempre con no_facturar = 1).
+SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturacion_clientes' AND COLUMN_NAME = 'tipo_cuenta');
+SET @sql := IF(@c = 0, 'ALTER TABLE facturacion_clientes ADD COLUMN tipo_cuenta ENUM(''cliente'',''demo'',''interno'',''prueba'') NOT NULL DEFAULT ''cliente'' AFTER tenant_id', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+UPDATE facturacion_clientes SET no_facturar = 1 WHERE tipo_cuenta <> 'cliente' AND no_facturar = 0;
+
 -- Cobros: abono mensual, setup, bloques comprados, extras.
 CREATE TABLE IF NOT EXISTS cobros (
   id INT AUTO_INCREMENT PRIMARY KEY,

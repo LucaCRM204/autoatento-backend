@@ -91,6 +91,22 @@ async function buscarPagos({ dias = 3 } = {}) {
   return llamar('GET', `/v1/payments/search?${q}`);
 }
 
+/**
+ * Modo de las credenciales, sin exponerlas: 'prueba' (token TEST- o cuenta de prueba, tag
+ * test_user en /users/me) o 'produccion'. { modo: null } si no hay token o MP no respondió.
+ */
+async function detectarModo() {
+  const token = String(process.env.MP_ACCESS_TOKEN || '');
+  if (!token) return { modo: null, motivo: 'sin MP_ACCESS_TOKEN' };
+  if (token.startsWith('TEST-')) return { modo: 'prueba', motivo: 'credenciales de prueba (TEST-)' };
+  const r = await llamar('GET', '/users/me');
+  if (!r.ok) return { modo: null, motivo: `Mercado Pago no respondió /users/me (${r.status || 'sin conexión'})` };
+  const tags = Array.isArray(r.data?.tags) ? r.data.tags : [];
+  return tags.includes('test_user')
+    ? { modo: 'prueba', motivo: 'cuenta de prueba de Mercado Pago (test_user)' }
+    : { modo: 'produccion', motivo: 'cuenta real de Mercado Pago' };
+}
+
 /** Pagos de una external_reference (cobro:<id> o tenant:<id>), los más nuevos primero. */
 async function pagosPorReferencia(ref, { dias = null } = {}) {
   const q = new URLSearchParams({ external_reference: ref, sort: 'date_created', criteria: 'desc', limit: '50' });
@@ -125,5 +141,5 @@ function verificarFirma({ firma, requestId, dataId, secreto = process.env.MP_WEB
 
 module.exports = {
   habilitado, crearPreferencia, crearSuscripcion, actualizarSuscripcion, obtenerPago, obtenerSuscripcion,
-  obtenerCobroSuscripcion, buscarPagos, pagosPorReferencia, verificarFirma, urlWebhook,
+  obtenerCobroSuscripcion, buscarPagos, pagosPorReferencia, verificarFirma, urlWebhook, detectarModo,
 };

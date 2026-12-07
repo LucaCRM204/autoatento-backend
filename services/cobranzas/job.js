@@ -25,14 +25,24 @@ async function diario({ hoy = hoyAR() } = {}) {
 }
 
 let timers = [];
+// Para Panel → Estado del sistema: cuándo toca la próxima corrida de cada tarea
+const agenda = { verificacion: { cada: null, proxima: null }, cobranzas: { cada: null, proxima: null } };
+const programar = (clave, cada, primera, fn) => {
+  agenda[clave] = { cada, proxima: new Date(Date.now() + primera).toISOString() };
+  const correr = () => { agenda[clave].proxima = new Date(Date.now() + cada).toISOString(); return fn(); };
+  timers.push(setTimeout(correr, primera).unref(), setInterval(correr, cada).unref());
+};
+
 function iniciarVerificacion() {
   if (!mp.habilitado()) return;
+  // Credenciales de prueba o de producción, contra MP_SANDBOX (y links viejos si cambiaron)
+  timers.push(setTimeout(() => require('./mpModo').chequear().catch((e) => console.error('[mp] chequeo de credenciales:', e.message)), 3000).unref());
   const cada = Number(process.env.MP_VERIFICAR_MS ?? 600000);
   if (!(cada > 0)) { console.log('💳 Verificación automática de pagos de Mercado Pago apagada (MP_VERIFICAR_MS=0)'); return; }
   const correr = () => verificar.verificarPendientes()
     .then((r) => { if (r.pagados.length) console.log(`[cobranzas] verificación MP: ${r.pagados.length} cobro(s) pagado(s): #${r.pagados.join(', #')}`); })
     .catch((e) => console.error('[cobranzas] verificación MP:', e.message));
-  timers.push(setTimeout(correr, 30000).unref(), setInterval(correr, cada).unref());
+  programar('verificacion', cada, 30000, correr);
   console.log(`💳 Verificación de pagos de Mercado Pago cada ${Math.round(cada / 60000)} min · avisos en ${mp.urlWebhook() || '(sin URL pública: solo verificación)'}`);
 }
 
@@ -41,10 +51,10 @@ function iniciar() {
   if (!flag('COBRANZAS_AUTOMATICAS')) { console.log('💳 Cobranzas automáticas apagadas (COBRANZAS_AUTOMATICAS=1 para prenderlas)'); return; }
   const cada = Number(process.env.COBRANZAS_JOB_MS || 3600000);
   const correr = () => diario().then((r) => { if (r.abonos?.length) console.log(`[cobranzas] ${r.abonos.length} abono(s) generado(s)`); }).catch(() => {});
-  timers.push(setTimeout(correr, 20000).unref(), setInterval(correr, cada).unref());
+  programar('cobranzas', cada, 20000, correr);
   timers.push(setInterval(() => transferencias.conciliar().catch((e) => console.error('[cobranzas] conciliar:', e.message)), 30 * 60000).unref());
   console.log(`💳 Cobranzas automáticas cada ${Math.round(cada / 60000)} min`);
 }
 function detener() { timers.forEach(clearInterval); timers = []; }
 
-module.exports = { diario, iniciar, detener };
+module.exports = { diario, iniciar, detener, agenda: () => agenda };

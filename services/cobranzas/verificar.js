@@ -14,6 +14,7 @@ const errores = require('../errores');
 const mp = require('./mercadopago');
 const cobros = require('./cobros');
 const mpWebhook = require('./mpWebhook');
+const estadoSistema = require('../estadoSistema');
 
 const ABIERTO = new Set(['pendiente', 'vencido']);
 
@@ -84,6 +85,7 @@ async function verificarPendientes({ limite = 200 } = {}) {
       mensaje: 'Mercado Pago: falló la verificación automática de pagos', extra: { fallas: fallas.slice(0, 20) },
     });
   }
+  await estadoSistema.guardar('mp_ultima_verificacion', { ok: !fallas.length, revisados: rows.length, pagados: pagados.length, fallas: fallas.length });
   return { revisados: rows.length, pagados, fallas };
 }
 

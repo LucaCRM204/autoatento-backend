@@ -1,47 +1,7 @@
 const router = require('express').Router();
 const pool = require('../db');
 const { authenticateToken } = require('../middleware/auth');
-const { rebindTenant } = require('../tenancy/middleware');
 const { resolverMarca } = require('../tenancy/settings');
-const fs = require('fs');
-const multer = require('multer');
-const path = require('path');
-
-// Configurar multer para manejar archivos (imágenes del presupuesto)
-const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    const uploadDir = path.join(__dirname, '../uploads/temp');
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-    cb(null, uploadDir);
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
-  }
-});
-
-const upload = multer({
-  storage: storage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB max
-  fileFilter: function (req, file, cb) {
-    if (file.mimetype.startsWith('image/')) {
-      cb(null, true);
-    } else {
-      cb(new Error('Solo se permiten archivos de imagen'));
-    }
-  }
-});
-
-// pdfGenerator es opcional: si el archivo no está todavía, el server bootea igual
-// y solo el endpoint /generar-pdf devuelve 501 hasta que lo agregues.
-let generarPresupuestoPDF = null;
-try {
-  ({ generarPresupuestoPDF } = require('../services/pdfGenerator'));
-} catch (e) {
-  console.warn('⚠️ services/pdfGenerator no disponible — /presupuestos/generar-pdf deshabilitado:', e.message);
-}
 
 // Función para verificar si es Owner
 async function isOwner(userId) {
@@ -225,83 +185,6 @@ router.delete('/:id', authenticateToken, async (req, res) => {
   }
 });
 
-// POST generar PDF del presupuesto CON ARCHIVOS
-router.post('/generar-pdf', authenticateToken, upload.fields([
-  { name: 'imagen1', maxCount: 1 },
-  { name: 'imagen2', maxCount: 1 },
-  { name: 'imagen3', maxCount: 1 },
-  { name: 'imagenCotizador', maxCount: 1 }
-]), rebindTenant, async (req, res) => { // multer (streams) puede perder el contexto del tenant
-  const uploadedFiles = [];
-
-  try {
-    if (!generarPresupuestoPDF) {
-      return res.status(501).json({ error: 'Generador de PDF no instalado en este servidor (falta services/pdfGenerator.js)' });
-    }
-
-    console.log(`User ${req.user.username || 'unknown'} (ID: ${req.user.userId || req.user.id}) accessing POST /generar-pdf`);
-
-    const formData = req.body && req.body.data ? JSON.parse(req.body.data) : (req.body || {});
-
-    const imagenes = [];
-    if (req.files) {
-      if (req.files.imagen1) {
-        imagenes[0] = req.files.imagen1[0].path;
-        uploadedFiles.push(req.files.imagen1[0].path);
-      }
-      if (req.files.imagen2) {
-        imagenes[1] = req.files.imagen2[0].path;
-        uploadedFiles.push(req.files.imagen2[0].path);
-      }
-      if (req.files.imagen3) {
-        imagenes[2] = req.files.imagen3[0].path;
-        uploadedFiles.push(req.files.imagen3[0].path);
-      }
-      if (req.files.imagenCotizador) {
-        formData.imagenCotizador = req.files.imagenCotizador[0].path;
-        uploadedFiles.push(req.files.imagenCotizador[0].path);
-      }
-    }
-
-    formData.imagenes = imagenes;
-
-    const { filePath, fileName } = await generarPresupuestoPDF(formData);
-
-    res.download(filePath, fileName, (err) => {
-      if (err) {
-        console.error('Error sending file:', err);
-      }
-
-      fs.unlink(filePath, (unlinkErr) => {
-        if (unlinkErr) {
-          console.error('Error deleting PDF file:', unlinkErr);
-        } else {
-          console.log('PDF file deleted successfully:', fileName);
-        }
-      });
-
-      uploadedFiles.forEach(file => {
-        fs.unlink(file, (unlinkErr) => {
-          if (unlinkErr) {
-            console.error('Error deleting uploaded file:', unlinkErr);
-          }
-        });
-      });
-    });
-
-  } catch (error) {
-    console.error('Error POST /presupuestos/generar-pdf:', error);
-
-    uploadedFiles.forEach(file => {
-      fs.unlink(file, (unlinkErr) => {
-        if (unlinkErr) {
-          console.error('Error deleting uploaded file after error:', unlinkErr);
-        }
-      });
-    });
-
-    res.status(500).json({ error: 'Error al generar PDF' });
-  }
-});
+// El PDF del presupuesto lo arma el CRM en el navegador (frontend: services/presupuestos.ts).
 
 module.exports = router;
