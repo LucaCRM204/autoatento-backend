@@ -61,3 +61,21 @@ test('R2: sube el día firmado y deja solo los 7 días más nuevos', async () =>
     s3.srv.close();
   }
 });
+
+test('R2: listar agrupa por día y la retención con todos los días reales solo borra el de prueba', async () => {
+  const s3 = await s3Falso();
+  Object.assign(process.env, { R2_ACCESS_KEY_ID: 'KEY', R2_SECRET_ACCESS_KEY: 'SECRETO', R2_BUCKET: 'bucket', R2_ENDPOINT: s3.url });
+  try {
+    s3.objetos.set('2026-12-07/crm_demo.sql.gz', Buffer.from('x'));
+    s3.objetos.set('2026-12-07/resumen.json', Buffer.from('{}'));
+    s3.objetos.set('1999-01-01/prueba-retencion.txt', Buffer.from('x'));
+    const r2 = require('../r2');
+    const dias = await r2.listar();
+    assert.deepEqual(dias.map((d) => [d.fecha, d.archivos]), [['2026-12-07', 2], ['1999-01-01', 1]]);
+    const borrados = await r2.podarR2(1, () => {});
+    assert.deepEqual(borrados, ['1999-01-01']);
+    assert.ok(s3.objetos.has('2026-12-07/crm_demo.sql.gz'));
+  } finally {
+    s3.srv.close();
+  }
+});

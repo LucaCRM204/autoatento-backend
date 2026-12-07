@@ -18,25 +18,7 @@ const DIAS = Number(process.env.RETENCION_DIAS || 7);
 const log = (m) => console.log(`${new Date().toISOString()} ${m}`);
 if (!URL_DB) { log('Falta MYSQL_URL'); process.exit(1); }
 
-/** Informa el resultado al panel (base de control). Nunca tira: el backup ya está hecho o falló igual. */
-async function informar(resultado) {
-  let c;
-  try {
-    const mysql = require('mysql2/promise');
-    c = await mysql.createConnection({ uri: URL_DB, database: process.env.CONTROL_DB_NAME || 'autoatento_control' });
-    const [[prev]] = await c.query("SELECT valor FROM ajustes WHERE clave = 'estado_backup'");
-    const anterior = prev?.valor ? JSON.parse(prev.valor) : {};
-    const at = new Date().toISOString();
-    const valor = resultado.ok
-      ? { ok: true, at, ultimo_ok: { at: resultado.at || at, fecha: resultado.fecha, bases: resultado.bases, kb: resultado.kb, segundos: resultado.segundos, r2: resultado.r2 } }
-      : { ok: false, at, error: String(resultado.error || '').slice(0, 200), ultimo_ok: anterior.ultimo_ok || null };
-    await c.query("INSERT INTO ajustes (clave, valor) VALUES ('estado_backup', ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)", [JSON.stringify(valor)]);
-  } catch (e) {
-    log(`[backup] no se pudo informar el estado al panel: ${e.message}`);
-  } finally {
-    if (c) await c.end().catch(() => {});
-  }
-}
+const { informar, resumenDia } = require('./informe');
 
 let corriendo = false;
 async function correr(motivo) {
@@ -77,17 +59,15 @@ fs.mkdirSync(DIR, { recursive: true });
 const hayHoy = fs.existsSync(path.join(DIR, hoyAR(), 'resumen.json'));
 if (!hayHoy) correr('arranque: no había backup de hoy');
 else {
-  // Ya había backup de hoy (reinicio o deploy): se informa ese, para que el panel no quede sin datos
-  try {
-    const archivo = path.join(DIR, hoyAR(), 'resumen.json');
-    const res = JSON.parse(fs.readFileSync(archivo, 'utf8'));
-    const bases = res.bases || {};
-    const kb = Math.round(Object.values(bases).reduce((a, b) => a + (b.bytes || 0), 0) / 1024);
-    // La hora real del backup (no la del reinicio)
-    informar({ ok: true, at: fs.statSync(archivo).mtime.toISOString(), fecha: res.fecha || hoyAR(), bases: Object.keys(bases).length, kb, segundos: null, r2: null });
-  } catch (e) {
-    log(`[backup] no se pudo leer el resumen de hoy: ${e.message}`);
-  }
+  // Ya había backup de hoy (reinicio o deploy): se informa ese (con su hora real) y, si R2 está
+  // cargado, se sube la copia (por si R2 se configuró después del backup de la madrugada).
+  (async () => {
+    let dia;
+    try { dia = resumenDia(DIR, hoyAR()); } catch (e) { log(`[backup] no se pudo leer el resumen de hoy: ${e.message}`); return; }
+    const r2 = require('./r2');
+    const copia = r2.configurado() ? await r2.copiar(DIR, dia.fecha, { dias: DIAS, log }) : null;
+    await informar({ ok: true, ...dia, segundos: null, r2: copia ? !!copia.ok : false }, { log });
+  })();
 }
 programar();
 process.on('SIGTERM', () => { log('SIGTERM'); process.exit(0); });

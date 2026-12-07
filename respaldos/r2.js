@@ -70,6 +70,22 @@ async function podarR2(dias = 7, log = console.log) {
   return viejas;
 }
 
+/** Qué hay en el bucket: [{ fecha, archivos, kb }] (más nuevo primero). */
+async function listar() {
+  const xml = await pedir('GET', '', { query: { 'list-type': '2' } });
+  const dias = new Map();
+  for (const [, cont] of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+    const clave = (/<Key>([^<]+)<\/Key>/.exec(cont) || [])[1] || '';
+    const bytes = Number((/<Size>(\d+)<\/Size>/.exec(cont) || [])[1] || 0);
+    const fecha = clave.split('/')[0];
+    const d = dias.get(fecha) || { fecha, archivos: 0, kb: 0 };
+    d.archivos += 1;
+    d.kb += bytes / 1024;
+    dias.set(fecha, d);
+  }
+  return [...dias.values()].map((d) => ({ ...d, kb: Math.round(d.kb) })).sort((a, b) => (a.fecha < b.fecha ? 1 : -1));
+}
+
 /** Copia del día a R2 + retención. Nunca tira: si falla, el backup del volumen ya está. */
 async function copiar(dir, fecha, { dias = 7, log = console.log } = {}) {
   if (!configurado()) { log('[backup] R2 sin configurar (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET): el backup queda solo en el volumen'); return { ok: false, motivo: 'sin_configurar' }; }
@@ -83,4 +99,4 @@ async function copiar(dir, fecha, { dias = 7, log = console.log } = {}) {
   }
 }
 
-module.exports = { copiar, configurado, pedir, podarR2 };
+module.exports = { copiar, configurado, pedir, podarR2, listar };
