@@ -423,12 +423,29 @@ router.get('/bot-config', intakeAuth, (req, res) => {
 //   POST /api/webhooks/uso-ia   { modelo, tokens_entrada, tokens_salida }  después de cada respuesta
 //   POST /api/webhooks/derivar  { telefono, nombre?, motivo?, contexto?, ultimo_mensaje? }
 // ========================================
-async function estadoBot(tenant) {
+//
+// Con ?telefono= (pymeatenta-bot): se cuenta la CONVERSACIÓN de ese contacto en el
+// mes (services/conversaciones.js). En los planes por conversaciones el bot no se
+// corta por respuestas: al pasar el cupo se suma un bloque; con el tope de bloques,
+// las conversaciones nuevas se derivan.
+async function estadoBot(tenant, telefono = null) {
   const e = await usoIa.estado(tenant);
+  let motivo = e.motivo;
+  let conv = null;
+  if (telefono) {
+    if (motivo === 'cupo' && e.por_conversaciones) motivo = null; // el cupo de respuestas es del asistente
+    if (!motivo) {
+      const r = await require('../services/conversaciones').atender(tenant, telefono);
+      if (!r.permitido) motivo = r.motivo;
+      conv = { nueva: r.nueva, bloque: r.bloque || null };
+    }
+  }
+  const permitido = !motivo;
   return {
-    permitido: e.permitido,
-    motivo: e.motivo,
-    mensaje_derivacion: e.permitido ? null : await ajustes.get('ia_mensaje_derivacion'),
+    permitido,
+    motivo,
+    ...(conv ? { conversacion: conv } : {}),
+    mensaje_derivacion: permitido ? null : await ajustes.get('ia_mensaje_derivacion'),
     cupo: e.cupo,
     usadas: e.usadas,
     restantes: e.restantes,
@@ -441,7 +458,7 @@ async function estadoBot(tenant) {
 router.get('/uso-ia', intakeAuth, async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
-    res.json({ ok: true, ...(await estadoBot(req.tenant)) });
+    res.json({ ok: true, ...(await estadoBot(req.tenant, req.query.telefono ? String(req.query.telefono) : null)) });
   } catch (e) {
     console.error('[webhooks] uso-ia GET:', e.message);
     // Si no se puede medir, no se corta la atención al cliente

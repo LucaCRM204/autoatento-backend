@@ -16,6 +16,20 @@ const DEFAULTS = {
   ia_paquetes: [{ respuestas: 500, precio: 0 }, { respuestas: 1000, precio: 0 }, { respuestas: 2500, precio: 0 }],
   moneda: 'ARS',
   cotizacion_usd: null,
+  // ---- cobranzas ----
+  bloque_conversaciones: 200, // conversaciones por bloque de excedente
+  bloque_precio: 20000, // precio del bloque (se cobra en el próximo abono)
+  bloques_max_mes: 3, // tope de seguridad: después de estos bloques, el bot deriva las conversaciones nuevas
+  vencimiento_dias: 5, // días corridos desde la fecha del cobro
+  mora_recargo_pct: 5, // recargo por mora, una sola vez por cobro
+  mora_dias_sin_ia: 10, // desde el vencimiento: el bot deja de usar IA
+  mora_dias_solo_lectura: 20, // el CRM queda en solo lectura
+  mora_dias_baja: 45, // baja (con exportación)
+  setup_descuento_pct: 25, // descuento por pagar el 100 % del setup (oferta vigente)
+  transferencia: { titular: '', cuit: '', banco: '', cbu: '', cvu: '', alias: '' },
+  monotributo_categoria: 'H',
+  monotributo_topes: { F: 45151659, G: 53995798, H: 81924660 }, // ingresos brutos anuales, desde agosto 2026
+  monotributo_topes_desde: '2026-08',
 };
 const RESPUESTAS_DEFAULT = 1000;
 
@@ -32,7 +46,54 @@ const numeroONull = (v, nombre, max) => {
   return n;
 };
 
+const entero = (v, nombre, min, max) => {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) throw err(`${nombre}: un número entero entre ${min} y ${max}`);
+  return n;
+};
+const plata = (v, nombre) => {
+  const n = Math.round(Number(v) * 100) / 100;
+  if (!Number.isFinite(n) || n < 0 || n > 1e10) throw err(`${nombre}: un importe en pesos`);
+  return n;
+};
+
 const VALIDAR = {
+  bloque_conversaciones: (v) => entero(v, 'Conversaciones por bloque', 1, 100000),
+  bloque_precio: (v) => plata(v, 'Precio del bloque'),
+  bloques_max_mes: (v) => entero(v, 'Bloques por mes', 0, 50),
+  vencimiento_dias: (v) => entero(v, 'Días para el vencimiento', 0, 60),
+  mora_recargo_pct: (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 50) throw err('Recargo por mora: entre 0 y 50 %'); return n; },
+  mora_dias_sin_ia: (v) => entero(v, 'Días hasta cortar la IA', 1, 365),
+  mora_dias_solo_lectura: (v) => entero(v, 'Días hasta solo lectura', 1, 365),
+  mora_dias_baja: (v) => entero(v, 'Días hasta la baja', 1, 730),
+  setup_descuento_pct: (v) => { const n = Number(v); if (!Number.isFinite(n) || n < 0 || n > 90) throw err('Descuento del setup: entre 0 y 90 %'); return n; },
+  transferencia: (v) => {
+    if (!v || typeof v !== 'object') throw err('Datos de transferencia: mandá un objeto');
+    const out = {};
+    for (const k of ['titular', 'cuit', 'banco', 'cbu', 'cvu', 'alias']) out[k] = String(v[k] ?? '').trim().slice(0, 100);
+    for (const k of ['cbu', 'cvu']) if (out[k] && !/^\d{22}$/.test(out[k])) throw err(`${k.toUpperCase()}: 22 números`);
+    if (out.alias && !/^[A-Za-z0-9.-]{6,20}$/.test(out.alias)) throw err('Alias: de 6 a 20 letras, números, puntos o guiones');
+    return out;
+  },
+  monotributo_categoria: (v) => {
+    const s = String(v ?? '').trim().toUpperCase();
+    if (!/^[A-K]$/.test(s)) throw err('Categoría de monotributo: una letra de la A a la K');
+    return s;
+  },
+  monotributo_topes: (v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw err('Topes de monotributo: { categoría: importe }');
+    const out = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (!/^[A-K]$/.test(k)) throw err(`Categoría inválida: ${k}`);
+      out[k] = plata(x, `Tope de la categoría ${k}`);
+    }
+    return out;
+  },
+  monotributo_topes_desde: (v) => {
+    const s = String(v ?? '').trim();
+    if (!/^\d{4}-\d{2}$/.test(s)) throw err('Vigencia de los topes: YYYY-MM');
+    return s;
+  },
   ia_tope_global_usd: (v) => numeroONull(v, 'Tope global de IA (USD)', 1e6),
   cotizacion_usd: (v) => numeroONull(v, 'Cotización del dólar', 1e7),
   ia_mensaje_derivacion: (v) => {
@@ -101,9 +162,10 @@ let planesAt = 0;
 async function planes() {
   if (planesCache && Date.now() - planesAt < TTL) return planesCache;
   const [rows] = await getControlPool().query(
-    "SELECT plan, nombre, precio_mensual, ia_respuestas_mes, usuarios_incluidos, precio_usuario_extra FROM planes ORDER BY FIELD(plan, 'bot', 'crm', 'pack', 'esencial', 'pro', 'arm'), plan");
+    "SELECT plan, nombre, precio_mensual, ia_respuestas_mes, conversaciones_mes, usuarios_incluidos, precio_usuario_extra FROM planes ORDER BY FIELD(plan, 'bot', 'crm', 'pack', 'esencial', 'pro', 'arm'), plan");
   planesCache = rows.map((r) => ({
     ...r, precio_mensual: Number(r.precio_mensual), ia_respuestas_mes: Number(r.ia_respuestas_mes),
+    conversaciones_mes: r.conversaciones_mes === null || r.conversaciones_mes === undefined ? null : Number(r.conversaciones_mes),
     usuarios_incluidos: r.usuarios_incluidos === null ? null : Number(r.usuarios_incluidos), precio_usuario_extra: Number(r.precio_usuario_extra || 0),
   }));
   planesAt = Date.now();
@@ -111,7 +173,7 @@ async function planes() {
 }
 
 async function plan(clave) {
-  return (await planes()).find((p) => p.plan === clave) || { plan: clave, nombre: clave, precio_mensual: 0, ia_respuestas_mes: RESPUESTAS_DEFAULT, usuarios_incluidos: null, precio_usuario_extra: 0 };
+  return (await planes()).find((p) => p.plan === clave) || { plan: clave, nombre: clave, precio_mensual: 0, ia_respuestas_mes: RESPUESTAS_DEFAULT, conversaciones_mes: null, usuarios_incluidos: null, precio_usuario_extra: 0 };
 }
 
 async function guardarPlan(clave, cambios) {
@@ -125,6 +187,9 @@ async function guardarPlan(clave, cambios) {
   if (!nombre || nombre.length > 60) throw err('Nombre del plan: entre 1 y 60 caracteres');
   const precio = cambios.precio_mensual === undefined ? actual.precio_mensual : Number(cambios.precio_mensual);
   if (!Number.isFinite(precio) || precio < 0 || precio > 1e9) throw err('Precio mensual inválido');
+  const conv = cambios.conversaciones_mes === undefined ? actual.conversaciones_mes
+    : (cambios.conversaciones_mes === null || cambios.conversaciones_mes === '' ? null : Number(cambios.conversaciones_mes));
+  if (conv !== null && (!Number.isInteger(conv) || conv < 0 || conv > 1e7)) throw err('Conversaciones por mes: un número entero (vacío = el plan no trae bot)');
   const cupo = cambios.ia_respuestas_mes === undefined ? actual.ia_respuestas_mes : Number(cambios.ia_respuestas_mes);
   if (!Number.isInteger(cupo) || cupo < 0 || cupo > 1e7) throw err('Respuestas de IA por mes: un número entero entre 0 y 10.000.000');
   const incl = cambios.usuarios_incluidos === undefined ? actual.usuarios_incluidos
@@ -132,8 +197,8 @@ async function guardarPlan(clave, cambios) {
   if (incl !== null && (!Number.isInteger(incl) || incl < 0 || incl > 10000)) throw err('Usuarios incluidos: un número entero (vacío = sin límite)');
   const extra = cambios.precio_usuario_extra === undefined ? actual.precio_usuario_extra : Number(cambios.precio_usuario_extra);
   if (!Number.isFinite(extra) || extra < 0 || extra > 1e9) throw err('Precio por usuario extra inválido');
-  await getControlPool().execute('UPDATE planes SET nombre = ?, precio_mensual = ?, ia_respuestas_mes = ?, usuarios_incluidos = ?, precio_usuario_extra = ? WHERE plan = ?',
-    [nombre, precio, cupo, incl, extra, clave]);
+  await getControlPool().execute('UPDATE planes SET nombre = ?, precio_mensual = ?, ia_respuestas_mes = ?, conversaciones_mes = ?, usuarios_incluidos = ?, precio_usuario_extra = ? WHERE plan = ?',
+    [nombre, precio, cupo, conv, incl, extra, clave]);
   invalidar();
   return plan(clave);
 }

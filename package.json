@@ -7,7 +7,7 @@
     "start": "node server.js",
     "dev": "nodemon server.js",
     "setup": "node setup-db.js",
-    "test": "node --test --test-reporter=spec test/aislamiento.test.js",
+    "test": "node --test --test-reporter=spec --test-concurrency=1 test/aislamiento.test.js test/cobranzas.test.js",
     "build": "echo 'No build step required for Node.js backend'",
     "control:init": "node scripts/control-init.js",
     "tenant:add": "node scripts/tenant-add.js",
@@ -20,7 +20,8 @@
     "rotate-key": "node scripts/rotate-key.js",
     "comparar-esquema": "node scripts/comparar-esquema.js",
     "demo:rubros": "node scripts/demo-rubros.js",
-    "migrar:fiat": "node scripts/migrar-fiat.js"
+    "migrar:fiat": "node scripts/migrar-fiat.js",
+    "cobranzas:down": "node scripts/cobranzas-down.js"
   },
   "dependencies": {
     "axios": "^1.12.2",
@@ -36,6 +37,9 @@
     "morgan": "^1.10.0",
     "multer": "^2.1.1",
     "mysql2": "^3.14.4",
+    "node-forge": "1.4.4",
+    "pdfkit": "0.21.0",
+    "qrcode": "1.5.4",
     "socket.io": "^4.8.1"
   },
   "devDependencies": {

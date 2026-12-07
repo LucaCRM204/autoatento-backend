@@ -48,7 +48,7 @@ async function enviar(msg) {
     return { ok: true, via: 'memoria' };
   }
   if (process.env.MAIL_TRANSPORT === 'archivo' && process.env.MAIL_ARCHIVO) {
-    require('fs').appendFileSync(process.env.MAIL_ARCHIVO, JSON.stringify({ para: msg.para, asunto: msg.asunto, link: msg.link || null }) + '\n');
+    require('fs').appendFileSync(process.env.MAIL_ARCHIVO, JSON.stringify({ para: msg.para, asunto: msg.asunto, link: msg.link || null, adjuntos: (msg.adjuntos || []).map((a) => a.nombre) }) + '\n');
     return { ok: true, via: 'archivo' };
   }
   const key = process.env.RESEND_API_KEY;
@@ -67,6 +67,8 @@ async function enviar(msg) {
       subject: msg.asunto,
       html,
       text,
+      // adjuntos: [{ nombre, contenido (Buffer o base64) }] (ej. la factura en PDF)
+      ...(msg.adjuntos?.length ? { attachments: msg.adjuntos.map((a) => ({ filename: a.nombre, content: Buffer.isBuffer(a.contenido) ? a.contenido.toString('base64') : a.contenido })) } : {}),
     }, { headers: { Authorization: `Bearer ${key}` }, timeout: 15000 });
     return { ok: true, via: 'resend' };
   } catch (e) {

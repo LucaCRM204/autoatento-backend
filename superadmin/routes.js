@@ -451,6 +451,7 @@ router.get('/auditoria', h(async (req, res) => {
 
 // Control de la IA (cupos, paquetes, avisos, reporte): superadmin/ia.js
 router.use(require('./ia'));
+router.use(require('./cobranzas'));
 router.use(require('./errores'));
 
 module.exports = router;

@@ -29,6 +29,10 @@ async function ensureControlSchema() {
   const conn = await mysql.createConnection({ uri: env.controlDbUrl(), multipleStatements: true });
   try {
     await conn.query(sql);
+    // Cobranzas (control/cobranzas.sql, reversible con cobranzas.down.sql)
+    if (process.env.COBRANZAS_SCHEMA !== '0') {
+      await conn.query(fs.readFileSync(path.join(__dirname, '..', 'control', 'cobranzas.sql'), 'utf8'));
+    }
   } finally {
     await conn.end().catch(() => {});
   }

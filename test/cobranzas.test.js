@@ -1,0 +1,725 @@
+/**
+ * Tests de cobranzas: conversaciones y bloques, cobros, precios acordados, mora,
+ * Mercado Pago (webhooks firmados contra un mock), transferencias con monto
+ * único, Factura C contra un mock de ARCA, IPC y monotributo.
+ * Levanta el server real contra la MySQL de desarrollo (como aislamiento.test.js).
+ */
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('http');
+const crypto = require('crypto');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const forge = require('node-forge');
+const request = require('supertest');
+
+// ---------- Mercado Pago falso ----------
+const MP = { token: 'TEST-token-de-prueba', secreto: 'secreto-webhook-mp-prueba', prefs: [], subs: new Map(), puts: [], pagos: new Map(), autorizados: new Map(), busqueda: [], n: 0 };
+function iniciarMP() {
+  return new Promise((resolve) => {
+    MP.srv = http.createServer((req, res) => {
+      let b = '';
+      req.on('data', (c) => { b += c; });
+      req.on('end', () => {
+        const body = b ? JSON.parse(b) : null;
+        const json = (o, s = 200) => { res.writeHead(s, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+        if (req.headers.authorization !== `Bearer ${MP.token}`) return json({ message: 'invalid token' }, 401);
+        const u = new URL(req.url, 'http://x');
+        const p = u.pathname;
+        if (req.method === 'POST' && p === '/checkout/preferences') {
+          const id = `PREF-${++MP.n}`;
+          MP.prefs.push({ id, ...body });
+          return json({ id, init_point: `https://mp.test/checkout/${id}`, sandbox_init_point: `https://sandbox.mp.test/checkout/${id}` });
+        }
+        if (req.method === 'POST' && p === '/preapproval') {
+          const id = `PRE-${++MP.n}`;
+          MP.subs.set(id, { id, status: 'pending', ...body });
+          return json({ id, status: 'pending', init_point: `https://mp.test/suscripcion/${id}` });
+        }
+        let m = /^\/preapproval\/(.+)$/.exec(p);
+        if (m && req.method === 'PUT') {
+          if (MP.falloPut) return json({ message: 'cannot update amount' }, 400);
+          const s = MP.subs.get(m[1]);
+          if (!s) return json({ message: 'not found' }, 404);
+          s.auto_recurring = { ...s.auto_recurring, ...body.auto_recurring };
+          MP.puts.push({ id: m[1], monto: body.auto_recurring.transaction_amount });
+          return json(s);
+        }
+        if (m && req.method === 'GET') return MP.subs.has(m[1]) ? json(MP.subs.get(m[1])) : json({ message: 'not found' }, 404);
+        if (p === '/v1/payments/search') return json({ results: MP.busqueda });
+        m = /^\/v1\/payments\/(.+)$/.exec(p);
+        if (m) return MP.pagos.has(m[1]) ? json(MP.pagos.get(m[1])) : json({ message: 'not found' }, 404);
+        m = /^\/authorized_payments\/(.+)$/.exec(p);
+        if (m) return MP.autorizados.has(m[1]) ? json(MP.autorizados.get(m[1])) : json({ message: 'not found' }, 404);
+        json({ message: `no existe ${p}` }, 404);
+      });
+    });
+    MP.srv.listen(0, '127.0.0.1', () => { MP.url = `http://127.0.0.1:${MP.srv.address().port}`; resolve(); });
+  });
+}
+
+// ---------- ARCA falso (WSAA + wsfev1) ----------
+const ARCA = { ultimo: { 11: 0, 13: 0 }, pedidos: [] };
+function iniciarARCA() {
+  return new Promise((resolve) => {
+    ARCA.srv = http.createServer((req, res) => {
+      let b = '';
+      req.on('data', (c) => { b += c; });
+      req.on('end', () => {
+        const xml = (s) => { res.writeHead(200, { 'Content-Type': 'text/xml' }); res.end(`<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>${s}</soap:Body></soap:Envelope>`); };
+        const val = (t) => (new RegExp(`<ar:${t}>([^<]*)</ar:${t}>`).exec(b) || [])[1];
+        if (req.url === '/wsaa') {
+          ARCA.pedidos.push({ tipo: 'login', cms: /<wsaa:in0>([^<]+)</.exec(b)?.[1] });
+          const ta = `<loginTicketResponse version="1.0"><header><expirationTime>${new Date(Date.now() + 12 * 3600000).toISOString()}</expirationTime></header><credentials><token>TOKEN-ARCA</token><sign>SIGN-ARCA</sign></credentials></loginTicketResponse>`;
+          return xml(`<loginCmsResponse><loginCmsReturn>${ta.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</loginCmsReturn></loginCmsResponse>`);
+        }
+        if (val('Token') !== 'TOKEN-ARCA') return xml('<soap:Fault><faultstring>token invalido</faultstring></soap:Fault>');
+        if (b.includes('FECompUltimoAutorizado')) {
+          return xml(`<FECompUltimoAutorizadoResponse><FECompUltimoAutorizadoResult><PtoVta>${val('PtoVta')}</PtoVta><CbteTipo>${val('CbteTipo')}</CbteTipo><CbteNro>${ARCA.ultimo[val('CbteTipo')] || 0}</CbteNro></FECompUltimoAutorizadoResult></FECompUltimoAutorizadoResponse>`);
+        }
+        if (b.includes('FECAESolicitar')) {
+          const tipo = val('CbteTipo');
+          const nro = Number(val('CbteDesde'));
+          const pedido = { cbte: Number(tipo), nro, docTipo: Number(val('DocTipo')), docNro: val('DocNro'), total: Number(val('ImpTotal')), neto: Number(val('ImpNeto')), iva: Number(val('ImpIVA')), condIva: Number(val('CondicionIVAReceptorId')), concepto: Number(val('Concepto')), asociado: b.includes('CbtesAsoc') ? Number(val('Nro')) : null };
+          ARCA.pedidos.push({ tipo: 'cae', ...pedido });
+          if (nro !== (ARCA.ultimo[tipo] || 0) + 1) return xml(`<FECAESolicitarResponse><FECAESolicitarResult><FeDetResp><FECAEDetResponse><Resultado>R</Resultado><Observaciones><Obs><Code>10016</Code><Msg>Numero incorrecto</Msg></Obs></Observaciones></FECAEDetResponse></FeDetResp></FECAESolicitarResult></FECAESolicitarResponse>`);
+          ARCA.ultimo[tipo] = nro;
+          return xml(`<FECAESolicitarResponse><FECAESolicitarResult><FeCabResp><Resultado>A</Resultado></FeCabResp><FeDetResp><FECAEDetResponse><Resultado>A</Resultado><CAE>7612345678${String(nro).padStart(4, '0')}</CAE><CAEFchVto>20270120</CAEFchVto></FECAEDetResponse></FeDetResp></FECAESolicitarResult></FECAESolicitarResponse>`);
+        }
+        xml('<soap:Fault><faultstring>metodo desconocido</faultstring></soap:Fault>');
+      });
+    });
+    ARCA.srv.listen(0, '127.0.0.1', () => { ARCA.url = `http://127.0.0.1:${ARCA.srv.address().port}`; resolve(); });
+  });
+}
+
+/** Certificado y clave de prueba (como los que da ARCA, pero autofirmados). */
+function certificadoDePrueba() {
+  const keys = forge.pki.rsa.generateKeyPair(1024);
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = keys.publicKey;
+  cert.serialNumber = '01';
+  cert.validity.notBefore = new Date();
+  cert.validity.notAfter = new Date(Date.now() + 365 * 86400000);
+  const attrs = [{ name: 'commonName', value: 'pymeatenta-test' }, { name: 'serialNumber', value: 'CUIT 20123456786' }];
+  cert.setSubject(attrs);
+  cert.setIssuer(attrs);
+  cert.sign(keys.privateKey, forge.md.sha256.create());
+  return {
+    cert: Buffer.from(forge.pki.certificateToPem(cert)).toString('base64'),
+    key: Buffer.from(forge.pki.privateKeyToPem(keys.privateKey)).toString('base64'),
+  };
+}
+
+// Variables de cobranzas también en este proceso (llamadas directas a los servicios)
+const MAILS = path.join(os.tmpdir(), `pymeatenta-mails-cob-${process.pid}.jsonl`);
+const certs = certificadoDePrueba();
+const ENV = {
+  MP_HABILITADO: '1', MP_ACCESS_TOKEN: MP.token, MP_WEBHOOK_SECRET: MP.secreto, MP_CONCILIAR_TRANSFERENCIAS: '1',
+  ARCA_HABILITADO: '1', ARCA_CUIT: '20123456786', ARCA_PUNTO_VENTA: '3', ARCA_CERT: certs.cert, ARCA_KEY: certs.key,
+  ARCA_RAZON_SOCIAL: 'PymeAtenta de prueba', ARCA_DOMICILIO: 'Calle Falsa 123', ARCA_INICIO_ACTIVIDADES: '01/01/2025',
+  COBRANZAS_AUTOMATICAS: '0', COBRANZA_CACHE_MS: '300', PUBLIC_API_URL: 'https://api.pymeatenta.test/api',
+  MAIL_TRANSPORT: 'archivo', MAIL_ARCHIVO: MAILS,
+};
+Object.assign(process.env, ENV);
+
+const E = require('../testing/entorno');
+const { levantarServer } = require('../scripts/lib/test-server');
+const { getControlPool } = require('../tenancy/control');
+const provision = require('../tenancy/provision');
+const registry = require('../tenancy/registry');
+
+let srv;
+let sa;
+const api = () => request(srv.base);
+const comoSA = (r) => r.set('Authorization', `Bearer ${sa}`);
+const txt = (r) => JSON.stringify(r.body);
+const espera = (ms = 700) => new Promise((r) => setTimeout(r, ms)); // cachés del registro y del estado de cobranza
+const q = async (sql, p = []) => (await getControlPool().query(sql, p))[0];
+const mails = () => (fs.existsSync(MAILS) ? fs.readFileSync(MAILS, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+
+async function loginDe(t) {
+  const r = await api().post('/api/auth/login').set('X-Tenant', t.slug).send({ email: 'owner@test.local', password: E.PASSWORD });
+  assert.equal(r.status, 200, txt(r));
+  return r.body.token;
+}
+const como = (t, tok) => (r) => r.set('X-Tenant', t.slug).set('Authorization', `Bearer ${tok}`);
+const usoIa = (t, tel) => api().get(`/api/t/${t.slug}/webhooks/uso-ia${tel ? `?telefono=${tel}` : ''}`).set('x-api-key', t.keys['whatsapp-bot']);
+const correr = (hoy) => comoSA(api().post('/api/superadmin/cobranzas/correr')).send({ hoy });
+const tel = (n) => `54911700${String(n).padStart(5, '0')}`;
+const mpId = (s) => `${s}-${E.RUN}`; // ids de pagos del mock, únicos por corrida
+
+/** Notificación de Mercado Pago firmada como lo hace MP. */
+function notificar(tipo, dataId, { accion = `${tipo}.updated`, notifId = crypto.randomUUID(), firma = 'ok' } = {}) {
+  const requestId = crypto.randomUUID();
+  const ts = Math.floor(Date.now() / 1000);
+  const id = /^[a-z0-9]+$/i.test(String(dataId)) ? String(dataId).toLowerCase() : String(dataId); // regla de MP
+  const manifiesto = `id:${id};request-id:${requestId};ts:${ts};`;
+  const v1 = crypto.createHmac('sha256', firma === 'mala' ? 'otro-secreto' : MP.secreto).update(manifiesto).digest('hex');
+  const r = api().post(`/api/pagos/mp/webhook?data.id=${encodeURIComponent(dataId)}&type=${tipo}`).set('x-request-id', requestId);
+  if (firma !== 'sin') r.set('x-signature', `ts=${ts},v1=${v1}`);
+  return r.send({ id: notifId, type: tipo, action: accion, data: { id: String(dataId) }, live_mode: false });
+}
+
+before(async () => {
+  await E.preparar();
+  await iniciarMP();
+  await iniciarARCA();
+  process.env.MP_API_URL = MP.url;
+  process.env.ARCA_WSAA_URL = `${ARCA.url}/wsaa`;
+  process.env.ARCA_WSFE_URL = `${ARCA.url}/wsfe`;
+  await E.crearSuperadmin();
+  srv = await levantarServer({
+    ...ENV, MP_API_URL: MP.url, ARCA_WSAA_URL: `${ARCA.url}/wsaa`, ARCA_WSFE_URL: `${ARCA.url}/wsfe`,
+    TENANTS_SOLO_PREFIJO: E.PREFIJO, TENANT_CACHE_TTL_MS: '500', AGENT_DISABLED: '1', RESEND_API_KEY: '', IA_TOPE_USD_DEFAULT: '',
+  });
+  sa = (await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).body.token;
+  // TA de ARCA de corridas anteriores (otro mock): que pida uno nuevo
+  await q("DELETE FROM ajustes WHERE clave LIKE 'arca_ta_%'");
+  // Pagos huérfanos de corridas viejas (los ids del mock de MP se repiten entre corridas)
+  await q('DELETE FROM pagos WHERE tenant_id IS NULL OR tenant_id NOT IN (SELECT id FROM tenants)');
+});
+
+after(async () => {
+  if (srv) await srv.stop();
+  MP.srv?.close();
+  ARCA.srv?.close();
+  try { fs.unlinkSync(MAILS); } catch { /* no estaba */ }
+  await E.limpiar();
+});
+
+// =====================================================================
+describe('conversaciones: cupo del plan, bloques automáticos y tope de seguridad', () => {
+  let T;
+  let tok;
+  before(async () => {
+    T = await E.crearTenant('conv');
+    await provision.actualizarTenant(T.id, { plan: 'bot', config: { conversaciones_mes: 5 } });
+    await comoSA(api().put(`/api/superadmin/tenants/${T.id}/precios`)).send({ bloque: 15000 });
+    registry.invalidate();
+    await espera();
+    tok = await loginDe(T);
+  });
+
+  it('cuenta contactos distintos del mes, no mensajes; avisa al 80 % y al 100 %', async () => {
+    for (let i = 1; i <= 4; i++) {
+      const r = await usoIa(T, tel(i));
+      assert.equal(r.status, 200, txt(r));
+      assert.equal(r.body.permitido, true);
+      assert.equal(r.body.conversacion.nueva, true);
+    }
+    const otra = await usoIa(T, `+54 9 11 700-0000${1}`.replace(/\s|-/g, '')); // mismo contacto, otro formato
+    assert.equal(otra.body.conversacion.nueva, false, 'el mismo contacto no suma otra conversación');
+    const [{ n }] = await q('SELECT COUNT(*) AS n FROM conversaciones_mes WHERE tenant_id = ?', [T.id]);
+    assert.equal(Number(n), 4);
+    assert.deepEqual((await q('SELECT tipo FROM avisos WHERE tenant_id = ? ORDER BY id', [T.id])).map((a) => a.tipo), ['conversaciones_80']);
+    assert.equal((await usoIa(T, tel(5))).body.permitido, true);
+    assert.deepEqual((await q('SELECT tipo FROM avisos WHERE tenant_id = ? ORDER BY id', [T.id])).map((a) => a.tipo), ['conversaciones_80', 'conversaciones_100']);
+    const alertas = await E.enBase(T, "SELECT message FROM alertas WHERE type = 'conversaciones' ORDER BY id");
+    assert.equal(alertas.length, 2, 'el dueño recibe los avisos en el CRM');
+    assert.match(alertas[1].message, /no se corta/);
+  });
+
+  it('pasado el cupo el bot NO se corta: suma un bloque de +200 al precio acordado del cliente', async () => {
+    const r = await usoIa(T, tel(6));
+    assert.equal(r.body.permitido, true, txt(r));
+    assert.equal(r.body.conversacion.bloque.numero, 1);
+    assert.equal(r.body.conversacion.bloque.conversaciones, 200);
+    assert.equal(Number(r.body.conversacion.bloque.precio), 15000, 'precio acordado del bloque');
+    const bl = await q('SELECT origen, precio, cobro_id FROM bloques_conversaciones WHERE tenant_id = ?', [T.id]);
+    assert.equal(bl.length, 1);
+    assert.equal(bl[0].origen, 'auto');
+    assert.equal(bl[0].cobro_id, null, 'se cobra en el próximo abono');
+    const alertas = await E.enBase(T, "SELECT message FROM alertas WHERE type = 'conversaciones' ORDER BY id DESC LIMIT 1");
+    assert.match(alertas[0].message, /bloque 1 de 3/);
+  });
+
+  it('tope de seguridad: con 3 bloques en el mes, las conversaciones nuevas se derivan y me avisa', async () => {
+    // Los bloques se "llenan" achicándolos (sin mandar 600 conversaciones)
+    await q('UPDATE bloques_conversaciones SET conversaciones = 0 WHERE tenant_id = ?', [T.id]);
+    assert.equal((await usoIa(T, tel(7))).body.conversacion.bloque.numero, 2);
+    await q('UPDATE bloques_conversaciones SET conversaciones = 0 WHERE tenant_id = ?', [T.id]);
+    assert.equal((await usoIa(T, tel(8))).body.conversacion.bloque.numero, 3);
+    await q('UPDATE bloques_conversaciones SET conversaciones = 0 WHERE tenant_id = ?', [T.id]);
+    const r = await usoIa(T, tel(9));
+    assert.equal(r.body.permitido, false);
+    assert.equal(r.body.motivo, 'tope_conversaciones');
+    assert.ok(r.body.mensaje_derivacion, 'el bot recibe el mensaje para derivar');
+    assert.equal((await usoIa(T, tel(2))).body.permitido, true, 'las conversaciones que ya estaban siguen');
+    const [aviso] = await q("SELECT nivel FROM avisos WHERE tenant_id = ? AND tipo = 'conversaciones_tope'", [T.id]);
+    assert.equal(aviso.nivel, 'critico');
+    const f = await como(T, tok)(api().get('/api/facturacion'));
+    assert.equal(f.status, 200, txt(f));
+    assert.equal(f.body.conversaciones.usadas, 8);
+    assert.equal(f.body.conversaciones.bloques_auto, 3);
+    assert.equal(f.body.conversaciones.tope_alcanzado, true);
+  });
+
+  it('el asistente del CRM se mide aparte (tope interno de respuestas) y el bot viejo sin teléfono sigue andando', async () => {
+    const r = await api().post(`/api/t/${T.slug}/webhooks/uso-ia`).set('x-api-key', T.keys['whatsapp-bot']).send({ modelo: 'gpt-5-mini', tokens_entrada: 1000, tokens_salida: 100 });
+    assert.equal(r.status, 200);
+    const sinTel = await usoIa(T, null);
+    assert.equal(sinTel.body.permitido, true, txt(sinTel));
+    const ia = await como(T, tok)(api().get('/api/ia'));
+    assert.equal(ia.body.usadas, 0, 'las respuestas del bot no cuentan contra el tope del asistente');
+  });
+});
+
+// =====================================================================
+describe('cobros, precios acordados y mora (con fechas simuladas)', () => {
+  let M;
+  let tok;
+  let enero;
+  before(async () => {
+    M = await E.crearTenant('mora');
+    await provision.actualizarTenant(M.id, { plan: 'bot' });
+    registry.invalidate();
+    await espera();
+    tok = await loginDe(M);
+  });
+
+  it('datos de facturación: validación y alta (el día del alta es el día de cobro)', async () => {
+    const mal = await comoSA(api().put(`/api/superadmin/tenants/${M.id}/facturacion`)).send({ doc_tipo: 'CUIT', doc_numero: '123' });
+    assert.equal(mal.status, 400);
+    const r = await comoSA(api().put(`/api/superadmin/tenants/${M.id}/facturacion`)).send({
+      razon_social: 'Mora SRL', doc_tipo: 'CUIT', doc_numero: '30-71234567-1', condicion_iva: 'responsable_inscripto',
+      email_facturacion: 'pagos@mora.test', domicilio: 'Av. Siempre Viva 742', fecha_alta: '2026-11-10',
+    });
+    assert.equal(r.status, 200, txt(r));
+    const [f] = await q('SELECT dia_cobro, doc_numero FROM facturacion_clientes WHERE tenant_id = ?', [M.id]);
+    assert.equal(f.dia_cobro, 10);
+    assert.equal(f.doc_numero, '30712345671');
+  });
+
+  it('precio acordado: abono y usuario extra propios, con historial y aviso al cliente', async () => {
+    const r = await comoSA(api().put(`/api/superadmin/tenants/${M.id}/precios`)).send({ abono: 100000, usuario_extra: 15000, setup: 300000, motivo: 'Precio de lanzamiento' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.precios.abono.valor, 100000);
+    assert.equal(r.body.precios.abono.origen, 'acordado');
+    assert.equal(r.body.precios.bloque.origen, 'plan', 'lo que no se tocó sigue con el del plan');
+    assert.equal(r.body.historial.length, 1);
+    assert.equal(r.body.historial[0].motivo, 'Precio de lanzamiento');
+    const alerta = await E.enBase(M, "SELECT message FROM alertas WHERE type = 'cobranza' ORDER BY id DESC LIMIT 1");
+    assert.match(alerta[0].message, /Abono mensual: \$ 100\.000,00/);
+    assert.equal((await comoSA(api().put(`/api/superadmin/tenants/${M.id}/precios`)).send({ abono: -5 })).status, 400);
+  });
+
+  it('el abono se genera en el día de cobro: abono + usuarios extra, vence a los 5 días, con centavos únicos (idempotente)', async () => {
+    const r = await correr('2027-01-10');
+    assert.equal(r.status, 200, txt(r));
+    const lista = await q("SELECT * FROM cobros WHERE tenant_id = ? AND tipo = 'abono'", [M.id]);
+    assert.equal(lista.length, 1);
+    enero = lista[0];
+    const items = typeof enero.items === 'string' ? JSON.parse(enero.items) : enero.items;
+    assert.equal(items[0].importe, 100000);
+    assert.equal(items[1].cantidad, 2, '4 usuarios activos, 2 incluidos en el plan Bot');
+    assert.equal(items[1].unitario, 15000, 'precio acordado del usuario extra');
+    assert.equal(Number(enero.total), 130000);
+    const mt = Number(enero.monto_transferencia);
+    assert.ok(mt > 130000 && mt < 130001, `monto único: ${mt}`);
+    assert.equal(new Date(enero.vence).toISOString().slice(0, 10), '2027-01-15');
+    await correr('2027-01-10');
+    assert.equal((await q("SELECT COUNT(*) AS n FROM cobros WHERE tenant_id = ? AND tipo = 'abono'", [M.id]))[0].n, 1, 'no se duplica');
+    const porMes = (await comoSA(api().get(`/api/superadmin/tenants/${M.id}/facturacion`))).body.precios_por_mes;
+    assert.deepEqual(porMes[0], { periodo: '2027-01', estado: 'pendiente', abono: 100000, usuario_extra: 15000, bloque: null }, 'queda el precio de cada mes');
+  });
+
+  it('vencido: recargo del 5 % una sola vez; +10 sin IA; +20 solo lectura; +45 baja', async () => {
+    await correr('2027-01-16');
+    let [c] = await q('SELECT estado, recargo, total FROM cobros WHERE id = ?', [enero.id]);
+    assert.equal(c.estado, 'vencido');
+    assert.equal(Number(c.recargo), 6500);
+    assert.equal(Number(c.total), 136500);
+    await correr('2027-01-20');
+    [c] = await q('SELECT recargo FROM cobros WHERE id = ?', [enero.id]);
+    assert.equal(Number(c.recargo), 6500, 'el recargo se aplica una sola vez');
+    assert.equal((await usoIa(M, tel(1))).body.permitido, true, 'hasta el día 10 el bot sigue con IA');
+
+    await correr('2027-01-25'); // +10
+    await espera(400);
+    const sinIa = await usoIa(M, tel(1));
+    assert.equal(sinIa.body.permitido, false);
+    assert.equal(sinIa.body.motivo, 'mora');
+    const banner = await como(M, tok)(api().get('/api/facturacion/estado'));
+    assert.equal(banner.body.estado, 'sin_ia');
+    assert.match(banner.body.mensaje, /deriva/);
+
+    await correr('2027-02-04'); // +20
+    await espera(400);
+    const escribir = await como(M, tok)(api().post('/api/leads')).send({ nombre: 'No debería', telefono: '1155551234' });
+    assert.equal(escribir.status, 423, txt(escribir));
+    assert.equal((await como(M, tok)(api().get('/api/leads'))).status, 200, 'se puede ver');
+    assert.equal((await como(M, tok)(api().get('/api/leads/exportar'))).status, 200, 'y exportar');
+    assert.equal((await como(M, tok)(api().get('/api/facturacion'))).status, 200, 'y pagar');
+
+    const estados = (await q('SELECT tipo FROM avisos WHERE tenant_id = ? ORDER BY id', [M.id])).map((a) => a.tipo);
+    for (const t of ['cobranza_vencido', 'cobranza_sin_ia', 'cobranza_solo_lectura']) assert.ok(estados.includes(t), `aviso al superadmin: ${t}`);
+    const alertas = (await E.enBase(M, "SELECT message FROM alertas WHERE type = 'cobranza' ORDER BY id")).map((a) => a.message).join(' | ');
+    assert.match(alertas, /recargo/);
+    assert.match(alertas, /solo lectura/);
+    assert.ok(mails().some((m) => m.para === 'pagos@mora.test' && /vencido/i.test(m.asunto)), 'email de facturación');
+  });
+
+  it('desde el panel: unos días más, condonar el recargo y pausar la mora (queda quién lo hizo)', async () => {
+    const p = await comoSA(api().post(`/api/superadmin/cobros/${enero.id}/prorroga`)).send({ dias: 20 }); // vence el 4/2
+    assert.equal(p.status, 200, txt(p));
+    await correr('2027-02-04');
+    let [f] = await q('SELECT cobranza_estado FROM facturacion_clientes WHERE tenant_id = ?', [M.id]);
+    assert.equal(f.cobranza_estado, 'al_dia', 'con la prórroga vuelve a estar en término');
+    const cond = await comoSA(api().post(`/api/superadmin/cobros/${enero.id}/condonar`));
+    assert.equal(cond.status, 200, txt(cond));
+    assert.equal(cond.body.cobro.total, 130000);
+    assert.equal(cond.body.cobro.recargo_condonado, true);
+    await comoSA(api().post(`/api/superadmin/tenants/${M.id}/mora`)).send({ pausada: true });
+    await correr('2027-03-08'); // 32 días después del vencimiento con prórroga
+    [f] = await q('SELECT cobranza_estado, mora_pausada_por FROM facturacion_clientes WHERE tenant_id = ?', [M.id]);
+    assert.equal(f.cobranza_estado, 'vencido', 'con la mora pausada no avanza a las restricciones');
+    assert.equal(f.mora_pausada_por, E.SA_EMAIL);
+    const [c] = await q('SELECT recargo FROM cobros WHERE id = ?', [enero.id]);
+    assert.equal(Number(c.recargo), 0, 'condonado: no se vuelve a cobrar');
+    const audit = (await q('SELECT accion, actor_email FROM audit_log WHERE tenant_id = ? AND accion IN (?, ?, ?)', [M.id, 'prorroga', 'recargo_condonado', 'mora_pausada']));
+    assert.equal(audit.length, 3);
+    assert.ok(audit.every((a) => a.actor_email === E.SA_EMAIL));
+    await comoSA(api().post(`/api/superadmin/tenants/${M.id}/mora`)).send({ pausada: false });
+    await correr('2027-03-22'); // 46 días: baja
+    [f] = await q('SELECT cobranza_estado FROM facturacion_clientes WHERE tenant_id = ?', [M.id]);
+    assert.equal(f.cobranza_estado, 'baja');
+  });
+
+  it('al pagar toda la deuda (transferencia + Mercado Pago) todo vuelve solo, sin perder datos', async () => {
+    const abiertos = await q("SELECT id, total FROM cobros WHERE tenant_id = ? AND estado IN ('pendiente','vencido') ORDER BY id", [M.id]);
+    assert.ok(abiertos.length >= 2, 'enero y el abono de marzo');
+    const t1 = await comoSA(api().post(`/api/superadmin/cobros/${abiertos[0].id}/confirmar`)).send({});
+    assert.equal(t1.status, 200, txt(t1));
+    for (const c of abiertos.slice(1)) {
+      const id = mpId(`PAGO-${c.id}`);
+      MP.pagos.set(id, { id, status: 'approved', transaction_amount: Number(c.total), external_reference: `cobro:${c.id}`, payment_type_id: 'credit_card', installments: 3 });
+      const n = await notificar('payment', id);
+      assert.equal(n.status, 200, txt(n));
+    }
+    await espera(400);
+    const [f] = await q('SELECT cobranza_estado FROM facturacion_clientes WHERE tenant_id = ?', [M.id]);
+    assert.equal(f.cobranza_estado, 'al_dia');
+    assert.equal((await usoIa(M, tel(1))).body.permitido, true, 'el bot vuelve a usar IA');
+    const ok = await como(M, tok)(api().post('/api/leads')).send({ nombre: 'Cliente nuevo', telefono: '1155559876', modelo: 'x', fuente: 'community' });
+    assert.notEqual(ok.status, 423, 'el CRM vuelve a escribir');
+    assert.ok((await E.enBase(M, 'SELECT COUNT(*) AS n FROM leads'))[0].n >= 2, 'los datos siguen');
+    const [c1] = await q('SELECT confirmado_por, medio_pago FROM cobros WHERE id = ?', [abiertos[0].id]);
+    assert.equal(c1.confirmado_por, E.SA_EMAIL);
+    assert.equal(c1.medio_pago, 'transferencia');
+  });
+
+  it('"no facturar": no se generan cobros', async () => {
+    await comoSA(api().put(`/api/superadmin/tenants/${M.id}/facturacion`)).send({ no_facturar: true });
+    await correr('2027-04-10');
+    assert.equal((await q("SELECT COUNT(*) AS n FROM cobros WHERE tenant_id = ? AND periodo = '2027-04'", [M.id]))[0].n, 0);
+    await comoSA(api().put(`/api/superadmin/tenants/${M.id}/facturacion`)).send({ no_facturar: false });
+  });
+});
+
+// =====================================================================
+describe('Mercado Pago: webhooks firmados e idempotentes, débito automático y Checkout Pro', () => {
+  let P;
+  let tok;
+  let cobro;
+  before(async () => {
+    P = await E.crearTenant('mp');
+    await provision.actualizarTenant(P.id, { plan: 'pack' });
+    await comoSA(api().put(`/api/superadmin/tenants/${P.id}/facturacion`)).send({ razon_social: 'Pagos SA', doc_tipo: 'DNI', doc_numero: '30123456', condicion_iva: 'consumidor_final', email_facturacion: 'cliente@mp.test', fecha_alta: '2026-11-03' });
+    registry.invalidate();
+    await espera();
+    tok = await loginDe(P);
+    await correr('2027-01-03');
+    [cobro] = await q("SELECT id, total FROM cobros WHERE tenant_id = ? AND periodo = '2027-01'", [P.id]);
+  });
+
+  it('firma inválida o faltante -> 401 y no toca nada', async () => {
+    MP.pagos.set(mpId('X1'), { id: mpId('X1'), status: 'approved', transaction_amount: Number(cobro.total), external_reference: `cobro:${cobro.id}` });
+    assert.equal((await notificar('payment', mpId('X1'), { firma: 'mala' })).status, 401);
+    assert.equal((await notificar('payment', mpId('X1'), { firma: 'sin' })).status, 401);
+    const [c] = await q('SELECT estado FROM cobros WHERE id = ?', [cobro.id]);
+    assert.equal(c.estado, 'pendiente');
+  });
+
+  it('Checkout Pro: link con todos los medios; pago rechazado no marca nada; aprobado marca pagado; duplicado no se aplica dos veces', async () => {
+    const l = await como(P, tok)(api().post(`/api/facturacion/cobros/${cobro.id}/pagar`));
+    assert.equal(l.status, 200, txt(l));
+    assert.match(l.body.link, /^https:\/\/mp\.test\/checkout\//);
+    const pref = MP.prefs.at(-1);
+    assert.equal(pref.external_reference, `cobro:${cobro.id}`);
+    assert.equal(pref.items[0].unit_price, Number(cobro.total));
+    assert.equal(pref.payment_methods.installments, 12);
+    assert.equal(pref.notification_url, 'https://api.pymeatenta.test/api/pagos/mp/webhook');
+
+    MP.pagos.set(mpId('R1'), { id: mpId('R1'), status: 'rejected', status_detail: 'cc_rejected_insufficient_amount', transaction_amount: Number(cobro.total), external_reference: `cobro:${cobro.id}` });
+    assert.equal((await notificar('payment', mpId('R1'))).status, 200);
+    let [c] = await q('SELECT estado FROM cobros WHERE id = ?', [cobro.id]);
+    assert.equal(c.estado, 'pendiente');
+    assert.equal((await q("SELECT COUNT(*) AS n FROM pagos WHERE ref = ? AND estado = 'rejected'", [mpId('R1')]))[0].n, 1);
+
+    const notifId = mpId('notif');
+    const a = await notificar('payment', mpId('X1'), { notifId });
+    assert.equal(a.status, 200, txt(a));
+    [c] = await q('SELECT estado, medio_pago, pagado_monto FROM cobros WHERE id = ?', [cobro.id]);
+    assert.equal(c.estado, 'pagado');
+    assert.equal(c.medio_pago, 'mp_checkout');
+    const dup = await notificar('payment', mpId('X1'), { notifId });
+    assert.equal(dup.body.duplicado, true, 'la misma notificación no se procesa dos veces');
+    const otra = await notificar('payment', mpId('X1'));
+    assert.match(otra.body.resultado, /ya aplicado/, 'el mismo pago no se aplica dos veces');
+    assert.equal((await q("SELECT COUNT(*) AS n FROM pagos WHERE ref = ? AND estado = 'approved'", [mpId('X1')]))[0].n, 1);
+  });
+
+  it('débito automático: adhiere la tarjeta, el monto cambia con el precio acordado y el débito aprobado paga el abono', async () => {
+    const d = await como(P, tok)(api().post('/api/facturacion/debito'));
+    assert.equal(d.status, 200, txt(d));
+    const [f0] = await q('SELECT mp_preapproval_id FROM facturacion_clientes WHERE tenant_id = ?', [P.id]);
+    const sub = MP.subs.get(f0.mp_preapproval_id);
+    assert.equal(sub.payer_email, 'cliente@mp.test');
+    assert.equal(sub.external_reference, `tenant:${P.id}`);
+    sub.status = 'authorized';
+    assert.equal((await notificar('subscription_preapproval', sub.id)).status, 200);
+    let [f] = await q('SELECT mp_preapproval_estado FROM facturacion_clientes WHERE tenant_id = ?', [P.id]);
+    assert.equal(f.mp_preapproval_estado, 'authorized');
+
+    // Precio acordado nuevo: la suscripción se actualiza con el monto del próximo cobro y el cliente se entera
+    const pr = await comoSA(api().put(`/api/superadmin/tenants/${P.id}/precios`)).send({ abono: 199000 });
+    assert.equal(pr.status, 200, txt(pr));
+    assert.equal(pr.body.suscripcion.ok, true);
+    assert.equal(MP.puts.at(-1).id, sub.id);
+    assert.equal(MP.puts.at(-1).monto, pr.body.proximo.total);
+    assert.equal(pr.body.proximo.items[0].importe, 199000);
+    assert.match((await E.enBase(P, "SELECT message FROM alertas WHERE type = 'cobranza' ORDER BY id DESC LIMIT 1"))[0].message, /199\.000/);
+
+    await correr('2027-02-03');
+    const [feb] = await q("SELECT id, total FROM cobros WHERE tenant_id = ? AND periodo = '2027-02'", [P.id]);
+    assert.equal(Number(feb.total), 199000, 'el abono de febrero sale con el precio nuevo');
+    MP.autorizados.set(mpId('AP1'), { id: mpId('AP1'), preapproval_id: sub.id, status: 'processed', transaction_amount: 199000, payment: { id: mpId('PAGO-DEB-1'), status: 'approved' } });
+    assert.equal((await notificar('subscription_authorized_payment', mpId('AP1'))).status, 200);
+    const [c] = await q('SELECT estado, medio_pago FROM cobros WHERE id = ?', [feb.id]);
+    assert.equal(c.estado, 'pagado');
+    assert.equal(c.medio_pago, 'mp_suscripcion');
+  });
+
+  it('si el débito cambia de monto y MP no lo acepta, la diferencia se cobra con un link aparte', async () => {
+    await correr('2027-03-03');
+    const [mar] = await q("SELECT id, total FROM cobros WHERE tenant_id = ? AND periodo = '2027-03'", [P.id]);
+    const [f] = await q('SELECT mp_preapproval_id FROM facturacion_clientes WHERE tenant_id = ?', [P.id]);
+    MP.autorizados.set(mpId('AP2'), { id: mpId('AP2'), preapproval_id: f.mp_preapproval_id, status: 'processed', transaction_amount: 150000, payment: { id: mpId('PAGO-DEB-2'), status: 'approved' } });
+    await notificar('subscription_authorized_payment', mpId('AP2'));
+    const [extra] = await q("SELECT total, descripcion FROM cobros WHERE tenant_id = ? AND tipo = 'extra' ORDER BY id DESC LIMIT 1", [P.id]);
+    assert.equal(Number(extra.total), Number(mar.total) - 150000);
+    assert.match(extra.descripcion, new RegExp(`#${mar.id}`));
+  });
+
+  it('3 cuotas rechazadas: MP da de baja la suscripción -> cliente marcado, link para otra tarjeta y aviso', async () => {
+    const [f] = await q('SELECT mp_preapproval_id FROM facturacion_clientes WHERE tenant_id = ?', [P.id]);
+    for (let i = 1; i <= 3; i++) {
+      MP.autorizados.set(mpId(`RJ${i}`), { id: mpId(`RJ${i}`), preapproval_id: f.mp_preapproval_id, status: 'recycling', retry_attempt: i, transaction_amount: 199000, payment: { id: mpId(`PAGO-RJ-${i}`), status: 'rejected' } });
+      assert.equal((await notificar('subscription_authorized_payment', mpId(`RJ${i}`))).status, 200);
+    }
+    MP.subs.get(f.mp_preapproval_id).status = 'cancelled';
+    assert.equal((await notificar('subscription_preapproval', f.mp_preapproval_id)).status, 200);
+    const [g] = await q('SELECT medio_caido, mp_preapproval_estado, mp_init_point, mp_preapproval_id FROM facturacion_clientes WHERE tenant_id = ?', [P.id]);
+    assert.equal(g.medio_caido, 1);
+    assert.equal(g.mp_preapproval_estado, 'pending');
+    assert.notEqual(g.mp_preapproval_id, f.mp_preapproval_id, 'nueva suscripción para cargar otra tarjeta');
+    assert.match(g.mp_init_point, /^https:\/\/mp\.test\/suscripcion\//);
+    assert.equal((await q("SELECT COUNT(*) AS n FROM pagos WHERE tenant_id = ? AND estado = 'rejected' AND ref LIKE 'PAGO-RJ-%'", [P.id]))[0].n, 3);
+    assert.ok((await q("SELECT 1 FROM avisos WHERE tenant_id = ? AND tipo = 'cobranza_debito_caido'", [P.id])).length);
+    assert.ok(mails().some((m) => m.para === 'cliente@mp.test' && /débito/i.test(m.asunto) && /mp\.test\/suscripcion/.test(m.link || '')));
+    const vista = await como(P, tok)(api().get('/api/facturacion'));
+    assert.equal(vista.body.medio_pago.medio_caido, true);
+    assert.match(vista.body.medio_pago.link_debito, /suscripcion/);
+  });
+
+  it('bloques por adelantado: se pagan y suman al cupo del mes', async () => {
+    const r = await como(P, tok)(api().post('/api/facturacion/bloques')).send({ cantidad: 2 });
+    assert.equal(r.status, 200, txt(r));
+    assert.match(r.body.link, /mp\.test\/checkout/);
+    const id = mpId(`PAGO-BLQ-${r.body.cobro.id}`);
+    MP.pagos.set(id, { id, status: 'approved', transaction_amount: r.body.cobro.total, external_reference: `cobro:${r.body.cobro.id}` });
+    await notificar('payment', id);
+    const bl = await q("SELECT COUNT(*) AS n, SUM(conversaciones) AS c FROM bloques_conversaciones WHERE tenant_id = ? AND origen = 'adelantado'", [P.id]);
+    assert.equal(Number(bl[0].n), 2);
+    assert.equal(Number(bl[0].c), 400);
+  });
+});
+
+// =====================================================================
+describe('transferencias: monto único, comprobante, confirmación y conciliación', () => {
+  let T;
+  let tok;
+  let setup;
+  before(async () => {
+    T = await E.crearTenant('tr');
+    await comoSA(api().put(`/api/superadmin/tenants/${T.id}/facturacion`)).send({ razon_social: 'Transfer SRL', email_facturacion: 'tr@tr.test' });
+    await comoSA(api().put('/api/superadmin/cobranzas/ajustes')).send({ transferencia: { titular: 'Luca Prueba', cuit: '20123456786', banco: 'Banco Test', cbu: '0000003100012345678901', cvu: '', alias: 'pymeatenta.test' } });
+    tok = await loginDe(T);
+  });
+
+  it('setup 50 % + 50 %: dos cobros del mismo importe con centavos distintos; 100 % con el descuento vigente', async () => {
+    const r = await comoSA(api().post(`/api/superadmin/tenants/${T.id}/setup`)).send({ monto: 400000, modalidad: '50' });
+    assert.equal(r.status, 200, txt(r));
+    setup = r.body.cobros;
+    assert.equal(setup.length, 2);
+    assert.equal(setup[0].total, 200000);
+    assert.equal(setup[1].total, 200000);
+    assert.notEqual(setup[0].monto_transferencia, setup[1].monto_transferencia, 'centavos únicos');
+    for (const c of setup) assert.ok(c.monto_transferencia > 200000 && c.monto_transferencia < 200001);
+    assert.match(setup[0].link, /mp\.test\/checkout/);
+    const full = await comoSA(api().post(`/api/superadmin/tenants/${T.id}/setup`)).send({ monto: 400000, modalidad: '100' });
+    assert.equal(full.body.cobros[0].total, 300000, '25 % de descuento por pago total');
+    await comoSA(api().post(`/api/superadmin/cobros/${full.body.cobros[0].id}/anular`)).send({ motivo: 'eligió 50 y 50' });
+  });
+
+  it('el cliente ve los datos para transferir y sube el comprobante; yo confirmo con un clic', async () => {
+    const v = await como(T, tok)(api().get('/api/facturacion'));
+    assert.equal(v.body.transferencia.alias, 'pymeatenta.test');
+    const c = v.body.cobros.find((x) => x.id === setup[0].id);
+    assert.equal(c.monto_transferencia, setup[0].monto_transferencia);
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64').toString('base64');
+    const mal = await como(T, tok)(api().post(`/api/facturacion/cobros/${c.id}/comprobante`)).send({ base64: png, mime: 'text/html', nombre: 'x.html' });
+    assert.equal(mal.status, 400);
+    const up = await como(T, tok)(api().post(`/api/facturacion/cobros/${c.id}/comprobante`)).send({ base64: png, mime: 'image/png', nombre: 'transferencia.png' });
+    assert.equal(up.status, 200, txt(up));
+    const panel = await comoSA(api().get('/api/superadmin/cobranzas'));
+    const comp = panel.body.comprobantes.find((x) => x.cobro_id === c.id);
+    assert.ok(comp, 'aparece para confirmar');
+    const archivo = await comoSA(api().get(`/api/superadmin/comprobantes/${comp.id}`));
+    assert.equal(archivo.headers['content-type'], 'image/png');
+    const ok = await comoSA(api().post(`/api/superadmin/cobros/${c.id}/confirmar`)).send({ comprobante_id: comp.id });
+    assert.equal(ok.status, 200, txt(ok));
+    const [x] = await q('SELECT estado, confirmado_por, medio_pago, pagado_monto FROM cobros WHERE id = ?', [c.id]);
+    assert.equal(x.estado, 'pagado');
+    assert.equal(x.confirmado_por, E.SA_EMAIL);
+    assert.equal(Number(x.pagado_monto), setup[0].monto_transferencia);
+    const [cp] = await q('SELECT estado, revisado_por FROM comprobantes_transferencia WHERE id = ?', [comp.id]);
+    assert.equal(cp.estado, 'confirmado');
+    assert.equal(cp.revisado_por, E.SA_EMAIL);
+  });
+
+  it('conciliación con Mercado Pago: una transferencia que entra con el monto único marca el cobro solo', async () => {
+    const transferencias = require('../services/cobranzas/transferencias');
+    MP.busqueda = [
+      { id: 'TRF-1', status: 'approved', transaction_amount: setup[1].monto_transferencia, payment_type_id: 'bank_transfer', operation_type: 'money_transfer' },
+      { id: 'TRF-2', status: 'approved', transaction_amount: 123.45, payment_type_id: 'bank_transfer' }, // no coincide con nada
+    ];
+    const r = await transferencias.conciliar();
+    assert.deepEqual(r.conciliados.map((x) => x.cobro), [setup[1].id]);
+    const [x] = await q('SELECT estado, medio_pago FROM cobros WHERE id = ?', [setup[1].id]);
+    assert.equal(x.estado, 'pagado');
+    assert.equal(x.medio_pago, 'transferencia_mp');
+    assert.equal((await transferencias.conciliar()).conciliados.length, 0, 'no se concilia dos veces');
+    MP.busqueda = [];
+  });
+});
+
+// =====================================================================
+describe('Factura C contra el mock de ARCA', () => {
+  it('cada pago acreditado genera su Factura C con CAE, PDF con QR y envío al cliente', async () => {
+    const facts = await q("SELECT f.*, c.tenant_id FROM facturas f JOIN cobros c ON c.id = f.cobro_id WHERE f.tipo = 'factura_c' AND f.estado = 'emitida' AND c.tenant_id IN (SELECT id FROM tenants WHERE slug LIKE ?) ORDER BY f.id", [`${E.PREFIJO}%`]);
+    assert.ok(facts.length >= 5, `facturas emitidas: ${facts.length}`);
+    const nums = facts.map((f) => Number(f.numero));
+    assert.equal(new Set(nums).size, nums.length, 'números correlativos sin repetir');
+    const f = facts[0];
+    assert.match(f.cae, /^7612345678\d{4}$/);
+    assert.equal(f.cbte_tipo, 11);
+    assert.equal(f.homologacion, 1, 'sin ARCA_PRODUCCION: homologación');
+    assert.ok(f.pdf && f.pdf.subarray(0, 4).toString() === '%PDF', 'PDF');
+    const caes = ARCA.pedidos.filter((p) => p.tipo === 'cae' && p.cbte === 11);
+    const conCuit = caes.find((p) => p.docTipo === 80);
+    assert.ok(conCuit, 'cliente con CUIT -> DocTipo 80');
+    assert.equal(conCuit.condIva, 1, 'responsable inscripto');
+    assert.equal(conCuit.iva, 0, 'Factura C: sin IVA discriminado');
+    assert.equal(conCuit.neto, conCuit.total);
+    assert.equal(conCuit.concepto, 2, 'servicios');
+    assert.ok(caes.some((p) => p.docTipo === 96), 'cliente con DNI -> DocTipo 96');
+    assert.ok(ARCA.pedidos.filter((p) => p.tipo === 'login').length >= 1, 'pidió el ticket a WSAA');
+    assert.ok(mails().some((m) => m.para === 'pagos@mora.test' && (m.adjuntos || []).some((a) => /^Factura-C-00003-\d{8}\.pdf$/.test(a))), 'se mandó con el PDF');
+  });
+
+  it('el cliente descarga su factura; anular un cobro facturado emite la Nota de crédito C asociada', async () => {
+    const [f] = await q("SELECT f.id, f.cobro_id, f.numero, c.tenant_id, t.slug FROM facturas f JOIN cobros c ON c.id = f.cobro_id JOIN tenants t ON t.id = c.tenant_id WHERE f.tipo = 'factura_c' AND f.estado = 'emitida' AND t.slug = ? ORDER BY f.id LIMIT 1", [`${E.PREFIJO}tr`]);
+    const T = await registry.getBySlug(f.slug);
+    const tok = await loginDe({ slug: T.slug });
+    const pdf = await como({ slug: T.slug }, tok)(api().get(`/api/facturacion/facturas/${f.id}/pdf`)).buffer(true).parse((res, cb) => { const b = []; res.on('data', (x) => b.push(x)); res.on('end', () => cb(null, Buffer.concat(b))); });
+    assert.equal(pdf.status, 200);
+    assert.equal(pdf.headers['content-type'], 'application/pdf');
+    assert.equal(pdf.body.subarray(0, 4).toString(), '%PDF');
+    const otro = await como({ slug: `${E.PREFIJO}mora` }, await loginDe({ slug: `${E.PREFIJO}mora` }))(api().get(`/api/facturacion/facturas/${f.id}/pdf`));
+    assert.equal(otro.status, 404, 'otro cliente no la ve');
+    const an = await comoSA(api().post(`/api/superadmin/cobros/${f.cobro_id}/anular`)).send({ motivo: 'prueba de nota de crédito' });
+    assert.equal(an.status, 200, txt(an));
+    const [nc] = await q("SELECT cbte_tipo, estado, asociada_id, cae FROM facturas WHERE cobro_id = ? AND tipo = 'nota_credito_c'", [f.cobro_id]);
+    assert.equal(nc.cbte_tipo, 13);
+    assert.equal(nc.estado, 'emitida');
+    assert.equal(nc.asociada_id, f.id);
+    const pedidoNC = ARCA.pedidos.filter((p) => p.tipo === 'cae' && p.cbte === 13).at(-1);
+    assert.equal(pedidoNC.asociado, Number(f.numero), 'la nota de crédito referencia a la factura');
+  });
+});
+
+// =====================================================================
+describe('panel: resumen, monotributo, IPC y Excel', () => {
+  it('resumen por mes, morosos, próximos cobros y banderas', async () => {
+    const r = await comoSA(api().get('/api/superadmin/cobranzas'));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.meses.length, 12);
+    assert.equal(r.body.banderas.mercadopago, true);
+    assert.equal(r.body.banderas.arca, true);
+    assert.equal(r.body.banderas.arca_produccion, false);
+    assert.equal(r.body.banderas.cobranzas_automaticas, false);
+    assert.equal(r.body.monotributo.categoria, 'H');
+    assert.equal(r.body.monotributo.tope, 81924660);
+    assert.ok(r.body.monotributo.ingresos_12_meses > 0);
+  });
+
+  it('monotributo: avisa al 80 % del tope de la categoría', async () => {
+    const panel = require('../services/cobranzas/panel');
+    const ajustes = require('../services/ajustes');
+    const antes = await ajustes.get('monotributo_topes');
+    try {
+      const m0 = await panel.monotributo();
+      await ajustes.guardar({ monotributo_topes: { ...antes, H: Math.ceil(m0.ingresos_12_meses / 0.85) } });
+      const m = await panel.monotributo({ avisar: true });
+      assert.equal(m.alerta, true);
+      assert.ok(m.porcentaje >= 80 && m.porcentaje < 100);
+      assert.ok((await q("SELECT 1 FROM avisos WHERE tipo = 'monotributo' AND titulo LIKE '%categoría H%'")).length);
+    } finally {
+      await ajustes.guardar({ monotributo_topes: antes });
+    }
+  });
+
+  it('IPC: se avisa con al menos 10 días; al llegar la fecha sube planes y precios acordados', async () => {
+    const corto = await comoSA(api().post('/api/superadmin/cobranzas/ipc')).send({ porcentaje: 7.5, aplica_desde: require('../services/cobranzas/util').sumarDias(require('../services/cobranzas/util').hoyAR(), 5) });
+    assert.equal(corto.status, 400);
+    const panel = require('../services/cobranzas/panel');
+    const ajustes = require('../services/ajustes');
+    const antes = await ajustes.planes();
+    const r = await panel.programarIPC({ porcentaje: 10, aplicaDesde: '2027-06-01', por: 'test', hoy: '2027-05-10' });
+    assert.ok(r.avisados >= 1);
+    const [mora] = await q('SELECT precio_mensual FROM facturacion_clientes f JOIN tenants t ON t.id = f.tenant_id WHERE t.slug = ?', [`${E.PREFIJO}mora`]);
+    try {
+      assert.deepEqual(await panel.aplicarIPC({ hoy: '2027-05-31' }), [], 'todavía no');
+      assert.deepEqual(await panel.aplicarIPC({ hoy: '2027-06-01' }), [r.id]);
+      const despues = await ajustes.planes();
+      const bot0 = antes.find((p) => p.plan === 'bot');
+      assert.equal(despues.find((p) => p.plan === 'bot').precio_mensual, Math.round(bot0.precio_mensual * 1.1 * 100) / 100);
+      const [mora2] = await q('SELECT precio_mensual FROM facturacion_clientes f JOIN tenants t ON t.id = f.tenant_id WHERE t.slug = ?', [`${E.PREFIJO}mora`]);
+      assert.equal(Number(mora2.precio_mensual), Math.round(Number(mora.precio_mensual) * 110) / 100, 'el precio acordado también');
+    } finally {
+      for (const p of antes) await getControlPool().execute('UPDATE planes SET precio_mensual = ? WHERE plan = ?', [p.precio_mensual, p.plan]);
+      ajustes.invalidar();
+      await q("UPDATE ajustes_ipc SET estado = 'cancelado' WHERE creado_por = 'test'");
+    }
+  });
+
+  it('export a Excel', async () => {
+    const r = await comoSA(api().get('/api/superadmin/cobranzas/exportar?desde=2026-01-01&hasta=2027-12-31')).buffer(true).parse((res, cb) => { const b = []; res.on('data', (x) => b.push(x)); res.on('end', () => cb(null, Buffer.concat(b))); });
+    assert.equal(r.status, 200);
+    assert.match(r.headers['content-type'], /spreadsheetml/);
+    assert.equal(r.body.subarray(0, 2).toString(), 'PK');
+  });
+});

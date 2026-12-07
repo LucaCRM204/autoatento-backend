@@ -32,6 +32,11 @@ const MOTIVOS = {
   tope_usd: 'Se alcanzó el tope de consumo de IA',
   pedido_bot: 'El bot pidió que lo atienda una persona',
   pedido_cliente: 'El cliente pidió hablar con una persona',
+  mora: 'El bot está sin IA por un pago vencido',
+  tope_conversaciones: 'Se llegó al tope de conversaciones del mes',
+  pidio_persona: 'El cliente pidió hablar con una persona',
+  listo_para_comprar: 'El cliente está listo para comprar',
+  no_sabe: 'El bot no tenía esa información',
 };
 
 async function asignar(lead) {

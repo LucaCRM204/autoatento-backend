@@ -101,11 +101,24 @@ async function extraMes(tenant, mes) {
   return Number(r.n) || 0;
 }
 
-async function usoMes(tenant, mes) {
+/**
+ * Respuestas del mes. En los planes que cobran por conversaciones (Bot, Pack)
+ * el bot se rige por conversaciones (services/conversaciones.js): contra el
+ * cupo de respuestas (tope interno del asistente) cuenta solo el agente.
+ */
+async function usoMes(tenant, mes, { soloAgente = false } = {}) {
   const [[r]] = await getControlPool().execute(
-    'SELECT COALESCE(SUM(llamadas), 0) AS n, COALESCE(SUM(costo_usd), 0) AS usd FROM uso_ia WHERE tenant_id = ? AND mes = ?',
+    `SELECT COALESCE(SUM(llamadas), 0) AS n, COALESCE(SUM(CASE WHEN origen <> 'bot' THEN llamadas ELSE 0 END), 0) AS agente,
+            COALESCE(SUM(costo_usd), 0) AS usd FROM uso_ia WHERE tenant_id = ? AND mes = ?`,
     [tenant.id, mes]);
-  return { respuestas: Number(r.n) || 0, usd: Number(r.usd) || 0 };
+  return { respuestas: Number(soloAgente ? r.agente : r.n) || 0, usd: Number(r.usd) || 0 };
+}
+
+/** true si el plan del tenant cobra por conversaciones del bot. */
+async function porConversaciones(tenant) {
+  if (tenant?.config?.conversaciones_mes !== undefined && tenant?.config?.conversaciones_mes !== null) return true;
+  const p = await ajustes.plan(tenant?.plan || 'esencial');
+  return p.conversaciones_mes !== null && p.conversaciones_mes !== undefined;
 }
 
 let globalCache = null;
@@ -138,11 +151,16 @@ async function global({ fresco = false } = {}) {
 async function estado(tenant = currentTenant(), { fresco = false } = {}) {
   const mes = mesDe(tenant);
   const activa = tenant?.config?.ia_activa !== false;
-  const [base, extra, uso, g] = await Promise.all([cupoBase(tenant), extraMes(tenant, mes), usoMes(tenant, mes), global({ fresco })]);
+  const conv = await porConversaciones(tenant);
+  const [base, extra, uso, g, cob] = await Promise.all([
+    cupoBase(tenant), extraMes(tenant, mes), usoMes(tenant, mes, { soloAgente: conv }), global({ fresco }),
+    require('./cobranzas/estado').deTenant(tenant.id),
+  ]);
   const cupo = base.respuestas + extra;
   const topeT = topeUsd(tenant);
   let motivo = null;
   if (!activa) motivo = 'apagada';
+  else if (require('./cobranzas/estado').iaCortada(cob.estado)) motivo = 'mora'; // +10 días de atraso: sin IA
   else if (uso.respuestas >= cupo) motivo = 'cupo';
   else if (g.superado) motivo = 'tope_global';
   else if (topeT && uso.usd >= topeT) motivo = 'tope_usd';
@@ -159,6 +177,7 @@ async function estado(tenant = currentTenant(), { fresco = false } = {}) {
     porcentaje: cupo > 0 ? Math.min(100, Math.round((uso.respuestas / cupo) * 100)) : (uso.respuestas > 0 ? 100 : 0),
     permitido: !motivo,
     motivo,
+    por_conversaciones: conv,
     gastado_usd: Number(uso.usd.toFixed(4)),
     tope_usd: topeT,
   };
@@ -169,6 +188,8 @@ const MOTIVOS = {
   cupo: 'Se agotaron las respuestas de IA del mes',
   tope_global: 'La IA está en pausa por el tope de gasto de la plataforma',
   tope_usd: 'Se alcanzó el tope de consumo de IA del mes',
+  mora: 'La IA está en pausa por un pago vencido',
+  tope_conversaciones: 'Se llegó al tope de conversaciones del mes',
 };
 
 const avisadosGlobal = new Set();
@@ -294,5 +315,5 @@ async function usoTodos(mes) {
 }
 
 module.exports = {
-  registrar, resumenMes, usoTodos, puedeGastar, motivoBloqueo, estado, global, avisarTopeGlobal, topeUsd, costo, precioModelo, mesDe, MOTIVOS,
+  registrar, resumenMes, usoTodos, porConversaciones, puedeGastar, motivoBloqueo, estado, global, avisarTopeGlobal, topeUsd, costo, precioModelo, mesDe, MOTIVOS,
 };
