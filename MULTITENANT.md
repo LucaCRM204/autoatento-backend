@@ -1227,3 +1227,26 @@ Variables **nuevas** (no cambian ninguna existente): `META_APP_SECRET`, `META_VE
 - **Admin del bot por tenant** (sección 16).
 - **"Dar de baja usuario" con redistribución automática de sus leads:** pedido, sin implementar.
 - **Facturación automática:** el plan sigue siendo informativo; la suspensión por falta de pago es manual desde el panel.
+
+## Bot de WhatsApp de PymeAtenta (pymeatenta-bot)
+
+- Servicio aparte en Railway (`pymeatenta-bot`, repo privado `LucaCRM204/pymeatenta-bot`), un proceso para todos los tenants, sesiones en el volumen `/data`.
+- El bot **no toca la base**: escribe en el CRM por `/api/t/<slug>/webhooks/wa-*` con la key `whatsapp-bot` del tenant (repo `pymeatenta-bot-conector`).
+- El CRM le habla al bot por `PYMEATENTA_BOT_URL/t/<slug>/*` con `x-agent-key = PYMEATENTA_BOT_SECRET` (referencia a `${{pymeatenta-bot.BOT_SECRET}}`).
+- Un tenant con `wa_bot_url` propio sigue usando su bot (Auto del Sol, etc.); el resto usa el de PymeAtenta.
+- Conectar: Panel → tenant → WhatsApp → Conectar (QR). Paso a paso: `../ALTA-CLIENTE.md`.
+- Tablas (migración 012): `wa_conversations.baja / pausa_motivo`, `wa_messages.wa_id`, `wa_media` (adjuntos servidos por `/api/whatsapp/media/<token>`).
+
+## Planes
+
+`planes` (base de control): Bot $120.000, CRM $160.000 y Pack $220.000 por mes, con cupo de IA, usuarios incluidos y precio por usuario extra ($20.000). Todo se edita en Panel → IA → Planes. Los planes viejos (esencial, pro, arm) quedan para los tenants que ya los tienen.
+
+## Backups automáticos (pymeatenta-backups)
+
+- Servicio `pymeatenta-backups` (carpeta `respaldos/`, desplegado con `railway up respaldos --path-as-root`), volumen `/backups`.
+- Todos los días a las 03:00 (hora de Argentina) vuelca cada base (`autoatento_control` y `crm_*`) a `/backups/<fecha>/<base>.sql.gz` y deja los 7 días más nuevos.
+- Variables: `MYSQL_URL=${{MySQL.MYSQL_URL}}`, `BACKUP_DIR=/backups`, `RETENCION_DIAS=7`, `HORA_BACKUP=03:00`.
+- Restaurar una base: `railway ssh --service pymeatenta-backups` (la primera vez acepta la clave del host) y adentro:
+  - `node restaurar.js --listar`
+  - `node restaurar.js 2026-12-06 crm_demo` → en una base nueva `crm_demo_restaurada_20261206` (no pisa nada)
+  - `node restaurar.js 2026-12-06 crm_demo --pisar --confirmo` → encima de la original (hacer antes un backup manual con `node respaldar.js`)
