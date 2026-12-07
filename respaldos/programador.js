@@ -28,7 +28,7 @@ async function informar(resultado) {
     const anterior = prev?.valor ? JSON.parse(prev.valor) : {};
     const at = new Date().toISOString();
     const valor = resultado.ok
-      ? { ok: true, at, ultimo_ok: { at, fecha: resultado.fecha, bases: resultado.bases, kb: resultado.kb, segundos: resultado.segundos, r2: resultado.r2 } }
+      ? { ok: true, at, ultimo_ok: { at: resultado.at || at, fecha: resultado.fecha, bases: resultado.bases, kb: resultado.kb, segundos: resultado.segundos, r2: resultado.r2 } }
       : { ok: false, at, error: String(resultado.error || '').slice(0, 200), ultimo_ok: anterior.ultimo_ok || null };
     await c.query("INSERT INTO ajustes (clave, valor) VALUES ('estado_backup', ?) ON DUPLICATE KEY UPDATE valor = VALUES(valor)", [JSON.stringify(valor)]);
   } catch (e) {
@@ -79,10 +79,12 @@ if (!hayHoy) correr('arranque: no había backup de hoy');
 else {
   // Ya había backup de hoy (reinicio o deploy): se informa ese, para que el panel no quede sin datos
   try {
-    const res = JSON.parse(fs.readFileSync(path.join(DIR, hoyAR(), 'resumen.json'), 'utf8'));
+    const archivo = path.join(DIR, hoyAR(), 'resumen.json');
+    const res = JSON.parse(fs.readFileSync(archivo, 'utf8'));
     const bases = res.bases || {};
     const kb = Math.round(Object.values(bases).reduce((a, b) => a + (b.bytes || 0), 0) / 1024);
-    informar({ ok: true, fecha: res.fecha || hoyAR(), bases: Object.keys(bases).length, kb, segundos: null, r2: null });
+    // La hora real del backup (no la del reinicio)
+    informar({ ok: true, at: fs.statSync(archivo).mtime.toISOString(), fecha: res.fecha || hoyAR(), bases: Object.keys(bases).length, kb, segundos: null, r2: null });
   } catch (e) {
     log(`[backup] no se pudo leer el resumen de hoy: ${e.message}`);
   }

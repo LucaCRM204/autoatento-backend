@@ -878,6 +878,21 @@ describe('salida a producción: tipo de cuenta, simulacro, estado del sistema y 
     assert.equal(f.mp_init_point, r.body.link);
   });
 
+  it('suscripción cancelada de una cuenta no facturable (demo, baja): no se recrea ni se avisa', async () => {
+    const id = mpId('PRE-DEMO');
+    MP.subs.set(id, { id, status: 'cancelled', external_reference: `tenant:${D.id}`, auto_recurring: { transaction_amount: 99000 } });
+    await q("UPDATE facturacion_clientes SET mp_preapproval_id = ?, mp_preapproval_estado = 'pending' WHERE tenant_id = ?", [id, D.id]);
+    const subsAntes = MP.subs.size;
+    const r = await notificar('subscription_preapproval', id);
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(MP.subs.size, subsAntes, 'no crea otra suscripción en Mercado Pago');
+    const [f] = await q('SELECT mp_preapproval_id, mp_preapproval_estado, medio_caido FROM facturacion_clientes WHERE tenant_id = ?', [D.id]);
+    assert.equal(f.mp_preapproval_id, id);
+    assert.equal(f.mp_preapproval_estado, 'cancelled');
+    assert.equal(f.medio_caido, 0);
+    assert.equal((await q("SELECT COUNT(*) AS n FROM avisos WHERE tenant_id = ? AND tipo = 'cobranza_debito_caido'", [D.id]))[0].n, 0);
+  });
+
   it('credenciales de MP: detecta prueba/producción, avisa si no coincide con MP_SANDBOX y regenera links al cambiar', async () => {
     const mp = require('../services/cobranzas/mercadopago');
     const mpModo = require('../services/cobranzas/mpModo');

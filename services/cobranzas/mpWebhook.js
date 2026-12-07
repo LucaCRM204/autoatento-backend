@@ -115,6 +115,12 @@ async function procesarSuscripcion(id) {
     if (fact.mp_preapproval_id && String(fact.mp_preapproval_id) !== String(s.id)) return `suscripción vieja ${id} ${s.status}: se ignora`;
     // Mercado Pago la da de baja después de 3 cuotas rechazadas (o el cliente la canceló): link para cargar otra tarjeta
     let link = null;
+    // Solo a un cliente vivo y facturable (no a una baja, demo, prueba o "no facturar": ahí la baja fue a propósito)
+    const facturable = tenant && tenant.estado !== 'baja' && !fact.no_facturar && (fact.tipo_cuenta || 'cliente') === 'cliente';
+    if (!facturable) {
+      await pool.execute('UPDATE facturacion_clientes SET mp_preapproval_estado = ?, mp_init_point = NULL WHERE tenant_id = ?', [s.status, fact.tenant_id]);
+      return `suscripción ${s.status}: cuenta no facturable, no se recrea`;
+    }
     if (tenant) {
       const nueva = await mp.crearSuscripcion({ tenant, fact, monto: s.auto_recurring?.transaction_amount || fact.mp_preapproval_monto || 0 });
       if (nueva.ok) {
