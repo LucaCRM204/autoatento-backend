@@ -1,0 +1,27 @@
+# MySQL local para los tests (npm test) y los E2E del frontend. NO es producción ni desarrollo:
+# los datos viven en memoria (tmpfs) y se pierden al bajar el contenedor.
+#   npm run db:test        levanta (o deja levantado) y espera a que responda
+#   npm run db:test:down   lo baja
+# En el .env: TEST_MYSQL_URL=mysql://root:pymeatenta-test@127.0.0.1:3317/
+# (contraseña solo de este contenedor local, escucha únicamente en 127.0.0.1)
+services:
+  mysql-test:
+    image: mysql:8
+    container_name: pymeatenta-mysql-test
+    environment:
+      MYSQL_ROOT_PASSWORD: pymeatenta-test
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=500
+      - --innodb-flush-log-at-trx-commit=2
+      - --skip-log-bin
+    ports:
+      - "127.0.0.1:3317:3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-ppymeatenta-test", "--silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 60

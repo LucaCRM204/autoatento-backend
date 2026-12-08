@@ -29,7 +29,7 @@ const TEXTOS = {
 
 /** Aplica vencimientos y recargos a los cobros abiertos de un cliente. Devuelve los recién vencidos. */
 async function vencerCobros(conn, fact, hoy) {
-  const pct = Number(await ajustes.get('mora_recargo_pct')) || 0;
+  const pct = Number(await ajustes.get('mora_recargo_pct', conn)) || 0;
   const [abiertos] = await conn.execute("SELECT * FROM cobros WHERE tenant_id = ? AND estado IN ('pendiente','vencido') ORDER BY vence", [fact.tenant_id]);
   const nuevos = [];
   for (const c of abiertos) {
@@ -64,10 +64,11 @@ async function diasAtraso(conn, tenantId, hoy) {
   return { dias: max, hayVencidos: rows.length > 0 };
 }
 
-async function estadoPara(dias, hayVencidos, fact) {
+async function estadoPara(dias, hayVencidos, fact, conn = null) {
   if (!hayVencidos) return 'al_dia';
   if (fact.mora_pausada) return 'vencido';
-  const [sinIa, lectura, baja] = await Promise.all([ajustes.get('mora_dias_sin_ia'), ajustes.get('mora_dias_solo_lectura'), ajustes.get('mora_dias_baja')]);
+  const aj = await ajustes.todos(conn);
+  const [sinIa, lectura, baja] = [aj.mora_dias_sin_ia, aj.mora_dias_solo_lectura, aj.mora_dias_baja];
   if (dias >= baja) return 'baja';
   if (dias >= lectura) return 'solo_lectura';
   if (dias >= sinIa) return 'sin_ia';
@@ -94,7 +95,7 @@ async function recalcular(tenantId, { hoy = hoyAR(), motivo = 'diario' } = {}) {
       vencidos = await vencerCobros(conn, fact, hoy);
       const a = await diasAtraso(conn, tenantId, hoy);
       dias = a.dias;
-      despues = await estadoPara(a.dias, a.hayVencidos, fact);
+      despues = await estadoPara(a.dias, a.hayVencidos, fact, conn);
     }
     await conn.execute(
       `UPDATE facturacion_clientes SET cobranza_estado = ?, dias_atraso = ?${despues !== antes ? ', cobranza_estado_desde = NOW()' : ''} WHERE tenant_id = ?`,

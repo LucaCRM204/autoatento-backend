@@ -1,33 +1,39 @@
 /**
  * Pools de MySQL por tenant, creados recién cuando se usan (lazy).
  *
- * - connectionLimit chico (TENANT_POOL_LIMIT, default 2): con decenas de
- *   tenants en un mismo servidor no se agotan las conexiones (cálculo en
- *   MULTITENANT.md, "Capacidad"). Ojo: con un límite tan bajo, una
- *   transacción que tiene una conexión tomada no puede pedirle otra al pool
- *   (pasarle la conexión a las funciones que llama), o se traba.
+ * - connectionLimit TENANT_POOL_LIMIT (default 4): el bot, el panel y las
+ *   tareas automáticas a la vez. Las tareas (enTarea) usan como mucho la
+ *   mitad, así siempre quedan 2 para el bot y el panel. maxIdle 1: sin uso,
+ *   queda una sola conexión abierta por tenant (con 30 tenants a pleno:
+ *   30 × 4 + 10 de control = 130 de las 151 de MySQL; en reposo, ~30).
+ *   Ojo: una transacción que tiene una conexión tomada no le pide otra al
+ *   pool (pasarle la conexión a las funciones que llama), o se traba.
+ * - Tiempo máximo para conseguir conexión y por consulta: tenancy/poolSeguro.js.
  * - Un pool sin uso por TENANT_POOL_IDLE_MS (default 30 min) se cierra.
  * - Si la db_url del tenant cambia (ej. se lo apunta a otra base), el pool
  *   viejo se cierra y se crea uno nuevo.
  */
-const mysql = require('mysql2/promise');
 const env = require('./env');
 const registry = require('./registry');
+const { crearPool } = require('./poolSeguro');
 
 const pools = new Map(); // tenantId -> { pool, url, lastUsed }
 
-function createPool(url) {
-  return mysql.createPool({
+function createPool(url, nombre) {
+  return crearPool({
     uri: url,
     waitForConnections: true,
     connectionLimit: env.TENANT_POOL_LIMIT,
+    maxIdle: 1,
+    idleTimeout: 60000,
     queueLimit: 0,
     enableKeepAlive: true,
+    keepAliveInitialDelay: 30000, // una conexión muerta se detecta en minutos, no en ~2 h
     // Las bases guardan UTC (NOW() de MySQL en Railway). Con 'Z', mysql2 lee y
     // escribe las fechas de JS en UTC sin depender de la zona horaria del
     // proceso (antes: 'local', que solo coincidía si el proceso corría en UTC).
     timezone: 'Z',
-  });
+  }, { nombre: `tenant ${nombre}` });
 }
 
 function closeEntry(id, entry, motivo) {
@@ -45,7 +51,7 @@ function getPool(tenant) {
     entry = null;
   }
   if (!entry) {
-    entry = { pool: createPool(url), url, lastUsed: Date.now() };
+    entry = { pool: createPool(url, tenant.slug), url, lastUsed: Date.now() };
     pools.set(tenant.id, entry);
   }
   entry.lastUsed = Date.now();

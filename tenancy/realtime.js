@@ -74,7 +74,8 @@ async function disconnectTenant(tenantId, estado = 'suspendido') {
  */
 function startSuspensionWatcher(ms = 30 * 1000) {
   const registry = require('./registry');
-  const timer = setInterval(async () => {
+  const { enTarea } = require('./poolSeguro');
+  const timer = setInterval(() => enTarea('vigilante-suspensiones', async () => {
     if (!io) return;
     try {
       for (const t of await registry.listAll()) {
@@ -85,7 +86,7 @@ function startSuspensionWatcher(ms = 30 * 1000) {
     } catch (e) {
       console.error('[realtime] vigilante de suspensiones:', e.message);
     }
-  }, ms);
+  }), ms);
   timer.unref();
   return () => clearInterval(timer);
 }

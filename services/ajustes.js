@@ -122,9 +122,10 @@ let cache = null;
 let cacheAt = 0;
 const TTL = 15_000;
 
-async function todos() {
+/** conn: la conexión que ya tiene tomada quien llama (transacción), para no pedirle otra al pool. */
+async function todos(conn = null) {
   if (cache && Date.now() - cacheAt < TTL) return cache;
-  const [rows] = await getControlPool().query('SELECT clave, valor FROM ajustes');
+  const [rows] = await (conn || getControlPool()).query('SELECT clave, valor FROM ajustes');
   const out = { ...DEFAULTS };
   for (const r of rows) {
     if (!(r.clave in DEFAULTS)) continue;
@@ -135,8 +136,8 @@ async function todos() {
   return out;
 }
 
-async function get(clave) {
-  return (await todos())[clave];
+async function get(clave, conn = null) {
+  return (await todos(conn))[clave];
 }
 
 /** Guarda solo las claves conocidas, validadas. Devuelve todos los ajustes. */
@@ -159,9 +160,9 @@ async function guardar(cambios) {
 let planesCache = null;
 let planesAt = 0;
 
-async function planes() {
+async function planes(conn = null) {
   if (planesCache && Date.now() - planesAt < TTL) return planesCache;
-  const [rows] = await getControlPool().query(
+  const [rows] = await (conn || getControlPool()).query(
     "SELECT plan, nombre, precio_mensual, ia_respuestas_mes, conversaciones_mes, usuarios_incluidos, precio_usuario_extra FROM planes ORDER BY FIELD(plan, 'bot', 'crm', 'pack', 'esencial', 'pro', 'arm'), plan");
   planesCache = rows.map((r) => ({
     ...r, precio_mensual: Number(r.precio_mensual), ia_respuestas_mes: Number(r.ia_respuestas_mes),

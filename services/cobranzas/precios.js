@@ -34,12 +34,12 @@ async function efectivos(tenant, fact) {
 }
 
 /** Precio del bloque para un tenant (lo usa el conteo de conversaciones). */
-async function precioBloque(tenantId) {
+async function precioBloque(tenantId, conn = null) {
   try {
-    const [[f]] = await getControlPool().execute('SELECT precio_bloque FROM facturacion_clientes WHERE tenant_id = ?', [tenantId]);
+    const [[f]] = await (conn || getControlPool()).execute('SELECT precio_bloque FROM facturacion_clientes WHERE tenant_id = ?', [tenantId]);
     if (f && f.precio_bloque !== null) return r2(f.precio_bloque);
   } catch { /* sin tablas de cobranzas */ }
-  return r2(await ajustes.get('bloque_precio'));
+  return r2(await ajustes.get('bloque_precio', conn));
 }
 
 function validar(cambios) {

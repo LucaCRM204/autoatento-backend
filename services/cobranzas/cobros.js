@@ -44,7 +44,7 @@ async function montoTransferencia(conn, total, excluirId = null) {
 /** Crea un cobro. items: [{ concepto, cantidad, unitario, importe }] */
 async function crear(conn, { tenantId, tipo, periodo = null, descripcion, fecha: f, items, creadoPor = null }) {
   const subtotal = r2(items.reduce((a, i) => a + Number(i.importe), 0));
-  const dias = await ajustes.get('vencimiento_dias');
+  const dias = await ajustes.get('vencimiento_dias', conn); // por la conexión de quien llama (no pedir otra al pool)
   const mt = await montoTransferencia(conn, subtotal);
   const [r] = await conn.execute(
     `INSERT INTO cobros (tenant_id, tipo, periodo, descripcion, fecha, vence, estado, subtotal, total, monto_transferencia, items, creado_por)
@@ -64,15 +64,21 @@ async function usuariosActivos(tenant) {
 }
 
 /** Ítems del abono de `periodo` (sin guardar nada). */
-async function itemsAbono(conn, tenant, fact, periodo) {
+/** Lo del abono que no necesita la transacción (plan, precio acordado, usuarios activos): se calcula ANTES de tomar la conexión. */
+async function baseAbono(tenant, fact) {
   const plan = await ajustes.plan(tenant.plan);
   // Precio acordado del cliente o, si no tiene, el del plan
   const pr = await require('./precios').efectivos(tenant, fact);
+  const cuentaUsuarios = plan.usuarios_incluidos !== null && plan.usuarios_incluidos !== undefined;
+  return { plan, pr, activos: cuentaUsuarios ? await usuariosActivos(tenant) : null };
+}
+
+async function itemsAbono(conn, tenant, fact, periodo, base = null) {
+  const { plan, pr, activos } = base || await baseAbono(tenant, fact);
   const precio = pr.abono.valor;
   const precioUsuario = pr.usuario_extra.valor;
   const items = [{ concepto: `Abono ${plan.nombre} ${periodo}`, cantidad: 1, unitario: r2(precio), importe: r2(precio) }];
   if (plan.usuarios_incluidos !== null && plan.usuarios_incluidos !== undefined) {
-    const activos = await usuariosActivos(tenant);
     const extra = activos === null ? 0 : Math.max(0, activos - plan.usuarios_incluidos);
     if (extra > 0 && precioUsuario > 0) {
       items.push({ concepto: `Usuarios extra (${activos} activos, ${plan.usuarios_incluidos} incluidos)`, cantidad: extra, unitario: r2(precioUsuario), importe: r2(extra * precioUsuario) });
@@ -122,26 +128,33 @@ async function generarAbonos({ hoy = hoyAR(), soloTenantId = null } = {}) {
     if (f > hoy) continue;
     const tenant = await registry.getById(fact.tenant_id);
     if (!tenant) continue;
+    // Plan, precios y usuarios antes de tomar la conexión: adentro de la transacción no se le pide otra al pool
+    const base = await baseAbono(tenant, fact);
     const conn = await pool.getConnection();
+    let id = null;
     try {
       await conn.beginTransaction();
       const [[ya]] = await conn.execute("SELECT id FROM cobros WHERE tenant_id = ? AND tipo = 'abono' AND periodo = ? FOR UPDATE", [tenant.id, periodo]);
       if (ya) { await conn.rollback(); continue; }
-      const items = await itemsAbono(conn, tenant, fact, periodo);
-      const id = await crear(conn, { tenantId: tenant.id, tipo: 'abono', periodo, descripcion: `Abono ${periodo} · ${tenant.nombre}`, fecha: f, items, creadoPor: 'sistema' });
+      const items = await itemsAbono(conn, tenant, fact, periodo, base);
+      id = await crear(conn, { tenantId: tenant.id, tipo: 'abono', periodo, descripcion: `Abono ${periodo} · ${tenant.nombre}`, fecha: f, items, creadoPor: 'sistema' });
       const ids = items.flatMap((i) => i.bloques || []);
       if (ids.length) await conn.query('UPDATE bloques_conversaciones SET cobro_id = ? WHERE id IN (?)', [id, ids]);
       if (items.some((i) => i.recargos)) await conn.execute('UPDATE facturacion_clientes SET saldo_recargos = 0 WHERE tenant_id = ?', [tenant.id]);
       await conn.commit();
       creados.push(id);
-      const c = await obtener(id);
-      auditarSistema('cobro_generado', tenant.id, { cobro: id, periodo, total: c.total }).catch(() => {});
-      await alCrearAbono(tenant, fact, c).catch((e) => console.error(`[cobranzas] después del cobro ${id}:`, e.message));
     } catch (e) {
+      id = null;
       await conn.rollback().catch(() => {});
       if (e.code !== 'ER_DUP_ENTRY') console.error(`[cobranzas] abono de ${tenant.slug}:`, e.message);
     } finally {
       conn.release();
+    }
+    // Avisos y link de pago (llamadas externas) con la conexión ya devuelta
+    if (id) {
+      const c = await obtener(id);
+      auditarSistema('cobro_generado', tenant.id, { cobro: id, periodo, total: c.total }).catch(() => {});
+      await alCrearAbono(tenant, fact, c).catch((e) => console.error(`[cobranzas] después del cobro ${id}:`, e.message));
     }
   }
   return creados;
@@ -201,6 +214,7 @@ async function aplicarPago(cobroId, { monto, medio, proveedor, ref, por = 'siste
   const conn = await pool.getConnection();
   let c;
   let resultado;
+  let sobrante = false;
   try {
     await conn.beginTransaction();
     const [[fila]] = await conn.execute('SELECT * FROM cobros WHERE id = ? FOR UPDATE', [cobroId]);
@@ -212,37 +226,41 @@ async function aplicarPago(cobroId, { monto, medio, proveedor, ref, por = 'siste
     if (ins.affectedRows === 0) { await conn.rollback(); return { ok: true, duplicado: true, cobro: c }; }
     if (c.estado === 'pagado' || c.estado === 'anulado') {
       await conn.commit();
-      await notificar.admin({ tenantId: c.tenant_id, tipo: 'cobranza_pago_doble', nivel: 'alerta', clave: `pago_doble:${proveedor}:${ref}`,
-        titulo: `Pago de ${plata(monto)} (${medio}) a un cobro ya ${c.estado} (#${c.id}): revisar y devolver o imputar`, detalle: { cobro: c.id, ref } });
-      return { ok: true, sobrante: true, cobro: c };
-    }
-    await conn.execute(
-      "UPDATE cobros SET estado = 'pagado', pagado_at = NOW(), pagado_monto = ?, medio_pago = ?, confirmado_por = ? WHERE id = ?",
-      [r2(monto), medio, por, c.id]);
-    const falta = r2(c.total - r2(monto));
-    let extraId = null;
-    if (falta > 0.01) {
-      const faltaRecargo = r2(Math.min(falta, c.recargo));
-      const faltaBase = r2(falta - faltaRecargo);
-      if (faltaRecargo > 0) await conn.execute('UPDATE facturacion_clientes SET saldo_recargos = saldo_recargos + ? WHERE tenant_id = ?', [faltaRecargo, c.tenant_id]);
-      if (faltaBase > 0.01) {
-        extraId = await crear(conn, {
-          tenantId: c.tenant_id, tipo: 'extra', descripcion: `Diferencia del cobro #${c.id}`, fecha: hoy, creadoPor: 'sistema',
-          items: [{ concepto: `Diferencia de ${c.descripcion} (se pagó ${plata(monto)} de ${plata(c.total)})`, cantidad: 1, unitario: faltaBase, importe: faltaBase }],
-        });
+      sobrante = true; // el aviso sale después de devolver la conexión
+    } else {
+      await conn.execute(
+        "UPDATE cobros SET estado = 'pagado', pagado_at = NOW(), pagado_monto = ?, medio_pago = ?, confirmado_por = ? WHERE id = ?",
+        [r2(monto), medio, por, c.id]);
+      const falta = r2(c.total - r2(monto));
+      let extraId = null;
+      if (falta > 0.01) {
+        const faltaRecargo = r2(Math.min(falta, c.recargo));
+        const faltaBase = r2(falta - faltaRecargo);
+        if (faltaRecargo > 0) await conn.execute('UPDATE facturacion_clientes SET saldo_recargos = saldo_recargos + ? WHERE tenant_id = ?', [faltaRecargo, c.tenant_id]);
+        if (faltaBase > 0.01) {
+          extraId = await crear(conn, {
+            tenantId: c.tenant_id, tipo: 'extra', descripcion: `Diferencia del cobro #${c.id}`, fecha: hoy, creadoPor: 'sistema',
+            items: [{ concepto: `Diferencia de ${c.descripcion} (se pagó ${plata(monto)} de ${plata(c.total)})`, cantidad: 1, unitario: faltaBase, importe: faltaBase }],
+          });
+        }
       }
+      if (c.tipo === 'bloques') {
+        const cant = c.items.reduce((a, i) => a + (i.bloques_adelantados || 0), 0);
+        if (cant > 0) await conversaciones.sumarAdelantados(conn, { tenantId: c.tenant_id, mes: c.periodo || hoy.slice(0, 7), cantidad: cant, cobroId: c.id });
+      }
+      await conn.commit();
+      resultado = { ok: true, cobro: await obtener(c.id, conn), extra_id: extraId };
     }
-    if (c.tipo === 'bloques') {
-      const cant = c.items.reduce((a, i) => a + (i.bloques_adelantados || 0), 0);
-      if (cant > 0) await conversaciones.sumarAdelantados(conn, { tenantId: c.tenant_id, mes: c.periodo || hoy.slice(0, 7), cantidad: cant, cobroId: c.id });
-    }
-    await conn.commit();
-    resultado = { ok: true, cobro: await obtener(c.id), extra_id: extraId };
   } catch (e) {
     await conn.rollback().catch(() => {});
     throw e;
   } finally {
     conn.release();
+  }
+  if (sobrante) {
+    await notificar.admin({ tenantId: c.tenant_id, tipo: 'cobranza_pago_doble', nivel: 'alerta', clave: `pago_doble:${proveedor}:${ref}`,
+      titulo: `Pago de ${plata(monto)} (${medio}) a un cobro ya ${c.estado} (#${c.id}): revisar y devolver o imputar`, detalle: { cobro: c.id, ref } });
+    return { ok: true, sobrante: true, cobro: c };
   }
   auditarSistema('cobro_pagado', c.tenant_id, { cobro: c.id, monto: r2(monto), medio, ref: String(ref), por }).catch(() => {});
   const tenant = await registry.getById(c.tenant_id);
@@ -304,7 +322,7 @@ async function cobrarSetup(tenantId, { monto, modalidad, por, hoy = hoyAR() }) {
   const conn = await getControlPool().getConnection();
   try {
     if (modalidad === '100') {
-      const desc = Number(await ajustes.get('setup_descuento_pct')) || 0;
+      const desc = Number(await ajustes.get('setup_descuento_pct', conn)) || 0;
       const items = [{ concepto: 'Setup (pago total)', cantidad: 1, unitario: total, importe: total }];
       if (desc > 0) items.push({ concepto: `Descuento por pago total (${desc} %)`, cantidad: 1, unitario: -r2(total * desc / 100), importe: -r2(total * desc / 100) });
       return [await crear(conn, { tenantId, tipo: 'setup', descripcion: 'Setup (pago total)', fecha: hoy, items, creadoPor: por })];

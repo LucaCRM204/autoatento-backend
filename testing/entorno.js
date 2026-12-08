@@ -13,10 +13,34 @@
  * las bases a la primera a mitad de camino: 503/404 "intermitentes".
  * Nunca toca otros schemas ni tenants (demo-norte / demo-sur de dev:seed quedan intactos).
  *
+ * MySQL de los tests: TEST_MYSQL_URL (un MySQL local en Docker: `npm run db:test`), no la base de
+ * desarrollo por el proxy público de Railway (ahí las conexiones a veces quedan medio abiertas y un
+ * test se cuelga). Cada corrida usa además SU PROPIA base de control (ctl_test_<run>): los ajustes
+ * globales (tope de IA, cola de avisos, planes…) no se pisan entre corridas, y se borra al terminar.
+ * Para correr igual contra la base de desarrollo (no recomendado): TESTS_EN_DEV=1.
+ *
  * No va dentro de test/ para que `node --test` no lo tome como archivo de tests.
  */
-require('../tenancy/env');
+require('dotenv').config();
 const crypto = require('crypto');
+
+// <hora de arranque en base36, 8 caracteres><2 al azar>: así la limpieza sabe la edad de cada resto
+const RUN = `${Date.now().toString(36).padStart(8, '0')}${crypto.randomBytes(1).toString('hex')}`;
+const CONTROL_DB_TEST = `ctl_test_${RUN}`;
+
+// Antes de cargar tenancy/env: el servidor de los tests y la base de control de esta corrida.
+// El server de los tests (scripts/lib/test-server.js) hereda process.env, así usa lo mismo.
+if (process.env.NODE_ENV === 'production') throw new Error('Los tests no corren con NODE_ENV=production');
+if (process.env.TEST_MYSQL_URL) {
+  process.env.DEV_MYSQL_URL = process.env.TEST_MYSQL_URL;
+} else if (process.env.TESTS_EN_DEV !== '1') {
+  throw new Error('Los tests corren contra un MySQL local: `npm run db:test` y TEST_MYSQL_URL=mysql://root:pymeatenta-test@127.0.0.1:3317/ en el .env (o TESTS_EN_DEV=1 para usar la base de desarrollo)');
+}
+delete process.env.CONTROL_DB_URL;
+delete process.env.TENANT_DB_SERVER_URL;
+process.env.CONTROL_DB_NAME = CONTROL_DB_TEST;
+
+require('../tenancy/env');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcrypt');
 const env = require('../tenancy/env');
@@ -26,13 +50,8 @@ const { getControlPool, closeControlPool, createControlDatabase, ensureControlSc
 const { closeAll } = require('../tenancy/pools');
 const { nowInTz } = require('../tenancy/time');
 
-if (process.env.NODE_ENV === 'production') throw new Error('Los tests no corren con NODE_ENV=production');
-if (!process.env.DEV_MYSQL_URL && !process.env.TENANT_DB_SERVER_URL) {
-  throw new Error('Los tests necesitan la MySQL de desarrollo (DEV_MYSQL_URL en el .env)');
-}
+if (!process.env.DEV_MYSQL_URL) throw new Error('Falta TEST_MYSQL_URL en el .env');
 
-// <hora de arranque en base36, 8 caracteres><2 al azar>: así la limpieza sabe la edad de cada resto
-const RUN = `${Date.now().toString(36).padStart(8, '0')}${crypto.randomBytes(1).toString('hex')}`;
 const RESTOS_HORAS = 3;
 
 /** true si el id de corrida es de hace más de RESTOS_HORAS (o tiene el formato viejo). */
@@ -61,6 +80,13 @@ async function limpiarRestos() {
     for (const row of dbs) {
       const nombre = Object.values(row)[0];
       const run = /^crm_test_(.+)_[^_]+$/.exec(nombre)?.[1] || '';
+      if (run !== RUN && esResto(run)) await c.query(`DROP DATABASE IF EXISTS ${q(nombre)}`);
+    }
+    // Bases de control de corridas viejas que se cortaron
+    const [ctls] = await c.query('SHOW DATABASES LIKE ?', ['ctl\\_test\\_%']);
+    for (const row of ctls) {
+      const nombre = Object.values(row)[0];
+      const run = nombre.slice('ctl_test_'.length);
       if (run !== RUN && esResto(run)) await c.query(`DROP DATABASE IF EXISTS ${q(nombre)}`);
     }
   } finally {
@@ -168,6 +194,12 @@ async function limpiar() {
   } finally {
     await closeAll();
     await closeControlPool();
+    // La base de control de esta corrida
+    const c = await servidor().catch(() => null);
+    if (c) {
+      await c.query(`DROP DATABASE IF EXISTS ${q(CONTROL_DB_TEST)}`).catch((e) => console.error('No se pudo borrar la base de control de la corrida:', e.message));
+      await c.end().catch(() => {});
+    }
   }
 }
 
@@ -202,6 +234,6 @@ async function esperar(fn, { ms = 30000, cada = 500 } = {}) {
 }
 
 module.exports = {
-  RUN, PASSWORD, SA_EMAIL, SA_PASSWORD, PREFIJO,
+  RUN, PASSWORD, SA_EMAIL, SA_PASSWORD, PREFIJO, CONTROL_DB_TEST,
   preparar, crearTenant, crearSuperadmin, limpiar, enBase, esperar, schemaDe, esResto,
 };

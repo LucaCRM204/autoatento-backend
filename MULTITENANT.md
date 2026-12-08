@@ -45,7 +45,7 @@ cliente está en otra base.
 | Archivo | Qué hace |
 |---|---|
 | `tenancy/context.js` | `AsyncLocalStorage`: `runWithTenant`, `currentTenant`, `requireTenant` |
-| `tenancy/pools.js` | Pool de mysql2 por tenant, creado al primer uso (`TENANT_POOL_LIMIT`, 2 por defecto: ver sección 15). Se cierra a los 30 min sin uso y se recrea si cambia la `db_url` |
+| `tenancy/pools.js` | Pool de mysql2 por tenant, creado al primer uso (`TENANT_POOL_LIMIT`, 4 por defecto: ver sección 15). Se cierra a los 30 min sin uso y se recrea si cambia la `db_url` |
 | `tenancy/crypto.js` | AES-256-GCM con `TENANT_DB_KEY` (formato `v1:iv:tag:datos`). Con `TENANT_DB_KEY_ANTERIOR` también descifra con la key vieja (rotación) |
 | `tenancy/control.js` | Pool de la base de control y su esquema (`control/schema.sql`) |
 | `tenancy/registry.js` | Lee `tenants` con caché (`TENANT_CACHE_TTL_MS`, 30 s). Los secretos descifrados quedan en un `WeakMap`, nunca en el objeto `tenant` |
@@ -690,7 +690,7 @@ git ls-files | Select-String -Pattern '(^|/)\.env($|\.(?!example$))|\.sql\.gz$|\
 | `AUTO_MIGRATE` | `0` | Las migraciones de clientes con datos se corren a mano (14.4) |
 | `BASE_DOMAIN` | `pymeatenta.com.ar` | Subdominios automáticos `<slug>.pymeatenta.com.ar` (wildcard en Vercel: sección 7) |
 
-   Opcionales: `AGENT_PROVIDER`, `AGENT_MODEL`, `ANTHROPIC_API_KEY`, `AGENT_CONCURRENCY`, `TENANT_POOL_LIMIT` (default 2, ver sección 15), `TENANT_CACHE_TTL_MS`.
+   Opcionales: `AGENT_PROVIDER`, `AGENT_MODEL`, `ANTHROPIC_API_KEY`, `AGENT_CONCURRENCY`, `TENANT_POOL_LIMIT` (default 4, ver sección 15), `CONTROL_POOL_LIMIT` (10), `DB_ACQUIRE_TIMEOUT_MS`, `DB_QUERY_TIMEOUT_MS`, `DB_HOLD_WARN_MS`, `TENANT_CACHE_TTL_MS`.
 
    **No cargar en producción:**
    - `PORT` (lo pone Railway);
@@ -940,22 +940,22 @@ npm.cmd run comparar-esquema -- --clon '<MYSQL_PUBLIC_URL del clon>' --referenci
 ## 15. Capacidad (conexiones a MySQL)
 
 **Qué abre cada proceso del backend:**
-- **Base de control:** un pool de hasta `CONTROL_POOL_LIMIT` conexiones (default 5).
-- **Cada tenant:** un pool de hasta `TENANT_POOL_LIMIT` conexiones (default 2), contra el servidor MySQL de **su** `db_url`.
+- **Base de control:** un pool de hasta `CONTROL_POOL_LIMIT` conexiones (default 10; quedan abiertas hasta 3 ociosas).
+- **Cada tenant:** un pool de hasta `TENANT_POOL_LIMIT` conexiones (default 4; queda abierta 1 ociosa), contra el servidor MySQL de **su** `db_url`.
 - **Scripts y panel:** `npm run migrate`, el alta de un tenant o "probar conexión" abren 1 conexión temporal por tenant mientras trabajan.
 
 **Por qué cuenta cada tenant activo, aunque nadie lo use:**
 - un pool se cierra a los `TENANT_POOL_IDLE_MS` (30 min) sin uso, **pero** las tareas en segundo plano (checker de aceptación cada 30 s, recordatorios, Agente IA) pasan por todos los tenants **activos** cada pocos segundos o minutos. En la práctica, cada tenant activo tiene su pool abierto todo el tiempo;
-- mysql2 no cierra conexiones ociosas dentro del pool: si un tenant llegó a usar 2 a la vez, quedan 2 abiertas hasta que se cierre su pool;
+- las conexiones de más se cierran después de 60 s ociosas (`maxIdle` 1 por tenant, 3 en control): en reposo cada tenant activo ocupa **1**, y llega a `L` solo en los picos;
 - los tenants suspendidos o de baja no abren nada.
 
 **Cuenta (peor caso), por cada servidor MySQL:**
 
 ```
 conexiones = réplicas × (C + T × L) + margen
-  C = CONTROL_POOL_LIMIT (5), solo en el servidor donde está autoatento_control
+  C = CONTROL_POOL_LIMIT (10), solo en el servidor donde está autoatento_control
   T = tenants activos cuya db_url apunta a ESE servidor
-  L = TENANT_POOL_LIMIT (2)
+  L = TENANT_POOL_LIMIT (4)
   margen = ~10 (consola, backups, migraciones, panel)
 ```
 
@@ -963,17 +963,25 @@ y tiene que quedar por debajo de `max_connections`. En la MySQL 8 de Railway es 
 
 **Hoy hay 1 réplica** (sección 14.2). Con `mysql-control` alojando `autoatento_control` y los `crm_<slug>` nuevos, y Fiat en su propia MySQL:
 
-| Tenants activos en `mysql-control` | `L = 2` (default) | `L = 4` | `L = 1` |
+| Tenants activos en `mysql-control` | `L = 4` (default), peor caso | `L = 4`, en reposo (1 por tenant) | `L = 2` |
 |---|---|---|---|
-| 10 | 5 + 20 + 10 = **35** | 55 | 25 |
-| 25 | **65** | 115 | 40 |
-| 50 | **115** | 215 ✗ | 65 |
-| 68 | **151** (límite) | ✗ | 83 |
-| 100 | 215 ✗ | ✗ | 115 |
+| 10 | 10 + 40 + 10 = **60** | 23 | 40 |
+| 25 | **120** | 38 | 70 |
+| 30 | **140** | 43 | 80 |
+| 32 | **148** (límite) | 45 | 84 |
+| 50 | 220 ✗ | 63 | 120 |
 
-- **Máximo con los defaults:** `(151 − 5 − 10) / 2 = 68` tenants activos por servidor MySQL.
-- **Fiat** (base existente en su MySQL): suma **2** conexiones a la MySQL de Fiat, no a `mysql-control`. El backend viejo de Fiat, mientras siga prendido, usa las suyas aparte.
-- **`L = 1`** duplica la capacidad, pero cada tenant hace una consulta por vez (los pedidos de los vendedores y las tareas en segundo plano hacen fila). No conviene salvo emergencia.
+- **Máximo con los defaults en el peor caso:** `(151 − 10 − 10) / 4 = 32` tenants activos por servidor MySQL. El peor caso exige que **todos** los tenants tengan 4 consultas a la vez; en la práctica (medido en producción el 7/12/2026: 6 bases, pico histórico `Max_used_connections` = 19) se está muy lejos. Pasados ~25 tenants activos en un mismo servidor, subir `max_connections` (abajo) **antes** de que haga falta.
+- **Por qué 4 y no 2:** con 2, el bot (que consulta 2–3 veces por mensaje), un vendedor en el panel y una tarea automática a la vez ya hacían fila. Con 4 y el cupo de tareas (abajo), las tareas nunca ocupan más de 2 y siempre quedan 2 para el bot y el panel.
+- **Fiat** (base existente en su MySQL): suma hasta **4** conexiones a la MySQL de Fiat, no a `mysql-control`. El backend viejo de Fiat, mientras siga prendido, usa las suyas aparte.
+- **`L = 1`** duplica la capacidad, pero cada tenant hace una consulta por vez y las tareas automáticas quedan sin cupo. No conviene salvo emergencia.
+
+**Protecciones de los pools** (`tenancy/poolSeguro.js`, envuelve a todos los pools de control y de tenants):
+- **Tiempo máximo para conseguir conexión:** `DB_ACQUIRE_TIMEOUT_MS` (15 s). Si el pool está lleno, el pedido falla con 503 "Base de datos ocupada…" en vez de esperar para siempre, y queda en **Panel → Errores** (ruta `pool:<nombre>`, con quién tiene tomadas las conexiones).
+- **Tiempo máximo por consulta:** `DB_QUERY_TIMEOUT_MS` (60 s). Si MySQL no contesta (conexión medio abierta: el servidor se reinició o se cortó la red sin avisar), la conexión se destruye y el error queda en Panel → Errores (`consulta:<nombre>`). Antes, ese caso dejaba el pedido colgado hasta ~2 h.
+- **Conexiones retenidas:** si una conexión sigue tomada más de `DB_HOLD_WARN_MS` (2 min), se registra con el archivo y la línea que la pidió (`retenida:<nombre>:<lugar>`).
+- **Cupo de tareas automáticas:** cobranzas, verificación de Mercado Pago, cola de avisos, vigilante de suspensiones y las tareas por tenant (`everyTenant`) corren dentro de `enTarea()`, que les permite usar como máximo **la mitad** de cada pool. Lo demás queda para el bot y el panel.
+- `release()` se puede llamar dos veces sin problema; los flujos con transacción liberan en `finally`.
 
 **Cómo medir** (con la consola de MySQL de Railway o cualquier cliente):
 
@@ -991,7 +999,7 @@ SELECT db, COUNT(*) AS conexiones FROM information_schema.PROCESSLIST GROUP BY d
 
 **Si se suben las réplicas** (hoy no se puede sin un adapter de Redis para Socket.io): todo se multiplica por la cantidad de réplicas.
 
-**Ojo al programar con pools de 2:** dentro de una transacción (`getConnection()` + `beginTransaction()`), todas las consultas tienen que ir por esa conexión. Si una función pide otra al pool mientras la transacción tiene una tomada, con dos pedidos a la vez se ocupan las 2 conexiones y los dos quedan esperando para siempre. Pasaba en el reparto de leads (`siguienteVendedor` → `idsHabilitados`) y ya está corregido.
+**Ojo al programar:** dentro de una transacción (`getConnection()` + `beginTransaction()`), todas las consultas tienen que ir por esa conexión. Si una función pide otra al pool mientras la transacción tiene una tomada, con varios pedidos a la vez se ocupan todas las conexiones y quedan esperándose entre sí (ahora fallan a los 15 s en vez de colgarse, pero igual es un error). Pasaba en el reparto de leads (`siguienteVendedor` → `idsHabilitados`) y en cobranzas (`ajustes.get`, `precioBloque` y la notificación dentro de la transacción): todo eso acepta ahora la conexión como parámetro y ya está corregido. Lo que no necesita la transacción (notificar, auditar, releer el cobro) va **después** del `finally`.
 
 ## 16. Bot de WhatsApp (fuera de alcance)
 

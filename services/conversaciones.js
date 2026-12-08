@@ -101,7 +101,9 @@ async function atender(tenant, telefono, { ahora = new Date() } = {}) {
     const capacidad = cupo === null ? Infinity : cupo + d.conversaciones_bloques;
     let bloque = null;
     if (d.usadas >= capacidad) {
-      const [maxB, tam, precio] = await Promise.all([ajustes.get('bloques_max_mes'), ajustes.get('bloque_conversaciones'), require('./cobranzas/precios').precioBloque(tenant.id)]);
+      const maxB = await ajustes.get('bloques_max_mes', conn);
+      const tam = await ajustes.get('bloque_conversaciones', conn);
+      const precio = await require('./cobranzas/precios').precioBloque(tenant.id, conn);
       if (d.bloques_auto >= maxB) {
         r = { permitido: false, nueva: true, motivo: 'tope_conversaciones', mes, usadas: d.usadas, capacidad, bloques_auto: d.bloques_auto };
       } else {
@@ -186,7 +188,9 @@ async function bloquesSinCobrar(conn, tenantId, mes) {
 
 /** Compra adelantada de bloques (se suman a la capacidad del mes al pagarse). */
 async function sumarAdelantados(conn, { tenantId, mes, cantidad, cobroId }) {
-  const [tam, precio] = await Promise.all([ajustes.get('bloque_conversaciones'), require('./cobranzas/precios').precioBloque(tenantId)]);
+  // conn es la transacción de quien llama: todo por esa conexión (no pedirle otra al pool)
+  const tam = await ajustes.get('bloque_conversaciones', conn);
+  const precio = await require('./cobranzas/precios').precioBloque(tenantId, conn);
   for (let i = 0; i < cantidad; i++) {
     await conn.execute(
       "INSERT INTO bloques_conversaciones (tenant_id, mes, conversaciones, precio, origen, cobro_id) VALUES (?, ?, ?, ?, 'adelantado', ?)",

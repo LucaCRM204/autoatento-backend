@@ -8,6 +8,7 @@
  */
 const registry = require('./registry');
 const { runWithTenant } = require('./context');
+const { enTarea } = require('./poolSeguro');
 
 /**
  * @param {(tenant) => Promise<any>} fn
@@ -48,7 +49,8 @@ async function forEachTenant(fn, { name = 'tarea', concurrency = 1, filter = nul
  */
 function everyTenant(name, ms, fn, { firstRunMs = null, concurrency = 1, filter = null } = {}) {
   const enCurso = new Set();
-  const tick = () => forEachTenant(async (t) => {
+  // enTarea: sus conexiones cuentan en el cupo de tareas (como mucho la mitad de cada pool)
+  const tick = () => enTarea(name, () => forEachTenant(async (t) => {
     if (enCurso.has(t.id)) return { salteado: 'corrida anterior en curso' };
     enCurso.add(t.id);
     try {
@@ -56,7 +58,7 @@ function everyTenant(name, ms, fn, { firstRunMs = null, concurrency = 1, filter 
     } finally {
       enCurso.delete(t.id);
     }
-  }, { name, concurrency, filter });
+  }, { name, concurrency, filter }));
 
   const interval = setInterval(tick, ms);
   const first = firstRunMs !== null ? setTimeout(tick, firstRunMs) : null;

@@ -14,6 +14,7 @@ const transferencias = require('./transferencias');
 const verificar = require('./verificar');
 const mp = require('./mercadopago');
 const { hoyAR, flag } = require('./util');
+const { enTarea } = require('../../tenancy/poolSeguro');
 
 async function diario({ hoy = hoyAR() } = {}) {
   const out = {};
@@ -29,14 +30,15 @@ let timers = [];
 const agenda = { verificacion: { cada: null, proxima: null }, cobranzas: { cada: null, proxima: null } };
 const programar = (clave, cada, primera, fn) => {
   agenda[clave] = { cada, proxima: new Date(Date.now() + primera).toISOString() };
-  const correr = () => { agenda[clave].proxima = new Date(Date.now() + cada).toISOString(); return fn(); };
+  // enTarea: no puede ocupar todas las conexiones (siempre quedan para el bot y el panel)
+  const correr = () => { agenda[clave].proxima = new Date(Date.now() + cada).toISOString(); return enTarea(`cobranzas:${clave}`, fn); };
   timers.push(setTimeout(correr, primera).unref(), setInterval(correr, cada).unref());
 };
 
 function iniciarVerificacion() {
   if (!mp.habilitado()) return;
   // Credenciales de prueba o de producción, contra MP_SANDBOX (y links viejos si cambiaron)
-  timers.push(setTimeout(() => require('./mpModo').chequear().catch((e) => console.error('[mp] chequeo de credenciales:', e.message)), 3000).unref());
+  timers.push(setTimeout(() => enTarea('mp:credenciales', () => require('./mpModo').chequear()).catch((e) => console.error('[mp] chequeo de credenciales:', e.message)), 3000).unref());
   const cada = Number(process.env.MP_VERIFICAR_MS ?? 600000);
   if (!(cada > 0)) { console.log('💳 Verificación automática de pagos de Mercado Pago apagada (MP_VERIFICAR_MS=0)'); return; }
   const correr = () => verificar.verificarPendientes()
@@ -52,7 +54,7 @@ function iniciar() {
   const cada = Number(process.env.COBRANZAS_JOB_MS || 3600000);
   const correr = () => diario().then((r) => { if (r.abonos?.length) console.log(`[cobranzas] ${r.abonos.length} abono(s) generado(s)`); }).catch(() => {});
   programar('cobranzas', cada, 20000, correr);
-  timers.push(setInterval(() => transferencias.conciliar().catch((e) => console.error('[cobranzas] conciliar:', e.message)), 30 * 60000).unref());
+  timers.push(setInterval(() => enTarea('cobranzas:conciliar', () => transferencias.conciliar()).catch((e) => console.error('[cobranzas] conciliar:', e.message)), 30 * 60000).unref());
   console.log(`💳 Cobranzas automáticas cada ${Math.round(cada / 60000)} min`);
 }
 function detener() { timers.forEach(clearInterval); timers = []; }

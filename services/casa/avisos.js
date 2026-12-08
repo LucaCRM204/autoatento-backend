@@ -134,7 +134,8 @@ async function enviarCola() {
 let timer = null;
 function iniciar(ms = 5 * 60 * 1000) {
   if (timer) return;
-  timer = setInterval(() => enviarCola().catch((e) => console.error('[casa] cola de avisos:', e.message)), ms);
+  const { enTarea } = require('../../tenancy/poolSeguro');
+  timer = setInterval(() => enTarea('casa:avisos', () => enviarCola()).catch((e) => console.error('[casa] cola de avisos:', e.message)), ms);
   timer.unref?.();
 }
 

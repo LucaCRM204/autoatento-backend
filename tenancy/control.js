@@ -6,19 +6,24 @@ const fs = require('fs');
 const path = require('path');
 const mysql = require('mysql2/promise');
 const env = require('./env');
+const { crearPool } = require('./poolSeguro');
 
 let pool = null;
 
 function getControlPool() {
   if (!pool) {
-    pool = mysql.createPool({
+    // Tiempo máximo para conseguir conexión, por consulta y cupo de tareas: tenancy/poolSeguro.js
+    pool = crearPool({
       uri: env.controlDbUrl(),
       waitForConnections: true,
-      connectionLimit: Number(process.env.CONTROL_POOL_LIMIT) || 5,
+      connectionLimit: Number(process.env.CONTROL_POOL_LIMIT) || 10,
+      maxIdle: 3,
+      idleTimeout: 60000,
       queueLimit: 0,
       enableKeepAlive: true,
+      keepAliveInitialDelay: 30000, // una conexión muerta se detecta en minutos, no en ~2 h
       timezone: 'Z', // ver tenancy/pools.js
-    });
+    }, { nombre: 'control' });
   }
   return pool;
 }

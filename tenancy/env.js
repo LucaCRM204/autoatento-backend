@@ -45,7 +45,7 @@ module.exports = {
   controlDbUrl,
   tenantServerUrl,
   BASE_DOMAIN,
-  TENANT_POOL_LIMIT: Math.max(1, num(process.env.TENANT_POOL_LIMIT, 2)),
+  TENANT_POOL_LIMIT: Math.max(1, num(process.env.TENANT_POOL_LIMIT, 4)),
   TENANT_POOL_IDLE_MS: num(process.env.TENANT_POOL_IDLE_MS, 30 * 60 * 1000),
   TENANT_CACHE_TTL_MS: num(process.env.TENANT_CACHE_TTL_MS, 30 * 1000),
 };
