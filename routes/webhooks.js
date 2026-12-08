@@ -446,6 +446,17 @@ async function preciosAtiendex() {
   return `Precios vigentes de Atiendex (Superadmin → Planes; abono mensual + IVA, con factura; si otro texto no coincide, valen estos):\n${filas.join('\n')}`;
 }
 
+/** Los planes de Atiendex con precio, en datos: con esto el bot arma la respuesta de precio si la IA no la da. */
+async function planesAtiendex() {
+  return (await ajustes.planes())
+    .filter((p) => p.producto === 'atiendex' && Number(p.precio_mensual) > 0)
+    .map((p) => ({
+      nombre: p.nombre, precio_mensual: Math.round(Number(p.precio_mensual)), profesionales_incluidos: Number(p.profesionales_incluidos) || 0,
+      precio_profesional_extra: Math.round(Number(p.precio_profesional_extra) || 0), prueba_dias: Number(p.prueba_dias) || 0,
+    }))
+    .sort((a, b) => a.precio_mensual - b.precio_mensual);
+}
+
 /** Lo que el bot de PymeAtenta necesita para atender: entrenamiento y rubros para la demo en vivo. */
 async function casaBotConfig(tenant) {
   const cfg = casa.leer(tenant);
@@ -464,7 +475,7 @@ async function casaBotConfig(tenant) {
   });
   const entrenamiento = { ...cfg.entrenamiento };
   entrenamiento.atiendex = [entrenamiento.atiendex, await preciosAtiendex().catch(() => '')].filter(Boolean).join('\n');
-  return { activo: true, entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos };
+  return { activo: true, entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos, atiendex_planes: await planesAtiendex().catch(() => []) };
 }
 
 // ========================================
