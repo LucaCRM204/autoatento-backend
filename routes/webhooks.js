@@ -548,7 +548,8 @@ router.post('/whatsapp-anuncio', requireModulo('whatsapp_bot'), intakeAuth, asyn
 // ========================================
 // Bot de WhatsApp de PymeAtenta (pymeatenta-bot): el bot no toca la base,
 // guarda todo por acá. Ver services/waBot.js.
-//   POST /wa-mensaje { telefono, direccion: 'in'|'out', enviado_por, texto, media?, wa_id, timestamp, nombre }
+//   POST /wa-mensaje { telefono, direccion: 'in'|'out', enviado_por, texto, media?, wa_id, timestamp, nombre, ref_canal? }
+//        ref_canal: el "(ref: canal)" que agrega la página al mensaje (el bot ya lo sacó del texto)
 //        -> { lead_id, pausado, pausa_motivo, baja, historial }  (lo que el bot necesita para responder)
 //   POST /wa-lead    { telefono, nombre?, etiqueta?, necesidad?, notas? }  actualiza el lead (no lo crea)
 //   POST /wa-baja    { telefono }  el cliente pidió que no le escriban más
@@ -569,6 +570,12 @@ router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req
     // Un vendedor contestó desde el teléfono (no desde el bot): el bot se calla en esa charla
     if (!g.duplicado && direccion === 'out' && enviadoPor === 'vendedor') await waBot.pausar(b.telefono, 'vendedor');
     const esCasa = casa.esCasa(req.tenant);
+    // Canal de marketing que mandó la página: al chat (número de PymeAtenta) y al lead si ya existe sin canal
+    const refCanal = direccion === 'in' && !g.duplicado ? origen.normalizarCanal(b.ref_canal) : null;
+    if (refCanal) {
+      await (esCasa ? require('../services/casa/turno').registrarRef(b.telefono, refCanal) : origen.ponerCanalRef(g.lead_id, refCanal))
+        .catch((e) => console.warn(`[wa-mensaje] ${req.tenant.slug}: canal ${refCanal}: ${e.message}`));
+    }
     const cfgCasa = esCasa ? casa.leer(req.tenant) : null;
     const estado = await waBot.estadoCharla(b.telefono, { reanudarHoras: esCasa ? cfgCasa.reanudar_horas : 0 });
     if (estado.reanudado) console.log(`[wa-mensaje] ${req.tenant.slug}: el bot volvió a atender un chat pausado (pasaron ${cfgCasa.reanudar_horas} h sin respuesta)`);

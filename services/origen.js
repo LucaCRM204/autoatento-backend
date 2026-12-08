@@ -19,6 +19,12 @@
  *
  * Las URLs de imágenes de Meta vencen: al recibir el anuncio se descarga la
  * imagen (o la miniatura) y se guarda una copia en lead_origen_media.
+ *
+ * Aparte, leads.canal_ref (migración 013) es el CANAL DE MARKETING: google-ads,
+ * meta-ads, meta, google-organico, referido, directo, whatsapp-directo o el
+ * utm_source. Lo manda la página (campo `canal` del formulario o "(ref: canal)"
+ * al final del mensaje de WhatsApp) o se deduce con las mismas reglas que usa
+ * la página (canalDeVisita). Sirve para filtrar y contar leads por canal.
  */
 const pool = require('../db');
 
@@ -38,6 +44,60 @@ const CAMPOS = [
   'thumbnail_url', 'source_url', 'ctwa_clid', 'utm_source', 'utm_medium', 'utm_campaign',
   'utm_content', 'utm_term', 'fbclid', 'gclid', 'landing_url', 'referrer', 'formulario', 'ejemplo',
 ];
+// Canal de marketing (leads.canal_ref): etiquetas de los conocidos; el resto (utm_source) se muestra tal cual
+const CANALES_REF = {
+  'google-ads': 'Google Ads',
+  'meta-ads': 'Meta Ads',
+  meta: 'Meta (orgánico)',
+  'google-organico': 'Google (orgánico)',
+  referido: 'Referido (otra web)',
+  directo: 'Directo (entró a la página)',
+  'whatsapp-directo': 'WhatsApp directo',
+};
+const etiquetaCanalRef = (c) => (c ? CANALES_REF[c] || c.charAt(0).toUpperCase() + c.slice(1) : null);
+
+/** "Google Ads " -> "google-ads": minúsculas, letras, números, - y _ (hasta 30). null si queda vacío. */
+function normalizarCanal(v) {
+  if (v === undefined || v === null) return null;
+  const s = String(v).trim().toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9_-]/g, '').slice(0, 30);
+  return s || null;
+}
+
+/**
+ * Canal de marketing con las mismas reglas que la página (pymeatenta.vercel.app):
+ * gclid o google/cpc -> google-ads; fbclid o facebook|instagram|meta -> meta-ads (pago) o meta;
+ * otro utm_source tal cual; sin UTM, por el referrer (google-organico, meta, referido).
+ * Devuelve null si no hay ningún dato (no es lo mismo que "directo").
+ */
+function canalDeVisita(d = {}) {
+  const src = String(d.utm_source || '').toLowerCase().trim();
+  const med = String(d.utm_medium || '').toLowerCase();
+  if (d.gclid || (src === 'google' && /cpc|ppc|paid|ads/.test(med))) return 'google-ads';
+  if (d.fbclid || /^(facebook|instagram|meta|fb|ig)$/.test(src)) return d.fbclid || /cpc|paid|ads/.test(med) ? 'meta-ads' : 'meta';
+  if (src) return normalizarCanal(src);
+  let host = String(d.referrer || '').trim().toLowerCase();
+  try { if (/^https?:\/\//.test(host)) host = new URL(host).hostname; } catch { /* queda como vino */ }
+  if (!host) return null;
+  if (/(^|\.)google\./.test(host)) return 'google-organico';
+  if (/facebook|instagram/.test(host)) return 'meta';
+  return 'referido';
+}
+
+/** Canal de marketing de un origen: el que mandó la página, o el deducido de UTM / anuncio. */
+function canalRefDe(datos = {}) {
+  return normalizarCanal(datos.ref_canal)
+    || canalDeVisita(datos)
+    || (['anuncio_whatsapp', 'formulario_meta'].includes(datos.canal) ? 'meta-ads' : null);
+}
+
+/** Pone el canal de marketing al lead si todavía no tiene (el primero que se supo queda). */
+async function ponerCanalRef(leadId, canal, conn = pool) {
+  const c = normalizarCanal(canal);
+  if (!leadId || !c) return false;
+  const [r] = await conn.execute('UPDATE leads SET canal_ref = ? WHERE id = ? AND canal_ref IS NULL', [c, leadId]);
+  return r.affectedRows > 0;
+}
+
 const LARGOS = { titulo: 500, texto: 4000, media_url: 2000, thumbnail_url: 2000, source_url: 2000, landing_url: 2000, referrer: 2000, fbclid: 500, gclid: 500, ctwa_clid: 255 };
 
 function txt(v, max = 255) {
@@ -141,6 +201,9 @@ const hayDatos = (d) => Object.entries(d).some(([k, v]) => k !== 'canal' && !k.s
  * que solo llena columnas vacías). Descarga la imagen si hay URL o miniatura.
  */
 async function guardar(leadId, datos, { completar = false, conn = pool } = {}) {
+  if (leadId && datos) {
+    await ponerCanalRef(leadId, canalRefDe(datos), conn).catch((e) => console.warn(`[origen] lead #${leadId}: canal (${e.message})`));
+  }
   if (!leadId || !datos || !hayDatos(datos)) return false;
   const fila = {};
   for (const k of CAMPOS) if (datos[k] !== undefined && datos[k] !== null) fila[k] = k === 'formulario' && typeof datos[k] !== 'string' ? JSON.stringify(datos[k]) : datos[k];
@@ -259,9 +322,12 @@ async function deLead(lead) {
   }
   const datos = o ? Object.fromEntries(CAMPOS.filter((k) => k !== 'formulario' && k !== 'canal').map((k) => [k, o[k] ?? null])) : {};
   const tieneAnuncio = !!(o && (o.ad_id || o.ad_name || o.campaign_name || o.titulo || o.texto || o.source_url || m));
+  const canalRef = lead.canal_ref || null;
   return {
     canal,
     canal_label: CANALES[canal] || CANALES.otro,
+    canal_ref: canalRef,
+    canal_ref_label: etiquetaCanalRef(canalRef),
     guardado: !!o,
     tiene_anuncio: tieneAnuncio,
     imagen: !!m,
@@ -272,4 +338,7 @@ async function deLead(lead) {
   };
 }
 
-module.exports = { guardarPendiente, aplicarPendiente, leadPorTelefono, claveTel, CANALES, canalDeducido, anuncioWhatsApp, datosCampania, datosUtm, guardar, copiarImagen, deLead, urlPermitida, hayDatos };
+module.exports = {
+  guardarPendiente, aplicarPendiente, leadPorTelefono, claveTel, CANALES, canalDeducido, anuncioWhatsApp, datosCampania, datosUtm, guardar, copiarImagen, deLead, urlPermitida, hayDatos,
+  CANALES_REF, etiquetaCanalRef, normalizarCanal, canalDeVisita, canalRefDe, ponerCanalRef,
+};

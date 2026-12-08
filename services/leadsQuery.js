@@ -5,6 +5,7 @@
  *   q            texto: nombre, teléfono (solo dígitos), lo que consulta, notas
  *   estado       una o varias etapas separadas por coma
  *   fuente       clave de fuente
+ *   canal        canal de marketing (leads.canal_ref: google-ads, meta-ads, ...), o "sin" para los que no tienen
  *   etiqueta     clave de etiqueta (caliente/tibio/frío...)
  *   vendedor     id de usuario, o "sin" para los sin asignar
  *   equipo       id de un líder: leads de todo su equipo
@@ -57,6 +58,8 @@ async function construir(user, q = {}) {
     if (estados.length) { where.push(`l.estado IN (${estados.map(() => '?').join(',')})`); params.push(...estados); }
   }
   if (q.fuente) { where.push('l.fuente = ?'); params.push(String(q.fuente)); }
+  if (q.canal === 'sin') where.push('l.canal_ref IS NULL');
+  else if (q.canal) { where.push('l.canal_ref = ?'); params.push(String(q.canal).slice(0, 40)); }
   if (q.etiqueta) { where.push('l.etiqueta = ?'); params.push(String(q.etiqueta)); }
   if (q.vendedor === 'sin') where.push('l.assigned_to IS NULL');
   else if (q.vendedor) { where.push('l.assigned_to = ?'); params.push(Number(q.vendedor)); }

@@ -1043,6 +1043,40 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.ok(t.config.crm.fuentes.some((f) => f.key === 'google_ads'));
     const [o] = await E.enBase(CASA, 'SELECT utm_source, titulo FROM lead_origen WHERE lead_id = ?', [r.body.lead_id]);
     assert.equal(o.utm_source, 'google');
+    const [c] = await E.enBase(CASA, 'SELECT canal_ref FROM leads WHERE id = ?', [r.body.lead_id]);
+    assert.equal(c.canal_ref, 'google-ads', 'sin "(ref: ...)": el canal sale del texto del anuncio');
+  });
+
+  it('desde la página con "(ref: canal)": el canal va al lead (no al texto) y decide el origen; sin ref queda sin canal', async () => {
+    const TEL_REF_G = `54911770${sufijo}`;
+    const TEL_REF_IG = `54911780${sufijo}`;
+    // El bot ya sacó el "(ref: ...)" del texto y lo manda aparte
+    const e1 = await entra(TEL_REF_G, 'Hola, quiero info de PymeAtenta', { ref_canal: 'google-ads' });
+    assert.equal(e1.status, 200, txt(e1));
+    const g = await turno(TEL_REF_G, { rubro: 'gimnasio', necesidad: 'bot' });
+    const [lg] = await E.enBase(CASA, 'SELECT fuente, canal_ref, notas FROM leads WHERE id = ?', [g.body.lead_id]);
+    assert.equal(lg.canal_ref, 'google-ads');
+    assert.equal(lg.fuente, 'google_ads', 'ref google-ads: fuente Google Ads');
+    await entra(TEL_REF_IG, 'Hola, quiero un diagnóstico gratis', { ref_canal: 'Instagram' });
+    const ig = await turno(TEL_REF_IG, { rubro: 'estética', necesidad: 'turnos' });
+    const [li] = await E.enBase(CASA, 'SELECT fuente, canal_ref, notas FROM leads WHERE id = ?', [ig.body.lead_id]);
+    assert.equal(li.canal_ref, 'instagram', 'normalizado a minúsculas');
+    assert.equal(li.fuente, 'web', 'cualquier otro ref: vino de la página');
+    assert.match(li.notas, /Origen: Página \(pymeatenta\.vercel\.app\) · canal Instagram/);
+    const [msg] = await E.enBase(CASA, "SELECT message FROM wa_messages WHERE phone = ? AND direction = 'in' ORDER BY id LIMIT 1", [TEL_REF_IG]);
+    assert.doesNotMatch(msg.message, /ref/i);
+    // El de la página sin ref (TEL_PAG) no tiene canal: no se inventa
+    const [lp] = await E.enBase(CASA, "SELECT canal_ref FROM leads WHERE telefono LIKE ?", [`%${TEL_PAG.slice(-10)}`]);
+    assert.equal(lp.canal_ref, null);
+    // Un ref que llega cuando el lead ya existe sin canal se le pone (el primero queda)
+    await entra(TEL_PAG, 'Volví a entrar', { ref_canal: 'email' });
+    await entra(TEL_PAG, 'Y otra vez', { ref_canal: 'google-ads' });
+    const [lp2] = await E.enBase(CASA, "SELECT canal_ref FROM leads WHERE telefono LIKE ?", [`%${TEL_PAG.slice(-10)}`]);
+    assert.equal(lp2.canal_ref, 'email');
+    // En otro tenant el ref también va al lead existente, sin modo casa
+    const otro = await api().post(`/api/t/${CLI.slug}/webhooks/wa-mensaje`).set('x-api-key', CLI.keys['whatsapp-bot'])
+      .send({ telefono: TEL_PAG, direccion: 'in', texto: 'hola', wa_id: `W${crypto.randomUUID()}`, ref_canal: 'meta-ads' });
+    assert.equal(otro.status, 200, txt(otro));
   });
 
   it('cliente: link de pago, "ya pagué" verifica en Mercado Pago, débito y nunca datos de otra cuenta', async () => {

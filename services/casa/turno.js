@@ -47,18 +47,46 @@ async function primerMensaje(telefono) {
   return m?.message || '';
 }
 
-/** 'meta_ads' | 'google_ads' | 'pagina' | 'directo' según el primer mensaje (y si vino de un anuncio de Meta). */
-async function detectarOrigen(telefono, cfg) {
+/**
+ * 'meta_ads' | 'google_ads' | 'pagina' | 'directo' según el anuncio de Meta, el "(ref: canal)" que
+ * agrega la página al mensaje (ya sacado del texto por el bot, llega en `ref`) o el primer mensaje.
+ */
+async function detectarOrigen(telefono, cfg, ref = null) {
   const k = casa.clave10(telefono);
   const [[pend]] = await pool.execute('SELECT clave FROM lead_origen_pendiente WHERE clave = ? LIMIT 1', [k]).catch(() => [[null]]);
   if (pend) return { origen: 'meta_ads', texto: '' };
   const texto = await primerMensaje(telefono);
+  if (ref) return { origen: ref === 'google-ads' ? 'google_ads' : 'pagina', texto };
   const t = texto.toLowerCase();
   if ((cfg.origenes.google_ads || []).some((f) => f && t.includes(f))) return { origen: 'google_ads', texto };
   if ((cfg.origenes.pagina || []).some((f) => f && t.includes(f))) return { origen: 'pagina', texto };
   return { origen: 'directo', texto };
 }
 const ORIGEN_TXT = { meta_ads: 'Anuncio de Meta', google_ads: 'Google Ads', pagina: 'Página (pymeatenta.vercel.app)', directo: 'WhatsApp directo' };
+// Canal de marketing cuando la página no mandó "(ref: ...)"
+const CANAL_DE_ORIGEN = { meta_ads: 'meta-ads', google_ads: 'google-ads', directo: 'whatsapp-directo' };
+const origenTxt = (o, canalRef) => {
+  const base = ORIGEN_TXT[o] || null;
+  const c = origen.etiquetaCanalRef(canalRef);
+  return base && c && !base.startsWith(c) ? `${base} · canal ${c}` : base || c;
+};
+
+/**
+ * La página agrega "(ref: canal)" al mensaje de WhatsApp; el bot lo saca del texto y lo manda aparte.
+ * Se guarda en el chat (lo usa el lead que se cree después) y, si el lead ya existe sin canal, se le pone.
+ */
+async function registrarRef(telefono, ref) {
+  const c = origen.normalizarCanal(ref);
+  if (!c) return null;
+  const { data } = await datosChat(telefono);
+  if (!data.ref_canal) await guardarDatosChat(telefono, { ref_canal: c });
+  const lead = await waBot.leadDe(telefono);
+  if (lead && await origen.ponerCanalRef(lead.id, c)) {
+    const [[nuevo]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [lead.id]);
+    if (nuevo) acceso.emitLead('lead:updated', nuevo);
+  }
+  return c;
+}
 
 /** La fuente "Google Ads" en el CRM de PymeAtenta (se agrega una vez). */
 async function asegurarFuenteGoogle() {
@@ -118,13 +146,15 @@ async function leadVentas(telefono, d, { nombreWa, prueba, cfg, data }) {
   if (txt(d.rubro)) campos.rubro_cliente = txt(d.rubro, 120);
 
   if (!existente) {
-    const o = data.origen ? { origen: data.origen } : await detectarOrigen(tel, cfg);
+    const ref = origen.normalizarCanal(data.ref_canal);
+    const o = data.origen ? { origen: data.origen } : await detectarOrigen(tel, cfg, ref);
     const fuente = await fuenteDe(o.origen);
+    const canalRef = ref || CANAL_DE_ORIGEN[o.origen] || null;
     const nombreLead = `${prueba ? '[Prueba] ' : ''}${nombre || `WhatsApp ${tel.slice(-10)}`}`.slice(0, 120);
     const [r] = await pool.execute(
-      `INSERT INTO leads (nombre, telefono, modelo, estado, etiqueta, fuente, notas, campos, assigned_to, created_at, assigned_at)
-       VALUES (?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, NOW(), NOW())`,
-      [nombreLead, tel, txt(d.necesidad, 120) || 'Consultar', temperatura, fuente, notasConResumen('', bloqueResumen(d, ORIGEN_TXT[o.origen])),
+      `INSERT INTO leads (nombre, telefono, modelo, estado, etiqueta, fuente, canal_ref, notas, campos, assigned_to, created_at, assigned_at)
+       VALUES (?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      [nombreLead, tel, txt(d.necesidad, 120) || 'Consultar', temperatura, fuente, canalRef, notasConResumen('', bloqueResumen(d, origenTxt(o.origen, canalRef))),
         Object.keys(campos).length ? JSON.stringify(campos) : null, await dueno()]);
     const [[lead]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [r.insertId]);
     // "De dónde vino" en la ficha
@@ -147,7 +177,7 @@ async function leadVentas(telefono, d, { nombreWa, prueba, cfg, data }) {
   const nuevosCampos = { ...(camposAct || {}) };
   for (const [k, v] of Object.entries(campos)) if (!nuevosCampos[k]) nuevosCampos[k] = v;
   if (JSON.stringify(nuevosCampos) !== JSON.stringify(camposAct || {})) cambios.campos = JSON.stringify(nuevosCampos);
-  const bloque = bloqueResumen(d, ORIGEN_TXT[data.origen]);
+  const bloque = bloqueResumen(d, origenTxt(data.origen, actual.canal_ref));
   if (bloque && (txt(d.resumen) || Object.keys(campos).length)) {
     const notas = notasConResumen(actual.notas, bloque);
     if (notas !== actual.notas) cambios.notas = notas;
@@ -385,4 +415,4 @@ async function procesar(b) {
   return out;
 }
 
-module.exports = { procesar, detectarOrigen, notasConResumen, ACCIONES };
+module.exports = { procesar, detectarOrigen, registrarRef, notasConResumen, ACCIONES };

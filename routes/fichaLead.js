@@ -2,7 +2,8 @@
  * ============================================
  * FICHA DEL LEAD Y REPORTE DE PUBLICIDAD
  * ============================================
- *   GET /api/leads/reporte-publicidad   leads y ventas por campaña y por anuncio
+ *   GET /api/leads/reporte-publicidad   leads y ventas por canal, por campaña y por anuncio
+ *                                       (?desde&hasta&canal=google-ads|sin)
  *   GET /api/leads/:id/ficha            todo lo del lead en una sola respuesta
  *   GET /api/leads/:id/origen/imagen    copia propia de la imagen del anuncio
  *
@@ -35,12 +36,23 @@ router.get('/reporte-publicidad', authenticateToken, async (req, res) => {
     if (!ganadas.length) ganadas.push('vendido');
     const desde = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.desde || '')) ? req.query.desde : null;
     const hasta = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.hasta || '')) ? req.query.hasta : null;
+    const canal = String(req.query.canal || '').slice(0, 40);
     const f = await acceso.filtroSql(req.user, 'l');
-    const where = [f.where, '(o.campaign_name IS NOT NULL OR o.utm_campaign IS NOT NULL OR o.ad_name IS NOT NULL OR o.ad_id IS NOT NULL)'];
-    const params = [...f.params];
-    if (desde) { where.push('l.created_at >= ?'); params.push(`${desde} 00:00:00`); }
-    if (hasta) { where.push('l.created_at <= ?'); params.push(`${hasta} 23:59:59`); }
+    // Período y permisos (para todas las tablas); el canal filtra campañas y anuncios
+    const wPeriodo = [f.where];
+    const pPeriodo = [...f.params];
+    if (desde) { wPeriodo.push('l.created_at >= ?'); pPeriodo.push(`${desde} 00:00:00`); }
+    if (hasta) { wPeriodo.push('l.created_at <= ?'); pPeriodo.push(`${hasta} 23:59:59`); }
+    const where = [...wPeriodo, '(o.campaign_name IS NOT NULL OR o.utm_campaign IS NOT NULL OR o.ad_name IS NOT NULL OR o.ad_id IS NOT NULL)'];
+    const params = [...pPeriodo];
+    if (canal === 'sin') where.push('l.canal_ref IS NULL');
+    else if (canal) { where.push('l.canal_ref = ?'); params.push(canal); }
     const ph = ganadas.map(() => '?').join(',');
+    // Todos los leads del período por canal de marketing (tengan o no campaña)
+    const [porCanal] = await pool.execute(
+      `SELECT l.canal_ref AS canal, COUNT(*) AS leads, SUM(l.estado IN (${ph})) AS ventas
+         FROM leads l WHERE ${wPeriodo.join(' AND ')}
+        GROUP BY l.canal_ref ORDER BY leads DESC LIMIT 50`, [...ganadas, ...pPeriodo]);
     const base = `FROM leads l JOIN lead_origen o ON o.lead_id = l.id WHERE ${where.join(' AND ')}`;
     const [porCampania] = await pool.execute(
       `SELECT COALESCE(o.campaign_name, o.utm_campaign, 'Sin campaña') AS campania,
@@ -55,7 +67,11 @@ router.get('/reporte-publicidad', authenticateToken, async (req, res) => {
          ${base} AND (o.ad_id IS NOT NULL OR o.ad_name IS NOT NULL OR o.titulo IS NOT NULL OR o.utm_content IS NOT NULL)
         GROUP BY anuncio ORDER BY leads DESC LIMIT 50`, [...ganadas, ...params]);
     const num = (r) => ({ ...r, leads: Number(r.leads) || 0, ventas: Number(r.ventas) || 0 });
-    res.json({ ok: true, por_campania: porCampania.map(num), por_anuncio: porAnuncio.map(num) });
+    res.json({
+      ok: true,
+      por_canal: porCanal.map((r) => ({ ...num(r), canal: r.canal || null, canal_label: origen.etiquetaCanalRef(r.canal) || 'Sin dato' })),
+      por_campania: porCampania.map(num), por_anuncio: porAnuncio.map(num),
+    });
   } catch (e) {
     console.error('[reporte-publicidad]', e);
     res.status(500).json({ ok: false, error: 'No se pudo armar el reporte de publicidad' });

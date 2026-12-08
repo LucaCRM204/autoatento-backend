@@ -6,6 +6,12 @@
  *   nombre     (obligatorio)
  *   negocio, rubro, ciudad, necesidad, origen ("landing"), fecha
  *   telefono, email  (opcionales; conviene pedirlos en el formulario)
+ *   canal      canal de marketing que calculó la página (google-ads, meta-ads, meta,
+ *              google-organico, referido, directo o el utm_source) -> leads.canal_ref
+ *   utm_source, utm_medium, utm_campaign, utm_content, utm_term, gclid, fbclid,
+ *   referrer, pagina_entrada (o landing_url con la URL completa)
+ *              -> lead_origen ("De dónde vino" en la ficha). Si falta `canal`, se
+ *              deduce de esos datos con las mismas reglas que la página.
  *   website    campo trampa (honeypot): va oculto en el formulario. Si viene
  *              con algo, es un bot: se responde igual que si hubiera salido
  *              bien, pero no se guarda nada.
@@ -72,6 +78,15 @@ function texto(v, max) {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TEL_RE = /^[+\d][\d\s()+-]{5,}$/;
 
+/** URL de la página donde entró: landing_url completa, o pagina_entrada ("/precios") + el Origin del navegador. */
+function paginaDeEntrada(body, origin) {
+  const completa = texto(body.landing_url || body.pagina || body.page_url, 2000);
+  if (completa) return completa;
+  const p = texto(body.pagina_entrada, 1000);
+  if (!p) return null;
+  return p.startsWith('/') && /^https?:\/\/[^/\s]+$/.test(String(origin || '')) ? `${origin}${p}` : p;
+}
+
 const OK = { ok: true, mensaje: '¡Gracias! Te contactamos a la brevedad.' };
 
 function demasiados(res, segundos) {
@@ -114,8 +129,11 @@ router.post('/:slug', async (req, res) => {
     try {
       const lead = await crearLead(d);
       if (!lead) return res.status(201).json(OK); // repetido: ya estaba
-      // UTM, fbclid, gclid y campaña/anuncio (si la web los manda): "De dónde vino" en la ficha
-      await origen.guardar(lead.id, { canal: 'web', ...origen.datosUtm(body), ...origen.datosCampania(body) })
+      // UTM, fbclid, gclid, campaña/anuncio y canal (si la web los manda): "De dónde vino" en la ficha
+      await origen.guardar(lead.id, {
+        canal: 'web', ...origen.datosUtm({ ...body, landing_url: paginaDeEntrada(body, req.get('origin')) }), ...origen.datosCampania(body),
+        ref_canal: typeof body.canal === 'string' ? body.canal : null,
+      })
         .catch((e) => console.warn(`[public-leads] origen lead #${lead.id}: ${e.message}`));
       acceso.emitLead('lead:created', lead);
       if (lead.assigned_to) {

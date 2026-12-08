@@ -99,7 +99,12 @@ const otro = (t) => (t === A ? B : A);
 const txt = (res) => JSON.stringify(res.body);
 
 async function login(t, email = 'owner@test.local') {
-  const r = await api().post('/api/auth/login').set('X-Tenant', t.slug).send({ email, password: E.PASSWORD });
+  let r = await api().post('/api/auth/login').set('X-Tenant', t.slug).send({ email, password: E.PASSWORD });
+  // Tenant recién creado por el test (otro proceso): el server lo ve cuando vence su caché (TENANT_CACHE_TTL_MS = 500)
+  for (let i = 0; i < 5 && r.status === 404 && /Tenant inexistente/.test(txt(r)); i++) {
+    await new Promise((ok) => setTimeout(ok, 300));
+    r = await api().post('/api/auth/login').set('X-Tenant', t.slug).send({ email, password: E.PASSWORD });
+  }
   assert.equal(r.status, 200, `login ${email} en ${t.slug}: ${txt(r)}`);
   return r.body;
 }
@@ -1799,6 +1804,50 @@ describe('ficha del lead, de dónde vino y formularios de Meta', () => {
     assert.equal(o.canal, 'web');
     assert.deepEqual([o.utm_source, o.utm_medium, o.utm_campaign, o.utm_content, o.utm_term, o.fbclid, o.gclid],
       ['facebook', 'cpc', 'verano', 'video-1', 'crm', 'fb-123', 'g-456']);
+  });
+
+  it('formulario de la página: canal, UTM, referrer y página de entrada quedan como origen; se filtra y se cuenta por canal', async () => {
+    const tc = (await login(C)).token;
+    const comoC = (r) => r.set('X-Tenant', C.slug).set('Authorization', `Bearer ${tc}`);
+    const sfx = Math.random().toString(36).slice(2, 7);
+    const enviarWeb = (nombre, extra) => api().post(`/api/public/leads/${C.slug}`).set('Origin', 'https://permitido.test').set('X-Forwarded-For', `10.98.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`)
+      .send({ nombre, negocio: 'Neg', telefono: '1155550000', necesidad: 'Info', origen: 'landing', ...extra });
+    // Como lo manda la página: canal calculado + UTM + referrer (host) + página de entrada (path)
+    const r1 = await enviarWeb(`Canal IG ${sfx}`, { canal: 'instagram', utm_source: 'instagram', utm_medium: 'social', utm_campaign: 'dic', utm_content: 'reel-1', utm_term: 'bot', referrer: 'l.instagram.com', pagina_entrada: '/precios' });
+    assert.equal(r1.status, 201, txt(r1));
+    const [l1] = await enBase(C, 'SELECT id, canal_ref, notas FROM leads WHERE nombre = ?', [`Canal IG ${sfx}`]);
+    assert.equal(l1.canal_ref, 'instagram');
+    const [o1] = await enBase(C, 'SELECT * FROM lead_origen WHERE lead_id = ?', [l1.id]);
+    assert.deepEqual([o1.canal, o1.utm_source, o1.utm_medium, o1.utm_campaign, o1.utm_content, o1.utm_term, o1.referrer, o1.landing_url],
+      ['web', 'instagram', 'social', 'dic', 'reel-1', 'bot', 'l.instagram.com', 'https://permitido.test/precios']);
+    assert.doesNotMatch(l1.notas, /utm_|instagram/i, 'el origen no va a las notas');
+    // Sin `canal` (otra web): se deduce con las mismas reglas que la página
+    await enviarWeb(`Canal GA ${sfx}`, { gclid: 'g-1', pagina_entrada: '/' });
+    await enviarWeb(`Canal Dir ${sfx}`, { canal: 'directo' });
+    const [l2] = await enBase(C, 'SELECT canal_ref FROM leads WHERE nombre = ?', [`Canal GA ${sfx}`]);
+    assert.equal(l2.canal_ref, 'google-ads');
+    const [l3] = await enBase(C, 'SELECT canal_ref FROM leads WHERE nombre = ?', [`Canal Dir ${sfx}`]);
+    assert.equal(l3.canal_ref, 'directo');
+    // Ficha: "De dónde vino" con el canal
+    const o = (await comoC(api().get(`/api/leads/${l1.id}/ficha`))).body.origen;
+    assert.equal(o.canal_ref, 'instagram');
+    assert.equal(o.canal_ref_label, 'Instagram');
+    const og = (await comoC(api().get(`/api/leads/${(await enBase(C, 'SELECT id FROM leads WHERE nombre = ?', [`Canal GA ${sfx}`]))[0].id}/ficha`))).body.origen;
+    assert.equal(og.canal_ref_label, 'Google Ads');
+    // Reporte: cuenta por canal (todos los leads del período) y filtra campañas por canal
+    const rep = await comoC(api().get('/api/leads/reporte-publicidad'));
+    assert.equal(rep.status, 200, txt(rep));
+    const fila = (c) => rep.body.por_canal.find((x) => x.canal === c);
+    assert.ok(fila('instagram')?.leads >= 1 && fila('google-ads')?.leads >= 1 && fila('directo')?.leads >= 1);
+    assert.equal(fila('directo').canal_label, 'Directo (entró a la página)');
+    const repIg = await comoC(api().get('/api/leads/reporte-publicidad').query({ canal: 'instagram' }));
+    assert.ok(repIg.body.por_campania.some((x) => x.campania === 'dic'));
+    assert.ok(!repIg.body.por_campania.some((x) => x.campania === 'verano'), 'el filtro de canal deja solo esas campañas');
+    // Listado y Excel: filtro ?canal=
+    const lista = await comoC(api().get('/api/leads').query({ pagina: 1, por_pagina: 200, canal: 'instagram' }));
+    assert.equal(lista.status, 200, txt(lista));
+    const filas = lista.body.leads || lista.body.data || lista.body;
+    assert.ok(Array.isArray(filas) && filas.length >= 1 && filas.every((l) => l.canal_ref === 'instagram'));
   });
 
   it('Zapier/Make con Meta Lead Ads: campaña, conjunto, anuncio y ad_id; el reporte de publicidad los cuenta', async () => {
