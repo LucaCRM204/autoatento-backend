@@ -257,7 +257,7 @@ router.post('/leads/:leadId/takeover', authenticateToken, async (req, res) => {
     if (!conv) return res.status(404).json({ ok: false, error: 'Este lead no tiene charla con el bot' });
     const activo = req.body?.vendedor !== false;
     if (!activo && conv.baja) return res.status(409).json({ ok: false, error: 'Este cliente pidió que no le escriban más: el bot no lo va a atender' });
-    await pool.execute('UPDATE wa_conversations SET vendor_takeover = ?, pausa_motivo = ? WHERE phone = ?', [activo ? 1 : 0, activo ? 'vendedor' : null, conv.phone]);
+    await wa.pausar(conv.phone, activo ? 'vendedor' : null);
     res.json({ ok: true, vendorTakeover: activo });
   } catch (e) {
     console.error('[whatsapp] takeover:', e);

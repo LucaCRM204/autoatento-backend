@@ -53,6 +53,7 @@ const origen = require('../services/origen');
 const waBot = require('../services/waBot');
 const avisos = require('../services/avisos');
 const provision = require('../tenancy/provision');
+const casa = require('../services/casa/config');
 const router = express.Router();
 
 // El reparto general (porcentajes, pausas, equipos) está en services/asignacion.js.
@@ -409,10 +410,25 @@ router.get('/bot-config', intakeAuth, (req, res) => {
     ia: { activa: tenant.config?.ia_activa !== false, modelo: tenant.config?.agent_model || null },
     // Entrenamiento del bot (Configuración > Entrenamiento del bot) y horario de atención
     entrenamiento: tenantConfig('info_negocio', null, null) || {},
-    horario: tenant.config?.bot_horario || null,
+    horario: tenant.config?.bot_horario || (casa.esCasa(tenant) ? casa.HORARIO_DEFAULT : null),
     zona_horaria: tenant.config?.timezone || 'America/Argentina/Buenos_Aires',
+    // Solo el número de PymeAtenta: modo ventas / cliente (ver services/casa)
+    ...(casa.esCasa(tenant) ? { casa: casaBotConfig(tenant) } : {}),
   });
 });
+
+/** Lo que el bot de PymeAtenta necesita para atender: entrenamiento y rubros para la demo en vivo. */
+function casaBotConfig(tenant) {
+  const cfg = casa.leer(tenant);
+  const rubros = require('../rubros');
+  const EJEMPLOS = { concesionaria: 'Autos del Oeste', inmobiliaria: 'Inmobiliaria del Centro', consultorio: 'Consultorio Salud Integral', comercio: 'Distribuidora Norte', servicios: 'Estudio Contable Pérez' };
+  const demos = rubros.listaRubros().map((r) => {
+    const empresa = EJEMPLOS[r.key] || `${r.nombre} Ejemplo`;
+    const p = rubros.plantilla(r.key) || {};
+    return { key: r.key, nombre: r.nombre, descripcion: r.descripcion, empresa, prompt: completar(p.prompt_bot || '', { empresa, item: p.vocabulario?.item || '', pais: 'Argentina' }) };
+  });
+  return { activo: true, entrenamiento: cfg.entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos };
+}
 
 // ========================================
 // Consumo de IA del bot de WhatsApp (la key de OpenAI es una sola)
@@ -431,6 +447,11 @@ router.get('/bot-config', intakeAuth, (req, res) => {
 async function estadoBot(tenant, telefono = null) {
   const e = await usoIa.estado(tenant);
   let motivo = e.motivo;
+  // El número de PymeAtenta no tiene cupo propio: solo lo cortan la IA apagada o el tope de la plataforma
+  if (casa.esCasa(tenant)) {
+    motivo = ['apagada', 'tope_global'].includes(motivo) ? motivo : null;
+    telefono = null;
+  }
   let conv = null;
   if (telefono) {
     if (motivo === 'cupo' && e.por_conversaciones) motivo = null; // el cupo de respuestas es del asistente
@@ -547,8 +568,16 @@ router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req
     });
     // Un vendedor contestó desde el teléfono (no desde el bot): el bot se calla en esa charla
     if (!g.duplicado && direccion === 'out' && enviadoPor === 'vendedor') await waBot.pausar(b.telefono, 'vendedor');
-    const estado = await waBot.estadoCharla(b.telefono);
-    res.json({ ok: true, mensaje_id: g.id, duplicado: g.duplicado, ...estado, historial: direccion === 'in' ? await waBot.historial(b.telefono, 20) : undefined });
+    const esCasa = casa.esCasa(req.tenant);
+    const cfgCasa = esCasa ? casa.leer(req.tenant) : null;
+    const estado = await waBot.estadoCharla(b.telefono, { reanudarHoras: esCasa ? cfgCasa.reanudar_horas : 0 });
+    if (estado.reanudado) console.log(`[wa-mensaje] ${req.tenant.slug}: el bot volvió a atender un chat pausado (pasaron ${cfgCasa.reanudar_horas} h sin respuesta)`);
+    // Número de PymeAtenta: quién escribe (cliente con sus cuentas, prospecto o el dueño)
+    const contacto = esCasa && direccion === 'in' && !g.duplicado
+      ? await require('../services/casa/contacto').identificar(b.telefono, { pool, cfg: cfgCasa, telefonoBot: req.tenant.config?.wa_estado?.telefono })
+        .catch((e) => { console.error('[wa-mensaje] identificar contacto:', e.message); return { modo: 'ventas' }; })
+      : undefined;
+    res.json({ ok: true, mensaje_id: g.id, duplicado: g.duplicado, ...estado, ...(contacto ? { contacto } : {}), historial: direccion === 'in' ? await waBot.historial(b.telefono, 20) : undefined });
   } catch (e) {
     console.error('[webhooks] wa-mensaje:', e.message);
     res.status(500).json({ ok: false, error: 'No se pudo guardar el mensaje' });
@@ -586,6 +615,23 @@ router.post('/wa-lead', requireModulo('whatsapp_bot'), intakeAuth, async (req, r
   } catch (e) {
     console.error('[webhooks] wa-lead:', e.message);
     res.status(500).json({ ok: false, error: 'No se pudo actualizar el lead' });
+  }
+});
+
+// POST /casa-turno { telefono, datos, nombre_wa?, ultimo? }  solo el número de PymeAtenta (services/casa/turno.js):
+// lead del prospecto, verificación de pagos, links, tareas de soporte, pausa y avisos al dueño.
+// Devuelve { mensajes } para que el bot los mande después de su respuesta.
+router.post('/casa-turno', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
+  try {
+    if (!casa.esCasa(req.tenant)) return res.status(404).json({ ok: false, error: 'Solo para el número de PymeAtenta' });
+    const b = req.body || {};
+    if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
+    const r = await require('../services/casa/turno').procesar(b);
+    res.json({ ok: true, ...r });
+  } catch (e) {
+    if (e.status) return res.status(e.status).json({ ok: false, error: e.message });
+    console.error('[webhooks] casa-turno:', e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo procesar el turno' });
   }
 });
 

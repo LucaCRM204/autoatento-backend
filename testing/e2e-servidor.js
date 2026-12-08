@@ -51,6 +51,9 @@ async function main() {
     await db.end();
   }
 
+  // El número de PymeAtenta (Panel → Bot de WhatsApp) es un tenant aparte, como en producción
+  const casa = await E.crearTenant('casa', { modulos: { whatsapp_bot: true } });
+
   // Base vacía para el alta de un tenant desde el panel ("usar una base existente")
   const slugAlta = `${E.PREFIJO}alta`;
   const baseAlta = E.schemaDe('alta');
@@ -75,6 +78,7 @@ async function main() {
     AGENT_DISABLED: '1',
     MAIL_TRANSPORT: 'archivo',
     MAIL_ARCHIVO: mailArchivo,
+    COBRANZAS_WA_SLUG: casa.slug,
   });
 
   // E2E_LOG_SERVER=1: los logs del server salen por stderr (para depurar un E2E)

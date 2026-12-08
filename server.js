@@ -226,6 +226,9 @@ require('./superadmin/uso').startUsoJob();
 // Cobranzas: abonos del día, vencimientos, mora, IPC y conciliación (COBRANZAS_AUTOMATICAS=1)
 require('./services/cobranzas/job').iniciar();
 
+// Bot de PymeAtenta: avisos al dueño que quedaron en cola (fuera de horario o con el WhatsApp caído)
+if (process.env.NODE_ENV !== 'test') require('./services/casa/avisos').iniciar();
+
 // Corta los sockets de tenants suspendidos o de baja (el panel además los
 // corta en el momento; esto cubre cambios hechos en otra instancia o en la base)
 startSuspensionWatcher(Number(process.env.SUSPENSION_WATCH_MS) || 30 * 1000);

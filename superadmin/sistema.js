@@ -121,10 +121,28 @@ async function whatsapp() {
   }));
   const clientes = tenants.filter((x) => x.tipo_cuenta === 'cliente' && x.usa_bot);
   const caidos = clientes.filter((x) => x.color === 'rojo').length;
+  // El número de PymeAtenta (ventas, clientes, avisos de cobro y soporte)
+  const casaCfg = require('../services/casa/config');
+  const casaAvisos = require('../services/casa/avisos');
+  const tc = tenants.find((x) => x.slug === casaCfg.casaSlug());
+  const tCasa = tc ? await registry.getById(tc.tenant_id) : null;
+  const notas = [];
+  let casa = null;
+  if (tCasa) {
+    const cfg = casaCfg.leer(tCasa);
+    const cola = (await casaAvisos.leerCola()).length;
+    casa = {
+      tenant_id: tCasa.id, estado: tc.estado, conectado: tc.estado === 'conectado',
+      avisos: casaAvisos.destinoAvisos(tCasa, cfg) ? 'número de avisos' : 'Mensajes para mí', avisos_en_cola: cola,
+      cobranzas_whatsapp: flag('COBRANZAS_WHATSAPP'),
+    };
+    if (!casa.conectado) notas.push('El número de PymeAtenta no está conectado: no atiende prospectos ni clientes y los avisos de cobro por WhatsApp no salen.');
+    if (cola) notas.push(`${cola} aviso(s) para vos esperando el horario de atención o la conexión del número.`);
+  }
   return {
-    color: !botConfigurado ? 'rojo' : caidos ? 'rojo' : 'verde',
+    color: !botConfigurado ? 'rojo' : caidos ? 'rojo' : (casa && !casa.conectado) ? 'amarillo' : 'verde',
     resumen: !botConfigurado ? 'El bot de WhatsApp no está configurado (PYMEATENTA_BOT_URL)' : clientes.length ? `${clientes.length - caidos} de ${clientes.length} cliente(s) conectados` : 'Sin clientes con bot todavía',
-    tenants,
+    tenants, casa, notas,
   };
 }
 

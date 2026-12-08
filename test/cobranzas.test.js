@@ -134,6 +134,9 @@ const ENV = {
 Object.assign(process.env, ENV);
 
 const E = require('../testing/entorno');
+// El número de PymeAtenta (services/casa) es el tenant de prueba "casa"
+ENV.COBRANZAS_WA_SLUG = `${E.PREFIJO}casa`;
+process.env.COBRANZAS_WA_SLUG = ENV.COBRANZAS_WA_SLUG;
 const { levantarServer } = require('../scripts/lib/test-server');
 const { getControlPool } = require('../tenancy/control');
 const provision = require('../tenancy/provision');
@@ -941,3 +944,214 @@ describe('salida a producción: tipo de cuenta, simulacro, estado del sistema y 
   });
 });
 
+
+// =====================================================================
+describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () => {
+  let CASA;
+  let CLI;
+  let DEMO;
+  let cobroCli;
+  const sufijo = String(Date.now()).slice(-5);
+  const TEL_CLI = `54911710${sufijo}`;
+  const TEL_DEMO = `54911720${sufijo}`;
+  const TEL_PAG = `54911730${sufijo}`;
+  const TEL_GOO = `54911740${sufijo}`;
+  const TEL_ADMIN = `54911750${sufijo}`;
+  const TEL_SPAM = `54911760${sufijo}`;
+  const TEL_PRUEBA = '5491100009001';
+  const wh = (ruta) => api().post(`/api/t/${CASA.slug}/webhooks/${ruta}`).set('x-api-key', CASA.keys['whatsapp-bot']);
+  const entra = (tel, texto, extra = {}) => wh('wa-mensaje').send({ telefono: tel, direccion: 'in', texto, wa_id: `W${crypto.randomUUID()}`, timestamp: Date.now(), nombre: 'Prueba', ...extra });
+  const turno = (tel, datos, extra = {}) => wh('casa-turno').send({ telefono: tel, nombre_wa: 'Juan WA', datos: { accion: 'ninguna', ...datos }, ...extra });
+  const avisosBot = (tipo) => q('SELECT titulo, detalle FROM avisos WHERE tenant_id = ? AND tipo = ? ORDER BY id', [CASA.id, `bot_${tipo}`]);
+
+  before(async () => {
+    await q("DELETE FROM ajustes WHERE clave = 'estado_casa_avisos'");
+    CASA = await E.crearTenant('casa', { modulos: { whatsapp_bot: true }, rubro: 'servicios' });
+    CLI = await E.crearTenant('botcli');
+    DEMO = await E.crearTenant('botdemo');
+    await comoSA(api().put(`/api/superadmin/tenants/${CLI.id}/facturacion`)).send({ razon_social: 'Inmo Sur SA', doc_tipo: 'DNI', doc_numero: '30999111', condicion_iva: 'consumidor_final', email_facturacion: 'pagos@inmosur.test', telefono_whatsapp: TEL_CLI, fecha_alta: '2026-11-03' });
+    await comoSA(api().put(`/api/superadmin/tenants/${DEMO.id}/facturacion`)).send({ razon_social: 'Demo SA', telefono_whatsapp: TEL_DEMO, tipo_cuenta: 'demo' });
+    const r = await comoSA(api().post(`/api/superadmin/tenants/${CLI.id}/setup`)).send({ monto: 200000, modalidad: '50' });
+    assert.equal(r.status, 200, txt(r));
+    [cobroCli] = await q("SELECT id, total FROM cobros WHERE tenant_id = ? AND estado = 'pendiente' ORDER BY id LIMIT 1", [CLI.id]);
+    registry.invalidate();
+    await espera();
+  });
+  after(async () => { await q("DELETE FROM ajustes WHERE clave = 'estado_casa_avisos'"); });
+
+  it('bot-config: solo el número de PymeAtenta trae el modo casa (entrenamiento de la página, demos por rubro y horario)', async () => {
+    const r = await api().get(`/api/t/${CASA.slug}/webhooks/bot-config`).set('x-api-key', CASA.keys['whatsapp-bot']);
+    assert.equal(r.status, 200, txt(r));
+    assert.match(r.body.casa.entrenamiento.precios, /desde \$290\.000/);
+    assert.ok(r.body.casa.demos.some((d) => d.key === 'inmobiliaria' && /Inmobiliaria del Centro/.test(d.prompt)));
+    assert.deepEqual(r.body.horario.dias, [1, 2, 3, 4, 5], 'horario comercial de lunes a viernes por default');
+    const otro = await api().get(`/api/t/${CLI.slug}/webhooks/bot-config`).set('x-api-key', CLI.keys['whatsapp-bot']);
+    assert.equal(otro.body.casa, undefined, 'los bots de los clientes no cambian');
+    const uso = await api().get(`/api/t/${CASA.slug}/webhooks/uso-ia?telefono=${TEL_PAG}`).set('x-api-key', CASA.keys['whatsapp-bot']);
+    assert.equal(uso.body.permitido, true);
+    assert.equal(uso.body.conversacion, undefined, 'el número propio no cuenta conversaciones');
+  });
+
+  it('quién escribe: el WhatsApp de un cliente ve SU cuenta; el de una demo o desconocido es prospecto', async () => {
+    const c = await entra(TEL_CLI, '¿Cuánto debo?');
+    assert.equal(c.status, 200, txt(c));
+    assert.equal(c.body.contacto.modo, 'cliente');
+    assert.equal(c.body.contacto.cuentas.length, 1);
+    assert.equal(c.body.contacto.cuentas[0].tenant_id, CLI.id);
+    assert.ok(c.body.contacto.cuentas[0].deuda > 0);
+    assert.match(c.body.contacto.texto, /Debe \$/);
+    assert.equal((await entra(TEL_DEMO, 'Hola')).body.contacto.modo, 'ventas', 'una cuenta demo no es cliente');
+    const p = await entra(TEL_PAG, 'Hola, quiero info de PymeAtenta');
+    assert.equal(p.body.contacto.modo, 'ventas');
+    assert.equal(p.body.contacto.cuentas, undefined, 'a un prospecto no le llega ningún dato de cuentas');
+    const otro = await api().post(`/api/t/${CLI.slug}/webhooks/wa-mensaje`).set('x-api-key', CLI.keys['whatsapp-bot']).send({ telefono: TEL_PAG, direccion: 'in', texto: 'hola', wa_id: `W${crypto.randomUUID()}` });
+    assert.equal(otro.status === 200 ? otro.body.contacto : undefined, undefined, 'en otros tenants no hay modo casa');
+  });
+
+  it('prospecto de la página: lead con origen, rubro y resumen; caliente avisa una sola vez', async () => {
+    const r = await turno(TEL_PAG, { nombre: 'Juan', negocio: 'Inmo Juan', rubro: 'inmobiliaria', tamano: '3 vendedores', usa_hoy: 'WhatsApp a mano', necesidad: 'Bot de WhatsApp', temperatura: 'tibio', resumen: 'Inmobiliaria chica, quiere el bot.' });
+    assert.equal(r.status, 200, txt(r));
+    assert.ok(r.body.lead_id);
+    const [lead] = await E.enBase(CASA, 'SELECT nombre, fuente, etiqueta, modelo, notas, campos FROM leads WHERE id = ?', [r.body.lead_id]);
+    assert.equal(lead.nombre, 'Juan');
+    assert.equal(lead.fuente, 'web', 'vino de la página');
+    assert.equal(lead.etiqueta, 'tibio');
+    assert.equal(lead.modelo, 'Bot de WhatsApp');
+    assert.match(lead.notas, /\[Resumen del bot\][\s\S]*Origen: Página[\s\S]*Rubro: inmobiliaria[\s\S]*Usa hoy: WhatsApp a mano/);
+    const campos = typeof lead.campos === 'string' ? JSON.parse(lead.campos) : lead.campos;
+    assert.equal(campos.empresa, 'Inmo Juan');
+    assert.equal((await avisosBot('lead_caliente')).length, 0);
+    await turno(TEL_PAG, { temperatura: 'caliente', accion: 'llamada', resumen: 'Quiere arrancar ya.' });
+    await turno(TEL_PAG, { temperatura: 'caliente', resumen: 'Sigue caliente.' });
+    const av = await avisosBot('lead_caliente');
+    assert.equal(av.length, 1, 'un solo aviso por lead');
+    assert.match(av[0].titulo, /Lead caliente: Juan/);
+    const [l2] = await E.enBase(CASA, 'SELECT etiqueta, notas FROM leads WHERE id = ?', [r.body.lead_id]);
+    assert.equal(l2.etiqueta, 'caliente');
+    assert.equal((l2.notas.match(/\[Resumen del bot\]/g) || []).length, 1, 'el resumen se reemplaza, no se acumula');
+    const alertas = await E.enBase(CASA, "SELECT message FROM alertas WHERE type = 'bot_lead_caliente'");
+    assert.ok(alertas.length >= 1, 'también en la campana del CRM de PymeAtenta');
+  });
+
+  it('prospecto de Google Ads: fuente "Google Ads" (se agrega sola al CRM) y "De dónde vino"', async () => {
+    await entra(TEL_GOO, 'Hola, vi el anuncio de PymeAtenta en Google');
+    const r = await turno(TEL_GOO, { rubro: 'consultorio', necesidad: 'turnos por WhatsApp' });
+    const [lead] = await E.enBase(CASA, 'SELECT fuente FROM leads WHERE id = ?', [r.body.lead_id]);
+    assert.equal(lead.fuente, 'google_ads');
+    registry.invalidate();
+    const t = await registry.getById(CASA.id);
+    assert.ok(t.config.crm.fuentes.some((f) => f.key === 'google_ads'));
+    const [o] = await E.enBase(CASA, 'SELECT utm_source, titulo FROM lead_origen WHERE lead_id = ?', [r.body.lead_id]);
+    assert.equal(o.utm_source, 'google');
+  });
+
+  it('cliente: link de pago, "ya pagué" verifica en Mercado Pago, débito y nunca datos de otra cuenta', async () => {
+    const lp = await turno(TEL_CLI, { accion: 'link_pago' });
+    assert.equal(lp.status, 200, txt(lp));
+    assert.match(lp.body.mensajes.join('\n'), /Pagalo acá: https:\/\/mp\.test\/checkout\//);
+    const sinPago = await turno(TEL_CLI, { accion: 'ya_pague' });
+    assert.match(sinPago.body.mensajes[0], /todavía no nos figura el pago/);
+    assert.equal((await avisosBot('pago')).length, 1, 'me avisa que dice que pagó');
+    MP.pagos.set(mpId('CASA1'), { id: mpId('CASA1'), status: 'approved', transaction_amount: Number(cobroCli.total), external_reference: `cobro:${cobroCli.id}`, date_approved: new Date().toISOString(), payment_type_id: 'credit_card' });
+    const pago = await turno(TEL_CLI, { accion: 'ya_pague' });
+    assert.match(pago.body.mensajes.join('\n'), /Recibimos tu pago/);
+    const [c] = await q('SELECT estado FROM cobros WHERE id = ?', [cobroCli.id]);
+    assert.equal(c.estado, 'pagado');
+    const deb = await turno(TEL_CLI, { accion: 'link_debito' });
+    assert.match(deb.body.mensajes[0], /mp\.test\/suscripcion\//);
+    // Un prospecto que pide "link de pago" no recibe nada de ninguna cuenta
+    const intruso = await turno(TEL_PAG, { accion: 'link_pago' });
+    assert.deepEqual(intruso.body.mensajes, []);
+  });
+
+  it('cliente: soporte, cambios y reclamos son tareas en el CRM de PymeAtenta + aviso (sin repetir en 12 h)', async () => {
+    const r = await turno(TEL_CLI, { accion: 'soporte', detalle: 'El bot no responde desde ayer' });
+    assert.ok(r.body.lead_id);
+    await turno(TEL_CLI, { accion: 'soporte', detalle: 'Ya reinicié el teléfono' });
+    await turno(TEL_CLI, { accion: 'cambio', detalle: 'Cambiar el precio del alquiler en el bot' });
+    const tareas = await E.enBase(CASA, 'SELECT tipo, descripcion, prioridad FROM tareas_asignadas WHERE lead_id = ? ORDER BY id', [r.body.lead_id]);
+    assert.deepEqual(tareas.map((x) => x.tipo), ['soporte', 'cambio']);
+    assert.match(tareas[0].descripcion, /El bot no responde desde ayer[\s\S]*\+ Ya reinicié el teléfono/);
+    assert.equal((await avisosBot('soporte')).length, 1);
+    assert.equal((await avisosBot('cambio')).length, 1);
+    const [lead] = await E.enBase(CASA, 'SELECT nombre, estado FROM leads WHERE id = ?', [r.body.lead_id]);
+    assert.match(lead.nombre, /Inmo|Concesionaria|Test/);
+  });
+
+  it('pide una persona: pausa el chat y avisa; vuelve solo a las 12 h sin respuesta humana (solo en este número)', async () => {
+    const r = await turno(TEL_PAG, { accion: 'humano', detalle: 'Quiere hablar con alguien', resumen: 'Pide una persona' });
+    assert.equal(r.body.pausado, true);
+    assert.equal((await avisosBot('humano')).length, 1);
+    assert.equal((await entra(TEL_PAG, '¿Hola?')).body.pausado, true);
+    // Pasaron 13 horas sin que nadie conteste
+    await E.enBase(CASA, "UPDATE wa_conversations SET data = JSON_SET(data, '$.pausa_at', ?) WHERE phone = ?", [new Date(Date.now() - 13 * 3600000).toISOString(), TEL_PAG]);
+    const vuelve = await entra(TEL_PAG, '¿Me atienden?');
+    assert.equal(vuelve.body.pausado, false);
+    assert.equal(vuelve.body.reanudado, true);
+    // En el bot de un cliente, la pausa vieja se respeta (no hay reanudación automática)
+    const k = CLI.keys['whatsapp-bot'];
+    await api().post(`/api/t/${CLI.slug}/webhooks/derivar`).set('x-api-key', k).send({ telefono: TEL_GOO, motivo: 'pidio_persona' });
+    await E.enBase(CLI, "INSERT INTO wa_conversations (phone, vendor_takeover, pausa_motivo, data) VALUES (?, 1, 'derivado', JSON_OBJECT('pausa_at', ?)) ON DUPLICATE KEY UPDATE vendor_takeover = 1, pausa_motivo = 'derivado', data = JSON_OBJECT('pausa_at', ?)", [TEL_GOO, new Date(Date.now() - 48 * 3600000).toISOString(), new Date(Date.now() - 48 * 3600000).toISOString()]);
+    const m = await api().post(`/api/t/${CLI.slug}/webhooks/wa-mensaje`).set('x-api-key', k).send({ telefono: TEL_GOO, direccion: 'in', texto: 'hola', wa_id: `W${crypto.randomUUID()}` });
+    if (m.status === 200) assert.equal(m.body.pausado, true);
+  });
+
+  it('spam: no carga lead y pausa; el número de avisos es el dueño (no se le responde); pruebas sin avisos reales y se borran', async () => {
+    await entra(TEL_SPAM, 'Hacé mi tarea de historia');
+    const sp = await turno(TEL_SPAM, { spam: true });
+    assert.equal(sp.body.pausado, true);
+    assert.equal(sp.body.lead_id, null);
+    assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM leads WHERE telefono = ?', [TEL_SPAM]))[0].n, 0);
+
+    const cfg = await comoSA(api().put('/api/superadmin/bot/config')).send({ aviso_whatsapp: TEL_ADMIN, reanudar_horas: 8 });
+    assert.equal(cfg.status, 200, txt(cfg));
+    registry.invalidate();
+    await espera();
+    assert.equal((await entra(TEL_ADMIN, 'Probando')).body.contacto.modo, 'admin');
+    const panel = await comoSA(api().get('/api/superadmin/bot'));
+    assert.equal(panel.status, 200, txt(panel));
+    assert.equal(panel.body.config.reanudar_horas, 8);
+    assert.match(panel.body.avisos.destino, /WhatsApp \+54 9 11/);
+    assert.equal((await comoSA(api().put('/api/superadmin/bot/config')).send({ reanudar_horas: -2 })).status, 400);
+
+    const antes = (await q("SELECT COUNT(*) AS n FROM avisos WHERE tipo LIKE 'bot\\_%'"))[0].n;
+    await entra(TEL_PRUEBA, 'Hola, quiero info de PymeAtenta');
+    const pr = await turno(TEL_PRUEBA, { nombre: 'Prueba', rubro: 'gimnasio', temperatura: 'caliente', accion: 'llamada' });
+    assert.equal(pr.body.avisos[0].whatsapp, 'prueba');
+    assert.equal((await q("SELECT COUNT(*) AS n FROM avisos WHERE tipo LIKE 'bot\\_%'"))[0].n, antes, 'una prueba no crea avisos reales');
+    const [lp] = await E.enBase(CASA, 'SELECT nombre FROM leads WHERE id = ?', [pr.body.lead_id]);
+    assert.match(lp.nombre, /^\[Prueba\]/);
+    const ch = await comoSA(api().get('/api/superadmin/bot/charlas'));
+    assert.ok(ch.body.charlas.some((c) => c.telefono === TEL_CLI && c.modo === 'cliente'));
+    assert.ok(ch.body.charlas.some((c) => c.telefono === TEL_SPAM && c.bot === 'pausado' && c.pausa_motivo === 'spam' && c.reanuda_at));
+    const re = await comoSA(api().post(`/api/superadmin/bot/charlas/${TEL_SPAM}/bot`)).send({ activo: true });
+    assert.equal(re.status, 200, txt(re));
+    assert.equal((await entra(TEL_SPAM, 'hola')).body.pausado, false);
+    const del = await comoSA(api().delete('/api/superadmin/bot/pruebas'));
+    assert.equal(del.status, 200, txt(del));
+    assert.ok(del.body.leads >= 1 && del.body.chats >= 1);
+    assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM wa_conversations WHERE phone = ?', [TEL_PRUEBA]))[0].n, 0);
+  });
+
+  it('avisos fuera de horario quedan en cola; los avisos de cobro quedan en el chat y el bot sabe de qué cobro le hablan', async () => {
+    await comoSA(api().put('/api/superadmin/bot/config')).send({ horario: { dias: [0, 1, 2, 3, 4, 5, 6], desde: '00:00', hasta: '00:01' } });
+    registry.invalidate();
+    await espera();
+    const casaAvisos = require('../services/casa/avisos');
+    const antes = (await casaAvisos.leerCola()).length;
+    const r = await casaAvisos.avisar({ tipo: 'reclamo', telefono: TEL_CLI, nombre: 'Ana', cuenta: 'Inmo Sur', detalle: 'Cobro duplicado' });
+    assert.equal(r.panel, true);
+    assert.equal(r.whatsapp, 'en_cola');
+    assert.ok(r.abre, 'dice cuándo se manda');
+    const cola = await casaAvisos.leerCola();
+    assert.equal(cola.length, antes + 1);
+    assert.match(cola.at(-1).texto, /Reclamo[\s\S]*Cobro duplicado/);
+    assert.deepEqual(await casaAvisos.enviarCola(), { enviados: 0, pendientes: cola.length }, 'cerrado: no manda nada');
+    const notificar = require('../services/cobranzas/notificar');
+    await notificar.guardarEnElChat(CASA.slug, TEL_CLI, 'Abono de enero: $120.000. Vence el 10/01.', `COB${Date.now()}`);
+    const c = await entra(TEL_CLI, '¿Y esto?');
+    assert.match(c.body.contacto.ultimo_aviso_cobro.texto, /Abono de enero/);
+    assert.ok(c.body.historial.some((m) => m.rol === 'aviso'), 'en el historial de la IA figura como aviso de cobro');
+    assert.equal(c.body.pausado, false, 'el aviso de cobro no pausa el bot');
+  });
+});

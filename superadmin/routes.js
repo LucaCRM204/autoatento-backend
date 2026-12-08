@@ -482,5 +482,6 @@ router.use(require('./ia'));
 router.use(require('./cobranzas'));
 router.use(require('./errores'));
 router.use(require('./sistema'));
+router.use(require('./casa'));
 
 module.exports = router;

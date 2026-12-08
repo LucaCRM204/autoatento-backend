@@ -34,7 +34,7 @@ const CONFIG_KEYS = [
   'timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url',
   'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
   'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos', 'meta',
-  'bot_horario', 'wa_estado', 'conversaciones_mes',
+  'bot_horario', 'wa_estado', 'conversaciones_mes', 'casa_bot',
   ...SECRET_KEYS,
 ];
 const BRANDING_KEYS = ['nombre', 'logo_url', 'favicon_url', 'color_primario'];
@@ -225,6 +225,10 @@ function validarValorConfig(k, v) {
       if (!Array.isArray(v.dias) || v.dias.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) fail('Días de atención inválidos');
       for (const h of [v.desde, v.hasta]) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(h))) fail('El horario va como HH:MM (por ejemplo 09:00)');
       if (v.desde >= v.hasta) fail('La hora de cierre tiene que ser después de la de apertura');
+      break;
+    case 'casa_bot': // Bot del número de PymeAtenta (services/casa/config.js): se valida entero ahí
+      if (typeof v !== 'object' || Array.isArray(v)) fail('casa_bot tiene que ser un objeto');
+      require('../services/casa/config').validar(v, {});
       break;
     case 'wa_estado': // Último estado que informó el bot de PymeAtenta: { estado, telefono, desde }
       if (typeof v !== 'object' || Array.isArray(v)) fail('wa_estado tiene que ser un objeto');

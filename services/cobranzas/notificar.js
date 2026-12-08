@@ -14,13 +14,32 @@ async function whatsapp(telefono, texto) {
   const base = String(process.env.PYMEATENTA_BOT_URL || '').replace(/\/+$/, '');
   const slug = process.env.COBRANZAS_WA_SLUG || 'pymeatenta';
   if (!flag('COBRANZAS_WHATSAPP') || !base || !telefono) return { ok: false, motivo: 'apagado' };
+  const tel = String(telefono).replace(/\D/g, '');
   try {
-    await axios.post(`${base}/t/${slug}/enviar`, { telefono: String(telefono).replace(/\D/g, ''), texto },
+    const r = await axios.post(`${base}/t/${slug}/enviar`, { telefono: tel, texto },
       { headers: { 'x-agent-key': process.env.PYMEATENTA_BOT_SECRET || '' }, timeout: 15000 });
+    await guardarEnElChat(slug, tel, texto, r.data?.wa_id);
     return { ok: true };
   } catch (e) {
     console.error('[cobranzas] WhatsApp no salió:', e.response?.data?.error || e.message);
     return { ok: false, motivo: 'error' };
+  }
+}
+
+/**
+ * El aviso queda en el chat del número de PymeAtenta (sent_by 'cobranza'): si el cliente
+ * responde, el bot sabe de qué cobro le hablan. No pausa el bot.
+ */
+async function guardarEnElChat(slug, telefono, texto, waId) {
+  try {
+    const t = await require('../../tenancy/registry').getBySlug(slug);
+    if (!t) return;
+    const waBot = require('../waBot');
+    await require('../../tenancy/context').runWithTenant(t, () => waBot.guardarMensaje({
+      telefono, direccion: 'out', enviadoPor: 'cobranza', texto, waId: waId || undefined, timestamp: Date.now(),
+    }));
+  } catch (e) {
+    console.error('[cobranzas] no se pudo guardar el aviso en el chat:', e.message);
   }
 }
 
@@ -50,4 +69,4 @@ async function admin({ tenantId = null, tipo, nivel = 'info', titulo, clave = nu
   return nuevo;
 }
 
-module.exports = { cliente, admin, whatsapp };
+module.exports = { cliente, admin, whatsapp, guardarEnElChat };

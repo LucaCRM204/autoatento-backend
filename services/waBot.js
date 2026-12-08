@@ -106,18 +106,22 @@ async function asegurarConversacion(telefono, nombre = null) {
     [digits(telefono), SESION, nombre ? String(nombre).slice(0, 100) : null]);
 }
 
-/** Pausa (o reactiva) el bot en una charla. motivo: 'vendedor' | 'derivado' | null. */
+// Cuándo se pausó cada charla (data.pausa_at): para que el bot vuelva solo si nadie contesta
+const MARCAR_PAUSA = "data = JSON_SET(COALESCE(data, JSON_OBJECT()), '$.pausa_at', ?)";
+const ahoraIso = () => new Date().toISOString();
+
+/** Pausa (o reactiva) el bot en una charla. motivo: 'vendedor' | 'derivado' | 'spam' | null. */
 async function pausar(telefono, motivo) {
   await asegurarConversacion(telefono);
-  await pool.execute('UPDATE wa_conversations SET vendor_takeover = ?, pausa_motivo = ? WHERE phone = ?',
-    [motivo ? 1 : 0, motivo || null, digits(telefono)]);
+  await pool.execute(`UPDATE wa_conversations SET vendor_takeover = ?, pausa_motivo = ?, ${MARCAR_PAUSA} WHERE phone = ?`,
+    [motivo ? 1 : 0, motivo || null, motivo ? ahoraIso() : null, digits(telefono)]);
 }
 
 /** Pausa la charla del teléfono que coincida (por los últimos 10 dígitos), si existe. */
 async function pausarPorClave(telefono, motivo) {
   const k = clave(telefono);
   if (k.length < 8) return 0;
-  const [r] = await pool.execute('UPDATE wa_conversations SET vendor_takeover = 1, pausa_motivo = ? WHERE phone LIKE ?', [motivo, `%${k}`]);
+  const [r] = await pool.execute(`UPDATE wa_conversations SET vendor_takeover = 1, pausa_motivo = ?, ${MARCAR_PAUSA} WHERE phone LIKE ?`, [motivo, ahoraIso(), `%${k}`]);
   return r.affectedRows;
 }
 
@@ -150,14 +154,39 @@ async function historial(telefono, limite = 20) {
     `SELECT direction, sent_by, message, media_type FROM wa_messages WHERE phone = ? ORDER BY id DESC LIMIT ${Math.min(50, Number(limite) || 20)}`,
     [digits(telefono)]);
   return rows.reverse().map((m) => ({
-    rol: m.direction === 'in' ? 'cliente' : (m.sent_by === 'vendedor' || m.sent_by === 'agente' ? 'vendedor' : 'bot'),
+    rol: m.direction === 'in' ? 'cliente' : (m.sent_by === 'vendedor' || m.sent_by === 'agente' ? 'vendedor' : m.sent_by === 'cobranza' ? 'aviso' : 'bot'),
     texto: m.message || (m.media_type ? `[${m.media_type}]` : ''),
   })).filter((m) => m.texto);
 }
 
+const datosDe = (c) => {
+  let d = c?.data;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch { d = null; } }
+  return d && typeof d === 'object' ? d : {};
+};
+
+/**
+ * Si la charla está pausada (una persona la tomó, se derivó o era spam) y pasaron
+ * `horas` sin que nadie del equipo escriba, el bot vuelve a atenderla. La baja nunca vuelve.
+ * Devuelve true si la reactivó. Con horas = 0 no hace nada (los bots de los clientes).
+ */
+async function reanudarSiCorresponde(c, horas) {
+  if (!c?.vendor_takeover || c.baja || !(horas > 0)) return false;
+  if (!['vendedor', 'derivado', 'spam'].includes(c.pausa_motivo)) return false;
+  const [[ult]] = await pool.execute(
+    "SELECT MAX(created_at) AS at FROM wa_messages WHERE phone = ? AND direction = 'out' AND sent_by IN ('vendedor','agente')", [c.phone]);
+  const marcas = [datosDe(c).pausa_at, ult?.at].filter(Boolean).map((x) => new Date(x).getTime()).filter(Number.isFinite);
+  const desde = marcas.length ? Math.max(...marcas) : new Date(c.updated_at).getTime();
+  if (!Number.isFinite(desde) || Date.now() - desde < horas * 3600 * 1000) return false;
+  await pool.execute('UPDATE wa_conversations SET vendor_takeover = 0, pausa_motivo = NULL WHERE phone = ? AND vendor_takeover = 1 AND baja = 0', [c.phone]);
+  return true;
+}
+
 /** Estado de la charla para el bot: si responde o no, y con qué lead. */
-async function estadoCharla(telefono) {
-  const c = await conversacion(telefono);
+async function estadoCharla(telefono, { reanudarHoras = 0 } = {}) {
+  let c = await conversacion(telefono);
+  const reanudado = await reanudarSiCorresponde(c, reanudarHoras);
+  if (reanudado) c = await conversacion(telefono);
   const lead = await leadDe(telefono);
   return {
     lead_id: lead?.id || null,
@@ -166,6 +195,8 @@ async function estadoCharla(telefono) {
     pausado: !!c?.vendor_takeover,
     pausa_motivo: c?.pausa_motivo || null,
     baja: !!c?.baja,
+    ...(reanudado ? { reanudado: true } : {}),
+    paso: c?.step || null,
   };
 }
 
@@ -194,4 +225,5 @@ async function marcarBaja(telefono) {
 module.exports = {
   SESION, usaBotPymeatenta, llamarBot, estadoConexion, guardarMedia, linkMedia, conLinks, baseApi,
   leadDe, conversacion, asegurarConversacion, pausar, pausarPorClave, guardarMensaje, historial, estadoCharla, escribioAlguna, marcarBaja,
+  reanudarSiCorresponde, datosDe,
 };
