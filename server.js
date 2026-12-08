@@ -95,7 +95,7 @@ app.use('/api', resolveTenant);
 // Mora: con +20 días de atraso el CRM queda en solo lectura (se puede ver y exportar).
 // Se puede pagar (Facturación), entrar y salir; lo que entra por el bot y los formularios sigue.
 const estadoCobranza = require('./services/cobranzas/estado');
-const LIBRES_EN_MORA = /^\/(auth|facturacion|webhooks|alertas)(\/|$)/;
+const LIBRES_EN_MORA = /^\/(auth|facturacion|webhooks|alertas|vincular|whatsapp-conexion)(\/|$)/;
 app.use('/api', (req, res, next) => {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || !req.tenant || LIBRES_EN_MORA.test(req.path)) return next();
   estadoCobranza.deTenant(req.tenant.id).then((e) => {
@@ -164,6 +164,9 @@ app.get('/api/whatsapp/estado', requireModulo(['chat_whatsapp', 'whatsapp_bot'])
   whatsappRouter(req, res, next);
 });
 app.use('/api/whatsapp', requireModulo('chat_whatsapp'), whatsappRouter);
+// Conectar el WhatsApp de la cuenta desde el CRM (por rol, sin contraseña aparte) y link de vinculación
+app.use('/api/whatsapp-conexion', requireModulo('whatsapp_bot'), authenticateToken, require('./routes/whatsappConexion'));
+app.use('/api/vincular', requireModulo('whatsapp_bot'), require('./routes/vincular'));
 
 // Agente IA: bandeja/aprobaciones en /api/agent y servidor MCP en /api/mcp
 // (externos: /api/t/<slug>/mcp)

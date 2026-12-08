@@ -35,4 +35,4 @@ function auditarSistema(accion, tenantId = null, detalle = null) {
   return registrar({ actorTipo: 'sistema', tenantId, accion, detalle });
 }
 
-module.exports = { auditar, auditarUsuario, auditarSistema };
+module.exports = { auditar, auditarUsuario, auditarSistema, registrar };

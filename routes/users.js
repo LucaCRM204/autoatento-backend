@@ -14,6 +14,14 @@
  *                        su propio nombre y contraseña
  *   DELETE  /:id         dueño o admin (nunca a sí mismo ni al último dueño)
  *
+ * Accesos (mismo alcance que editar; las contraseñas no se ven nunca, se manda un link):
+ *   POST    /:id/link              link para elegir contraseña (un solo uso, 24 h)
+ *   POST    /:id/link/whatsapp     { telefono? } el link por WhatsApp desde el número de PymeAtenta
+ *   POST    /:id/forzar-cambio     { activo } elegir otra contraseña en el próximo ingreso
+ *   POST    /:id/bloquear          { activo } bloquear / desbloquear (corta sus sesiones)
+ *   POST    /:id/cerrar-sesiones   invalida todos sus ingresos
+ *   PUT     /:id/telefono          { telefono } (cada uno puede cargar el suyo)
+ *
  * Alcance:
  *   - owner (dueño): todo.
  *   - director (admin): todo menos crear, editar o borrar dueños.
@@ -29,6 +37,7 @@ const cuentas = require('../services/cuentas');
 const bajas = require('../services/bajas');
 const { disconnectTenantUser } = require('../tenancy/realtime');
 const { auditarUsuario } = require('../superadmin/audit');
+const accesos = require('../services/accesos');
 const router = express.Router();
 
 const ROLES = ['owner', 'director', 'gerente', 'supervisor', 'vendedor'];
@@ -97,13 +106,27 @@ function validarDatos({ name, email, role, password }, { nuevo }) {
 
 const COLS = 'id, name, email, role, reportsTo, active, created_at, updated_at';
 const fila = async (id) => (await pool.query(`SELECT ${COLS} FROM users WHERE id = ?`, [id]))[0][0] || null;
+/** Usuario con su estado de acceso (lo que devuelven alta y edición a los gestores). */
+async function filaGestor(id) {
+  const u = await fila(id);
+  if (!u) return u;
+  const a = await accesos.usuario(id).catch(() => null);
+  return a ? { ...u, telefono: a.telefono, bloqueado: a.bloqueado, debe_cambiar_clave: a.debe_cambiar_clave, ultimo_ingreso: a.ultimo_ingreso } : u;
+}
 
 // GET /users  → lista usuarios
 // Todos ven la lista (nombres y jerarquía para asignar y filtrar), pero el
 // email solo lo ven dueño/admin/gerente, y el resto solo el suyo y el de su equipo.
 router.get('/', responder(async (req, res) => {
   const [rows] = await pool.query(`SELECT ${COLS} FROM users ORDER BY id ASC`);
-  if (['owner', 'director', 'gerente'].includes(req.user.role)) return res.json(rows);
+  if (['owner', 'dueño', 'director', 'gerente'].includes(req.user.role)) {
+    // Gestores: también estado de acceso (bloqueado, cambio obligado, teléfono, último ingreso)
+    const acc = new Map((await accesos.listar()).map((u) => [Number(u.id), u]));
+    return res.json(rows.map((u) => {
+      const a = acc.get(Number(u.id));
+      return a ? { ...u, telefono: a.telefono, bloqueado: a.bloqueado, debe_cambiar_clave: a.debe_cambiar_clave, ultimo_ingreso: a.ultimo_ingreso } : u;
+    }));
+  }
   const equipo = require('../services/acceso').equipoDe(rows, req.user.id);
   res.json(rows.map((u) => (equipo.has(Number(u.id)) ? u : { ...u, email: null })));
 }));
@@ -124,11 +147,14 @@ router.post('/', responder(async (req, res) => {
     'INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, ?, ?, ?, ?, ?)',
     [String(b.name).trim(), String(b.email).trim().toLowerCase(), hashed, role, reportsTo, b.active === 0 || b.active === false ? 0 : 1]);
 
+  // Contraseña puesta por quien lo creó: provisoria, la cambia en el primer ingreso
+  if (!invitar) await pool.query('UPDATE users SET debe_cambiar_clave = 1 WHERE id = ?', [r.insertId]);
+
   // Entra al reparto de su equipo y los porcentajes se reacomodan solos.
   try { await dist.invalidarPorUsuario(r.insertId); }
   catch (e) { console.error('[USERS CREATE] resync distribucion:', e.message); }
 
-  const creado = await fila(r.insertId);
+  const creado = await filaGestor(r.insertId);
   let invitacion = null;
   if (invitar) {
     const inv = await cuentas.enviarInvitacion(req.tenant, creado, { invitadoPor: req.user, ip: req.ip });
@@ -159,6 +185,68 @@ router.post('/:id/recuperar', responder(async (req, res) => {
   const r = await cuentas.enviarReset(req.tenant, u, { ip: req.ip });
   await auditarUsuario(req, 'link_recuperacion', { usuario_id: u.id, email: u.email });
   res.json({ ok: true, ...cuentas.paraPanel(r) });
+}));
+
+// ─── Accesos ───
+/** Usuario sobre el que el actor puede actuar (no a sí mismo, salvo que se permita). */
+async function objetivo(req, { propio = false } = {}) {
+  const id = Number(req.params.id);
+  const u = await accesos.usuario(id);
+  if (id === Number(req.user.id)) {
+    if (!propio) throw err(400, 'Sobre tu propio usuario no podés hacer esto');
+    return u;
+  }
+  if (!(await puedeGestionar(req.user, { role: u.role, reportsTo: u.reportsTo, id: u.id }))) throw err(403, 'No tenés permisos sobre este usuario');
+  return u;
+}
+
+router.post('/:id/link', responder(async (req, res) => {
+  const u = await objetivo(req);
+  const r = await accesos.link(req.tenant, u, { creadoPor: req.user.id, ip: req.ip });
+  await auditarUsuario(req, 'link_contrasena', { usuario_id: u.id, email: u.email });
+  res.json({ ok: true, ...r, user: { id: u.id, name: u.name, email: u.email } });
+}));
+
+router.post('/:id/link/whatsapp', responder(async (req, res) => {
+  const u = await objetivo(req);
+  const r = await accesos.mandarLink(req.tenant, u, { telefono: req.body?.telefono || null, creadoPor: req.user.id, ip: req.ip });
+  await auditarUsuario(req, 'link_contrasena_whatsapp', { usuario_id: u.id, email: u.email, enviado: r.enviado, telefono: r.telefono || null });
+  res.json({ ok: true, ...r });
+}));
+
+router.post('/:id/forzar-cambio', responder(async (req, res) => {
+  const u = await objetivo(req);
+  const activo = req.body?.activo !== false;
+  await accesos.forzarCambio(u, activo);
+  await auditarUsuario(req, activo ? 'forzar_cambio_clave' : 'quitar_cambio_clave', { usuario_id: u.id, email: u.email });
+  res.json({ ok: true, usuario: await accesos.usuario(u.id) });
+}));
+
+router.post('/:id/bloquear', responder(async (req, res) => {
+  const u = await objetivo(req);
+  const activo = req.body?.activo !== false;
+  if (activo && esDueno(u)) {
+    const [[{ n }]] = await pool.query(
+      "SELECT COUNT(*) AS n FROM users WHERE role IN ('owner','dueño') AND active = 1 AND COALESCE(bloqueado, 0) = 0 AND id <> ?", [u.id]);
+    if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño que pueda entrar');
+  }
+  await accesos.bloquear(u, activo);
+  await auditarUsuario(req, activo ? 'bloquear_usuario' : 'desbloquear_usuario', { usuario_id: u.id, email: u.email });
+  res.json({ ok: true, usuario: await accesos.usuario(u.id) });
+}));
+
+router.post('/:id/cerrar-sesiones', responder(async (req, res) => {
+  const u = await objetivo(req, { propio: true });
+  await accesos.cerrarSesiones(u);
+  await auditarUsuario(req, 'cerrar_sesiones', { usuario_id: u.id, email: u.email });
+  res.json({ ok: true, usuario: await accesos.usuario(u.id) });
+}));
+
+router.put('/:id/telefono', responder(async (req, res) => {
+  const u = await objetivo(req, { propio: true });
+  const tel = await accesos.setTelefono(u, req.body?.telefono);
+  await auditarUsuario(req, 'telefono_usuario', { usuario_id: u.id, email: u.email, telefono: tel });
+  res.json({ ok: true, telefono: tel, usuario: await accesos.usuario(u.id) });
 }));
 
 // PUT /users/:id  → actualizar usuario
@@ -207,6 +295,11 @@ router.put('/:id', responder(async (req, res) => {
   if (b.password) {
     sets.push('password = ?');
     vals.push(await bcrypt.hash(String(b.password), 10));
+    // Una contraseña que puso otro es provisoria: la tiene que cambiar al entrar, y se cierran sus sesiones
+    if (!propio) {
+      sets.push('debe_cambiar_clave = 1', 'sesiones_desde = FROM_UNIXTIME(?)');
+      vals.push(accesos.corte());
+    }
   }
   if (!sets.length) return res.status(400).json({ ok: false, error: 'Nada para actualizar' });
   vals.push(id);
@@ -228,7 +321,7 @@ router.put('/:id', responder(async (req, res) => {
   if (sensibles.length || b.password) {
     await auditarUsuario(req, 'editar_usuario', { usuario_id: id, campos: [...sensibles, ...(b.password ? ['password'] : [])] });
   }
-  res.json(await fila(id));
+  res.json(await filaGestor(id));
 }));
 
 // GET /users/:id/baja  → qué pasa si se lo da de baja (leads abiertos, equipo)

@@ -89,6 +89,7 @@ const BASE = 'pymeatenta.test'; // BASE_DOMAIN del server de prueba
 let A; // tenant con todos los módulos
 let B; // tenant con el módulo metas apagado
 let C; // rubro servicios: formulario web público
+let P; // número de WhatsApp de PymeAtenta (tenant casa)
 const tok = {}; // tokens: tok.A, tok.B, tok.vendA, ...
 
 const api = () => request(srv.base);
@@ -125,6 +126,8 @@ before(async () => {
   A = await E.crearTenant('a');
   B = await E.crearTenant('b', { modulos: { metas: false }, tz: 'America/Montevideo', rubro: 'inmobiliaria' });
   C = await E.crearTenant('c', { rubro: 'servicios' });
+  P = await E.crearTenant('p'); // número de PymeAtenta (COBRANZAS_WA_SLUG): links y avisos por WhatsApp
+  await require('../tenancy/provision').actualizarTenant(P.id, { config: { wa_bot_url: null } });
   await E.crearSuperadmin();
   await iniciarGraph();
   await iniciarBotFalso();
@@ -149,6 +152,7 @@ before(async () => {
     PUBLIC_LEADS_TENANT_POR_HORA: '1000',
     PYMEATENTA_BOT_URL: botF.url,
     PYMEATENTA_BOT_SECRET: BOT_SECRETO,
+    COBRANZAS_WA_SLUG: P.slug,
   });
   tok.A = (await login(A)).token;
   tok.B = (await login(B)).token;
@@ -2136,6 +2140,357 @@ describe('Bot de WhatsApp de PymeAtenta (pymeatenta-bot)', () => {
     const r = await comoSA(api().post(`/api/superadmin/tenants/${W.id}/whatsapp/desconectar`));
     assert.equal(r.status, 200, txt(r));
     assert.ok(botF.pedidos.some((p) => p.ruta === `/t/${W.slug}/desconectar`));
+  });
+});
+
+describe('accesos: links, bloqueo, sesiones, cambio obligado y vinculación de WhatsApp', () => {
+  const mysql = require('mysql2/promise');
+  let sa;
+  const comoSA = (r) => r.set('Authorization', `Bearer ${sa}`);
+  const enDb = async (t, sql, p = []) => {
+    const db = await mysql.createConnection({ uri: t.dbUrl });
+    try { return (await db.execute(sql, p))[0]; } finally { await db.end(); }
+  };
+  const auditoria = async (t) => (await comoSA(api().get('/api/superadmin/auditoria').query({ tenant_id: t.id, limit: 200 }))).body.eventos;
+  const enviosCasa = () => botF.pedidos.filter((p) => p.ruta === `/t/${P.slug}/enviar`);
+  const leads = (token, t = A) => api().get('/api/leads').set('X-Tenant', t.slug).set('Authorization', `Bearer ${token}`);
+  let U; // usuario de prueba en A: { id, email }
+  const CLAVE = 'clave-provisoria-1';
+
+  before(async () => {
+    sa = (await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).body.token;
+    // El dueño lo crea con contraseña: es provisoria (tiene que cambiarla al entrar)
+    const r = await comoA(api().post('/api/users')).send({ name: 'Acceso Prueba', email: 'acceso@test.local', role: 'vendedor', reportsTo: A.ids.sup, password: CLAVE });
+    assert.equal(r.status, 201, txt(r));
+    U = { id: r.body.id, email: 'acceso@test.local' };
+  });
+
+  it('panel → Usuarios: rol, estado, último ingreso y teléfono, sin contraseñas', async () => {
+    const r = await comoSA(api().get(`/api/superadmin/tenants/${A.id}/usuarios`));
+    assert.equal(r.status, 200, txt(r));
+    const owner = r.body.usuarios.find((u) => u.id === A.ids.owner);
+    assert.ok(owner.ultimo_ingreso, 'el dueño ya entró');
+    const u = r.body.usuarios.find((x) => x.id === U.id);
+    assert.equal(u.debe_cambiar_clave, true, 'contraseña puesta por otro: provisoria');
+    assert.equal(u.bloqueado, false);
+    assert.equal(u.ultimo_ingreso, null);
+    assert.ok(!/password|\$2[aby]\$/.test(txt(r)));
+  });
+
+  it('contraseña provisoria: entra, pero hasta cambiarla solo puede cambiarla', async () => {
+    const l = await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email: U.email, password: CLAVE });
+    assert.equal(l.status, 200, txt(l));
+    assert.equal(l.body.debe_cambiar_clave, true);
+    const r = await leads(l.body.token);
+    assert.equal(r.status, 403);
+    assert.equal(r.body.codigo, 'debe_cambiar_clave');
+    const me = await api().get('/api/auth/me').set('X-Tenant', A.slug).set('Authorization', `Bearer ${l.body.token}`);
+    assert.equal(me.status, 200, txt(me));
+    assert.equal(me.body.debe_cambiar_clave ?? me.body.user?.debe_cambiar_clave, true);
+    const cambiar = (body) => api().post('/api/auth/cambiar-clave').set('X-Tenant', A.slug).set('Authorization', `Bearer ${l.body.token}`).send(body);
+    assert.equal((await cambiar({ actual: 'mala-mala-1', nueva: 'clave-propia-123' })).status, 400);
+    assert.equal((await cambiar({ actual: CLAVE, nueva: CLAVE })).status, 400, 'tiene que ser distinta');
+    const ok = await cambiar({ actual: CLAVE, nueva: 'clave-propia-123' });
+    assert.equal(ok.status, 200, txt(ok));
+    assert.equal((await leads(ok.body.token)).status, 200, 'con el token nuevo entra');
+    const viejo = await leads(l.body.token);
+    assert.equal(viejo.status, 401, 'el token anterior ya no sirve');
+    assert.equal(viejo.body.codigo, 'sesion_cerrada');
+    U.token = ok.body.token;
+    const ev = await auditoria(A);
+    assert.ok(ev.some((e) => e.accion === 'cambiar_clave_propia' && e.detalle?.usuario_id === U.id && e.detalle?.obligado === true));
+  });
+
+  it('panel: forzar cambio en el próximo ingreso (y quitarlo), auditado', async () => {
+    let r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/forzar-cambio`)).send({ activo: true });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.usuario.debe_cambiar_clave, true);
+    assert.equal((await leads(U.token)).body.codigo, 'debe_cambiar_clave');
+    r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/forzar-cambio`)).send({ activo: false });
+    assert.equal(r.body.usuario.debe_cambiar_clave, false);
+    assert.equal((await leads(U.token)).status, 200);
+    const ev = await auditoria(A);
+    const f = ev.find((e) => e.accion === 'forzar_cambio_clave');
+    assert.equal(f.actor_tipo, 'superadmin');
+    assert.equal(f.actor_email, E.SA_EMAIL);
+    assert.equal(f.detalle.user_id, U.id);
+    assert.equal(f.detalle.email, U.email);
+    assert.ok(ev.some((e) => e.accion === 'quitar_cambio_clave'));
+  });
+
+  it('panel: link para elegir contraseña (un solo uso, 24 h)', async () => {
+    const r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/link`));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.vence_en, '24 horas');
+    assert.match(r.body.link, /\/restablecer\?token=/);
+    const [pr] = await enDb(A, 'SELECT TIMESTAMPDIFF(MINUTE, NOW(), expires_at) AS min FROM password_resets WHERE user_id = ? AND used_at IS NULL ORDER BY id DESC LIMIT 1', [U.id]);
+    assert.ok(pr.min > 23 * 60 && pr.min <= 24 * 60, String(pr.min));
+    const g = await api().get(`/api/auth/restablecer/${tokenDe(r.body.link)}`).set('X-Tenant', A.slug);
+    assert.equal(g.status, 200, txt(g));
+    assert.ok((await auditoria(A)).some((e) => e.accion === 'link_contrasena' && e.detalle?.user_id === U.id));
+  });
+
+  it('panel: el link por WhatsApp sale desde el número de PymeAtenta; a teléfonos de prueba se simula', async () => {
+    let r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/link/whatsapp`));
+    assert.equal(r.status, 400, 'sin teléfono cargado');
+    assert.equal((await comoSA(api().put(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/telefono`)).send({ telefono: '12' })).status, 400);
+    r = await comoSA(api().put(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/telefono`)).send({ telefono: '11 6666-0002' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.telefono, '5491166660002');
+    botF.pedidos = [];
+    r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/link/whatsapp`));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.enviado, true);
+    assert.equal(r.body.simulado, false);
+    assert.ok(!r.body.link, 'si salió, el link no vuelve en la respuesta');
+    const env = enviosCasa();
+    assert.equal(env.length, 1, JSON.stringify(botF.pedidos));
+    assert.equal(env[0].body.telefono, '5491166660002');
+    assert.match(env[0].body.texto, /restablecer\?token=/);
+    assert.match(env[0].body.texto, /24 horas/);
+    // Teléfono de prueba: no sale nada
+    botF.pedidos = [];
+    r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/link/whatsapp`)).send({ telefono: '5491100001234' });
+    assert.equal(r.body.simulado, true, txt(r));
+    assert.equal(enviosCasa().length, 0);
+    // El link no queda en ningún chat ni en los logs
+    const [m] = await enDb(P, "SELECT COUNT(*) AS n FROM wa_messages WHERE message LIKE '%restablecer%'");
+    assert.equal(Number(m.n), 0);
+    assert.ok(!srv.logs.join('').includes(tokenDe(env[0].body.texto.match(/https?:\/\/\S+/)[0])), 'el token no se loguea');
+  });
+
+  it('bloquear: no entra, se cortan sus sesiones y sus links; desbloquear lo deja entrar', async () => {
+    const s = await conectar(U.token, A.slug);
+    assert.ok(s.ok, s.error);
+    let r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/bloquear`)).send({ activo: true });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.usuario.bloqueado, true);
+    const t = await leads(U.token);
+    assert.equal(t.status, 401);
+    assert.equal(t.body.codigo, 'usuario_bloqueado');
+    const l = await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email: U.email, password: 'clave-propia-123' });
+    assert.equal(l.status, 403);
+    assert.equal(l.body.codigo, 'usuario_bloqueado');
+    const s2 = await conectar(U.token, A.slug);
+    assert.ok(!s2.ok, 'el socket de un bloqueado no conecta');
+    s2.s.close();
+    s.s.close();
+    assert.equal((await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/link`))).status, 409, 'no se le generan links');
+    // olvidé: misma respuesta y no se manda nada
+    botF.pedidos = [];
+    const antes = mails().length;
+    const o = await api().post('/api/auth/olvide').set('X-Tenant', A.slug).send({ email: U.email });
+    assert.equal(o.status, 200);
+    await new Promise((ok) => setTimeout(ok, 300));
+    assert.equal(mails().length, antes);
+    assert.equal(enviosCasa().length, 0);
+    r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/bloquear`)).send({ activo: false });
+    assert.equal(r.body.usuario.bloqueado, false);
+    const l2 = await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email: U.email, password: 'clave-propia-123' });
+    assert.equal(l2.status, 200, txt(l2));
+    U.token = l2.body.token;
+    const ev = await auditoria(A);
+    assert.ok(ev.some((e) => e.accion === 'bloquear_usuario' && e.detalle?.user_id === U.id));
+    assert.ok(ev.some((e) => e.accion === 'desbloquear_usuario' && e.detalle?.user_id === U.id));
+  });
+
+  it('cerrar todas sus sesiones: los tokens anteriores dejan de valer y puede volver a entrar en el acto', async () => {
+    const otra = (await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email: U.email, password: 'clave-propia-123' })).body.token;
+    const r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/cerrar-sesiones`));
+    assert.equal(r.status, 200, txt(r));
+    for (const tk of [U.token, otra]) {
+      const x = await leads(tk);
+      assert.equal(x.status, 401);
+      assert.equal(x.body.codigo, 'sesion_cerrada');
+    }
+    const l = await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email: U.email, password: 'clave-propia-123' });
+    assert.equal(l.status, 200);
+    assert.equal((await leads(l.body.token)).status, 200, 'el ingreso nuevo vale');
+    U.token = l.body.token;
+    assert.ok((await auditoria(A)).some((e) => e.accion === 'cerrar_sesiones' && e.detalle?.user_id === U.id));
+  });
+
+  it('"olvidé mi contraseña": el link va por WhatsApp al teléfono del usuario, sin revelar si existe', async () => {
+    botF.pedidos = [];
+    const r1 = await api().post('/api/auth/olvide').set('X-Tenant', A.slug).send({ email: 'nadie@test.local' });
+    const r2 = await api().post('/api/auth/olvide').set('X-Tenant', A.slug).send({ email: U.email });
+    assert.deepEqual(r1.body, r2.body);
+    await new Promise((ok) => setTimeout(ok, 500));
+    const env = enviosCasa();
+    assert.equal(env.length, 1, JSON.stringify(botF.pedidos));
+    assert.equal(env[0].body.telefono, '5491166660002');
+    assert.match(env[0].body.texto, /restablecer\?token=/);
+    const tk = tokenDe(env[0].body.texto.match(/https?:\/\/\S+/)[0]);
+    const ok = await api().post('/api/auth/restablecer').set('X-Tenant', A.slug).send({ token: tk, password: 'clave-por-whatsapp' });
+    assert.equal(ok.status, 200, txt(ok));
+    assert.equal((await leads(U.token)).status, 401, 'cambiar la clave cierra las sesiones abiertas');
+    const l = await api().post('/api/auth/login').set('X-Tenant', A.slug).send({ email: U.email, password: 'clave-por-whatsapp' });
+    assert.equal(l.status, 200);
+    U.token = l.body.token;
+    const ev = await auditoria(A);
+    assert.ok(ev.some((e) => e.accion === 'olvide_clave' && e.detalle?.usuario_id === U.id && e.detalle?.whatsapp === 'enviado'));
+    assert.ok(ev.some((e) => e.accion === 'restablecer_clave' && e.detalle?.usuario_id === U.id));
+  });
+
+  it('el dueño hace lo mismo desde su CRM; un vendedor no; nadie se bloquea a sí mismo', async () => {
+    let r = await comoA(api().get('/api/users'));
+    const u = r.body.find((x) => x.id === U.id);
+    assert.equal(u.telefono, '5491166660002');
+    assert.ok('ultimo_ingreso' in u && 'bloqueado' in u);
+    const v = await api().get('/api/users').set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.ok(!('bloqueado' in v.body[0]), 'el vendedor no ve el estado de acceso');
+    r = await comoA(api().post(`/api/users/${U.id}/link`));
+    assert.equal(r.status, 200, txt(r));
+    assert.equal(r.body.vence_en, '24 horas');
+    botF.pedidos = [];
+    r = await comoA(api().post(`/api/users/${U.id}/link/whatsapp`));
+    assert.equal(r.body.enviado, true, txt(r));
+    assert.equal(enviosCasa().length, 1);
+    r = await comoA(api().post(`/api/users/${U.id}/bloquear`)).send({ activo: true });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal((await leads(U.token)).status, 401);
+    r = await comoA(api().post(`/api/users/${U.id}/bloquear`)).send({ activo: false });
+    assert.equal(r.body.usuario.bloqueado, false);
+    assert.equal((await comoA(api().post(`/api/users/${U.id}/forzar-cambio`)).send({ activo: true })).body.usuario.debe_cambiar_clave, true);
+    assert.equal((await comoA(api().post(`/api/users/${U.id}/forzar-cambio`)).send({ activo: false })).body.usuario.debe_cambiar_clave, false);
+    assert.equal((await comoA(api().post(`/api/users/${U.id}/cerrar-sesiones`))).status, 200);
+    assert.equal((await comoA(api().post(`/api/users/${A.ids.owner}/bloquear`)).send({ activo: true })).status, 400, 'a sí mismo no');
+    const comoVend = (x) => x.set('X-Tenant', A.slug).set('Authorization', `Bearer ${tok.vendA}`);
+    assert.equal((await comoVend(api().post(`/api/users/${U.id}/bloquear`)).send({ activo: true })).status, 403);
+    assert.equal((await comoVend(api().post(`/api/users/${U.id}/link`))).status, 403);
+    // cada uno carga su propio teléfono
+    assert.equal((await comoVend(api().put(`/api/users/${A.ids.v1}/telefono`)).send({ telefono: '1166660003' })).status, 200);
+    const ev = await auditoria(A);
+    const b = ev.find((e) => e.accion === 'bloquear_usuario' && e.actor_tipo === 'usuario');
+    assert.equal(b.actor_email, 'owner@test.local');
+    assert.equal(b.detalle.usuario_id, U.id);
+  });
+
+  it('superadmin: cambia su contraseña desde el panel (sin script); las otras sesiones se cierran', async () => {
+    const cambiar = (tk, body) => api().post('/api/superadmin/me/clave').set('Authorization', `Bearer ${tk}`).send(body);
+    assert.equal((await cambiar(sa, { actual: 'mala-mala-mala', nueva: 'una-nueva-clave-larga' })).status, 400);
+    assert.equal((await cambiar(sa, { actual: E.SA_PASSWORD, nueva: 'corta' })).status, 400);
+    const r = await cambiar(sa, { actual: E.SA_PASSWORD, nueva: 'una-nueva-clave-larga' });
+    assert.equal(r.status, 200, txt(r));
+    assert.equal((await api().get('/api/superadmin/me').set('Authorization', `Bearer ${sa}`)).status, 401, 'el token anterior no sirve');
+    assert.equal((await api().get('/api/superadmin/me').set('Authorization', `Bearer ${r.body.token}`)).status, 200);
+    assert.equal((await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).status, 401);
+    const l = await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: 'una-nueva-clave-larga' });
+    assert.equal(l.status, 200);
+    assert.equal((await api().get('/api/superadmin/me').set('Authorization', `Bearer ${l.body.token}`)).status, 200, 'el ingreso nuevo vale en el acto');
+    // la dejo como estaba (la usan otros tests)
+    const back = await cambiar(l.body.token, { actual: 'una-nueva-clave-larga', nueva: E.SA_PASSWORD });
+    assert.equal(back.status, 200, txt(back));
+    sa = back.body.token;
+    const ev = (await comoSA(api().get('/api/superadmin/auditoria').query({ limit: 50 }))).body.eventos;
+    assert.ok(ev.some((e) => e.accion === 'cambiar_clave_superadmin' && e.actor_email === E.SA_EMAIL));
+    assert.ok(!JSON.stringify(ev).includes('una-nueva-clave-larga'), 'la clave no queda en la auditoría');
+  });
+
+  describe('vinculación de WhatsApp (sin contraseña: por rol o con link de 1 h)', () => {
+    let W2;
+    let tokW2;
+    const comoW2 = (r) => r.set('X-Tenant', W2.slug).set('Authorization', `Bearer ${tokW2}`);
+    const estadoOriginal = { ...botF.estado };
+    before(async () => {
+      W2 = await E.crearTenant('w2', { rubro: 'inmobiliaria' });
+      await require('../tenancy/provision').actualizarTenant(W2.id, { config: { wa_bot_url: null } });
+      await new Promise((r) => setTimeout(r, 700));
+      tokW2 = (await login(W2)).token;
+      botF.estado = { registrado: true, estado: 'esperando_qr', telefono: null, qr: 'data:image/png;base64,QRPRUEBA' };
+    });
+    after(() => { botF.estado = estadoOriginal; });
+
+    it('el dueño ve y conecta su WhatsApp desde el CRM; un vendedor no', async () => {
+      let r = await comoW2(api().get('/api/whatsapp-conexion'));
+      assert.equal(r.status, 200, txt(r));
+      assert.equal(r.body.disponible, true);
+      assert.equal(r.body.estado, 'esperando_qr');
+      const vend = (await login(W2, 'vend1@test.local')).token;
+      assert.equal((await api().get('/api/whatsapp-conexion').set('X-Tenant', W2.slug).set('Authorization', `Bearer ${vend}`)).status, 403);
+      botF.pedidos = [];
+      r = await comoW2(api().post('/api/whatsapp-conexion/conectar'));
+      assert.equal(r.status, 200, txt(r));
+      assert.match(r.body.qr, /^data:image\/png/);
+      assert.ok(botF.pedidos.some((p) => p.ruta === `/t/${W2.slug}/conectar` && p.body.crm_key), 'genera la key y pide el QR');
+      assert.equal((await comoW2(api().post('/api/whatsapp-conexion/desconectar')).send({})).status, 400, 'pide confirmación');
+      // en una cuenta con bot propio no aplica
+      const a = await comoA(api().get('/api/whatsapp-conexion'));
+      assert.equal(a.body.disponible, false);
+    });
+
+    it('link de vinculación: el cliente escanea el QR, sirve una vez y vence en 1 h', async () => {
+      botF.pedidos = [];
+      let r = await comoSA(api().post(`/api/superadmin/tenants/${W2.id}/whatsapp/vinculo`)).send({ telefono: '11 6666-0004' });
+      assert.equal(r.status, 200, txt(r));
+      assert.equal(r.body.vence_en, '1 hora');
+      assert.match(r.body.link, /\/vincular\?token=/);
+      assert.equal(r.body.envio.enviado, true, txt(r));
+      const env = enviosCasa();
+      assert.equal(env[0].body.telefono, '5491166660004');
+      assert.ok(env[0].body.texto.includes(r.body.link));
+      const tk = tokenDe(r.body.link);
+      const pub = (ruta = '', metodo = 'get', t = W2) => api()[metodo](`/api/vincular/${tk}${ruta}`).set('X-Tenant', t.slug);
+      assert.notEqual((await pub('', 'get', A)).status, 200, 'el link no sirve en otra cuenta');
+      r = await pub();
+      assert.equal(r.status, 200, txt(r));
+      assert.equal(r.body.estado, 'esperando_qr');
+      assert.ok(!/crm_key|token|slug/i.test(Object.keys(r.body).join(',')), txt(r));
+      botF.pedidos = [];
+      r = await pub('/conectar', 'post');
+      assert.equal(r.status, 200, txt(r));
+      assert.match(r.body.qr, /^data:image\/png/);
+      assert.ok(botF.pedidos.some((p) => p.ruta === `/t/${W2.slug}/conectar`));
+      // escaneó: queda conectado y el link se usa
+      botF.estado = { registrado: true, estado: 'conectado', telefono: '5491166660005', qr: null };
+      r = await pub();
+      assert.equal(r.body.estado, 'conectado');
+      assert.equal(r.body.usado, true);
+      assert.equal((await pub()).status, 410, 'un solo uso');
+      // con el número conectado, pedir el QR no corta nada
+      botF.pedidos = [];
+      const c = await comoW2(api().post('/api/whatsapp-conexion/conectar'));
+      assert.equal(c.body.ya_conectado, true, txt(c));
+      assert.ok(!botF.pedidos.some((p) => p.ruta.endsWith('/conectar')));
+      // vencido
+      const l2 = (await comoW2(api().post('/api/whatsapp-conexion/vinculo'))).body;
+      await enDb(W2, 'UPDATE wa_vinculos SET expires_at = NOW() - INTERVAL 1 MINUTE WHERE used_at IS NULL');
+      assert.equal((await api().get(`/api/vincular/${tokenDe(l2.link)}`).set('X-Tenant', W2.slug)).status, 410);
+      // uno nuevo invalida el anterior
+      const l3 = (await comoW2(api().post('/api/whatsapp-conexion/vinculo'))).body;
+      const l4 = (await comoW2(api().post('/api/whatsapp-conexion/vinculo'))).body;
+      assert.equal((await api().get(`/api/vincular/${tokenDe(l3.link)}`).set('X-Tenant', W2.slug)).status, 410);
+      assert.equal((await api().get(`/api/vincular/${tokenDe(l4.link)}`).set('X-Tenant', W2.slug)).status, 200);
+      const [{ n }] = await enDb(W2, 'SELECT COUNT(*) AS n FROM wa_vinculos WHERE token_hash = ?', [tokenDe(l4.link)]);
+      assert.equal(Number(n), 0, 'solo se guarda el hash');
+      const ev = await auditoria(W2);
+      assert.ok(ev.some((e) => e.accion === 'link_vinculo_whatsapp' && e.actor_tipo === 'superadmin'));
+      assert.ok(ev.some((e) => e.accion === 'link_vinculo_whatsapp' && e.actor_tipo === 'usuario'));
+    });
+
+    it('si se cae el WhatsApp de una cuenta: aviso en el panel, al dueño en su CRM y WhatsApp al número de aviso', async () => {
+      const wh = (body) => api().post(`/api/t/${W2.slug}/webhooks/wa-estado`).set('x-api-key', W2.keysBot).send(body);
+      const sec = await comoSA(api().get(`/api/superadmin/tenants/${W2.id}/secretos/lead_api_keys`));
+      W2.keysBot = sec.body.valor['whatsapp-bot'];
+      assert.equal((await wh({ estado: 'conectado', telefono: '5491166660005' })).status, 200);
+      await new Promise((r) => setTimeout(r, 700));
+      botF.pedidos = [];
+      const r = await wh({ estado: 'desconectado' });
+      assert.equal(r.body.avisado, true, txt(r));
+      const av = botF.pedidos.find((p) => p.ruta === `/t/${P.slug}/avisar`);
+      assert.ok(av, JSON.stringify(botF.pedidos));
+      assert.match(av.body.texto, new RegExp(W2.slug));
+      const al = await enDb(W2, "SELECT COUNT(*) AS n FROM alertas WHERE type = 'whatsapp_desconectado'");
+      assert.ok(Number(al[0].n) >= 1, 'aviso al dueño en su CRM');
+      const avisos = await comoSA(api().get('/api/superadmin/avisos?estado=nuevo'));
+      assert.ok(avisos.body.avisos.some((a) => a.tenant_id === W2.id && a.tipo === 'whatsapp_desconectado'), 'aviso en el panel');
+      // si titila, no se repite el WhatsApp
+      await wh({ estado: 'conectado', telefono: '5491166660005' });
+      await new Promise((r2) => setTimeout(r2, 700));
+      botF.pedidos = [];
+      await wh({ estado: 'desconectado' });
+      assert.ok(!botF.pedidos.some((p) => p.ruta.endsWith('/avisar')));
+    });
   });
 });
 

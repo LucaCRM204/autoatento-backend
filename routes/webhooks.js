@@ -660,6 +660,16 @@ router.post('/wa-baja', requireModulo('whatsapp_bot'), intakeAuth, async (req, r
 });
 
 const ESTADOS_WA = ['conectado', 'desconectado', 'esperando_qr', 'conectando', 'cerrada'];
+// Aviso por WhatsApp de una caída: como mucho uno cada 30 min por cuenta y estado (si el número titila)
+const ultimoAvisoWa = new Map();
+function avisoWaPermitido(tenantId, estado) {
+  const k = `${tenantId}:${estado}`;
+  const antes = ultimoAvisoWa.get(k) || 0;
+  if (Date.now() - antes < 30 * 60 * 1000) return false;
+  ultimoAvisoWa.set(k, Date.now());
+  return true;
+}
+
 router.post('/wa-estado', intakeAuth, async (req, res) => {
   try {
     const b = req.body || {};
@@ -679,6 +689,13 @@ router.post('/wa-estado', intakeAuth, async (req, res) => {
         : 'El WhatsApp del bot se desconectó. Estamos reintentando solos; si en unos minutos sigue así, revisá que el teléfono tenga internet.';
       await avisos.avisarDuenos(t, { tipo: 'whatsapp_desconectado', titulo: 'WhatsApp desconectado', mensaje }).catch((e) => console.error('[wa-estado] aviso dueños:', e.message));
       await avisos.crear({ tenantId: t.id, tipo: 'whatsapp_desconectado', nivel: cerrada ? 'alerta' : 'info', titulo: `${t.nombre} (${t.slug}): WhatsApp ${cerrada ? 'desvinculado' : 'desconectado'}`, detalle: { telefono, estado: b.estado } }).catch(() => {});
+      // WhatsApp al dueño de PymeAtenta desde su número (si el que se cayó es ese mismo, no hay por dónde)
+      if (!casa.esCasa(t) && avisoWaPermitido(t.id, b.estado)) {
+        const r = await require('../services/waCasa').avisarAlDueno(
+          `⚠️ ${t.nombre} (${t.slug}): el WhatsApp del bot ${cerrada ? 'se desvinculó (hay que volver a escanear el QR)' : 'se desconectó'}${telefono ? ` · número ${telefono}` : ''}.\nPanel → Tenants → ${t.nombre} → WhatsApp.`,
+        ).catch((e) => ({ ok: false, motivo: e.message }));
+        if (!r.ok) console.warn(`[wa-estado] ${t.slug}: no salió el WhatsApp de aviso (${r.motivo})`);
+      }
     }
     console.log(`[wa-estado] ${t.slug}: ${antes.estado || '-'} -> ${b.estado}`);
     res.json({ ok: true, avisado: seCayo });

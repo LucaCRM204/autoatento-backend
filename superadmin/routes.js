@@ -21,8 +21,15 @@
  *   GET   /tenants/:id/uso              uso por mes + estado del bot + consumo de IA del mes
  *   POST  /tenants/:id/invitar          { email, name, role } crea el usuario y le manda la invitación
  *                                       (sin envío de mails configurado devuelve el link para copiar)
- *   GET   /tenants/:id/usuarios         usuarios del CRM del tenant
- *   POST  /tenants/:id/usuarios/:uid/link   link para elegir contraseña (copiable, no depende del mail)
+ *   GET   /tenants/:id/usuarios         usuarios del CRM del tenant (rol, estado, último ingreso, teléfono)
+ *   POST  /tenants/:id/usuarios/:uid/link            link para elegir contraseña (un solo uso, 24 h)
+ *   POST  /tenants/:id/usuarios/:uid/link/whatsapp   { telefono? } el link por WhatsApp desde el número de PymeAtenta
+ *   POST  /tenants/:id/usuarios/:uid/forzar-cambio   { activo } elegir otra contraseña en el próximo ingreso
+ *   POST  /tenants/:id/usuarios/:uid/bloquear        { activo } bloquear / desbloquear (bloquear corta sus sesiones)
+ *   POST  /tenants/:id/usuarios/:uid/cerrar-sesiones invalida todos sus ingresos
+ *   PUT   /tenants/:id/usuarios/:uid/telefono        { telefono } para mandarle links por WhatsApp
+ *   POST  /tenants/:id/whatsapp/vinculo   { telefono? } link de 1 h para que el cliente escanee el QR
+ *   POST  /me/clave                     { actual, nueva } cambiar la contraseña propia del panel
  *   POST  /tenants/:id/impersonar       token de owner para soporte (auditado)
  *   GET   /uso?mes=YYYY-MM[&recalcular=1]   uso de todos los tenants (facturación)
  *   GET   /auditoria?tenant_id=&limit=
@@ -31,7 +38,7 @@
  */
 const express = require('express');
 const jwt = require('jsonwebtoken');
-const { login, requireSuperadmin } = require('./auth');
+const { login, requireSuperadmin, cambiarClave } = require('./auth');
 const { auditar } = require('./audit');
 const uso = require('./uso');
 const provision = require('../tenancy/provision');
@@ -125,6 +132,7 @@ async function tenantVivo(id) {
 router.post('/login', h(login));
 router.use(requireSuperadmin);
 router.get('/me', (req, res) => res.json({ ok: true, superadmin: req.superadmin, modulos: Object.keys(MODULOS) }));
+router.post('/me/clave', h(cambiarClave));
 router.get('/config', (_req, res) => res.json({
   ok: true,
   base_domain: env.BASE_DOMAIN || null,
@@ -279,16 +287,9 @@ router.post('/tenants/:id/meta/probar', h(async (req, res) => {
 //   POST /tenants/:id/whatsapp/desconectar  cierra la sesión de WhatsApp (hay que volver a escanear)
 const waBotSrv = require('../services/waBot');
 
+const waVinculo = require('../services/waVinculo');
 /** Key whatsapp-bot del tenant; si no tiene, la crea (sin tocar las otras keys). */
-async function asegurarKeyBot(row) {
-  const t = await tenantVivo(row.id);
-  const keys = { ...(registry.secretsOf(t)?.lead_api_keys || {}) };
-  if (keys['whatsapp-bot']) return { key: keys['whatsapp-bot'], creada: false };
-  keys['whatsapp-bot'] = require('crypto').randomBytes(24).toString('base64url');
-  await provision.actualizarTenant(row.id, { config: { lead_api_keys: keys } });
-  registry.invalidate();
-  return { key: keys['whatsapp-bot'], creada: true };
-}
+const asegurarKeyBot = (row) => waVinculo.asegurarKeyBot(row.id);
 
 const botDe = async (row) => {
   const t = await tenantVivo(row.id);
@@ -336,6 +337,25 @@ router.post('/tenants/:id/whatsapp/desconectar', h(async (req, res) => {
   res.json({ ok: true, estado: r });
 }));
 
+// Link para que el cliente vincule su WhatsApp escaneando el QR él mismo (un solo uso, 1 h).
+// Con { telefono } (o enviar: true, al dueño de la cuenta) se lo manda por WhatsApp desde el número de PymeAtenta.
+router.post('/tenants/:id/whatsapp/vinculo', h(async (req, res) => {
+  const t = await tenantVivo(req.params.id);
+  if (t.estado !== 'activo') return res.status(409).json({ ok: false, error: 'El tenant no está activo' });
+  const r = await runWithTenant(t, async () => {
+    const l = await waVinculo.crearLink(t, { creadoPor: `superadmin:${req.superadmin.email}` });
+    let envio = null;
+    if (req.body?.telefono) {
+      const waCasa = require('../services/waCasa');
+      const s = await waCasa.enviar(req.body.telefono, waVinculo.textoLink(t, l.link));
+      envio = s.ok ? { enviado: true, telefono: s.telefono, simulado: !!s.simulado } : { enviado: false, error: waCasa.MOTIVOS[s.motivo] || 'El WhatsApp no salió' };
+    }
+    return { ...l, envio };
+  });
+  await auditar(req, 'link_vinculo_whatsapp', t.id, { slug: t.slug, enviado_a: r.envio?.enviado ? r.envio.telefono : null });
+  res.json({ ok: true, ...r });
+}));
+
 router.post('/tenants/:id/migrar', h(async (req, res) => {
   const t = await tenantVivo(req.params.id);
   try {
@@ -370,29 +390,56 @@ router.get('/tenants/:id/uso', h(async (req, res) => {
 }));
 
 // Invitar un usuario a un tenant (ej. el dueño, al dar de alta un cliente)
+// Usuarios del CRM de la cuenta: rol, estado y último ingreso. Las contraseñas no se ven nunca
+// (solo hay hash): se manda un link para que el usuario elija una nueva.
+const accesos = require('../services/accesos');
 router.get('/tenants/:id/usuarios', h(async (req, res) => {
   const t = await tenantVivo(req.params.id);
-  const usuarios = await runWithTenant(t, async () => {
-    const [rows] = await db.execute("SELECT id, name, email, role, active FROM users WHERE email NOT LIKE '%@sistema.local' ORDER BY active DESC, FIELD(role, 'owner', 'director', 'gerente', 'supervisor', 'vendedor'), name");
-    return rows.map((u) => ({ ...u, active: !!u.active }));
-  });
+  const usuarios = await runWithTenant(t, () => accesos.listar());
   res.json({ ok: true, usuarios });
 }));
 
-// Link para que el usuario elija su contraseña (invitación que venció, se olvidó la clave, sin mails).
-// Vence en 72 horas y sirve una sola vez; uno nuevo invalida los anteriores.
-router.post('/tenants/:id/usuarios/:uid/link', h(async (req, res) => {
+/** Acción sobre un usuario del tenant, auditada con quién, a qué cuenta y a qué usuario. */
+const accionUsuario = (accion, fn) => h(async (req, res) => {
   const t = await tenantVivo(req.params.id);
-  const cuentas = require('../services/cuentas');
   const r = await runWithTenant(t, async () => {
-    const [[u]] = await db.execute('SELECT id, name, email, active FROM users WHERE id = ?', [Number(req.params.uid)]);
-    if (!u) throw Object.assign(new Error('Usuario inexistente'), { status: 404 });
-    if (!u.active) throw Object.assign(new Error('El usuario está desactivado: reactivalo desde el CRM'), { status: 409 });
-    const token = await cuentas.crearToken(u.id, 'invitacion', { ip: req.ip });
-    return { user: { id: u.id, name: u.name, email: u.email }, link: require('../tenancy/urls').linkTenant(t, 'restablecer', { token }) };
+    const u = await accesos.usuario(req.params.uid);
+    const out = await fn(t, u, req);
+    return { u, out, usuario: await accesos.usuario(u.id) };
   });
-  await auditar(req, 'link_contrasena', t.id, { slug: t.slug, user_id: r.user.id, email: r.user.email });
-  res.json({ ok: true, ...r, vence_en: '72 horas' });
+  const nombre = typeof accion === 'function' ? accion(req, r.out) : accion;
+  await auditar(req, nombre, t.id, { slug: t.slug, user_id: r.u.id, email: r.u.email, ...(r.out?.audit || {}) });
+  const { audit, ...out } = r.out || {};
+  res.json({ ok: true, ...out, usuario: r.usuario });
+});
+
+// Link para elegir contraseña: un solo uso, vence en 24 h; uno nuevo invalida los anteriores.
+router.post('/tenants/:id/usuarios/:uid/link', accionUsuario('link_contrasena', async (t, u, req) => ({
+  ...(await accesos.link(t, u, { creadoPor: null, ip: req.ip })), user: { id: u.id, name: u.name, email: u.email },
+})));
+
+// El mismo link por WhatsApp desde el número de PymeAtenta (al teléfono indicado o al cargado)
+router.post('/tenants/:id/usuarios/:uid/link/whatsapp', accionUsuario('link_contrasena_whatsapp', async (t, u, req) => {
+  const r = await accesos.mandarLink(t, u, { telefono: req.body?.telefono || null, ip: req.ip });
+  return { ...r, audit: { enviado: r.enviado, telefono: r.telefono || null } };
+}));
+
+router.post('/tenants/:id/usuarios/:uid/forzar-cambio', accionUsuario(
+  (req) => (req.body?.activo === false ? 'quitar_cambio_clave' : 'forzar_cambio_clave'),
+  async (_t, u, req) => { await accesos.forzarCambio(u, req.body?.activo !== false); return {}; }));
+
+router.post('/tenants/:id/usuarios/:uid/bloquear', accionUsuario(
+  (req) => (req.body?.activo === false ? 'desbloquear_usuario' : 'bloquear_usuario'),
+  async (_t, u, req) => { await accesos.bloquear(u, req.body?.activo !== false); return {}; }));
+
+router.post('/tenants/:id/usuarios/:uid/cerrar-sesiones', accionUsuario('cerrar_sesiones', async (_t, u) => {
+  await accesos.cerrarSesiones(u);
+  return {};
+}));
+
+router.put('/tenants/:id/usuarios/:uid/telefono', accionUsuario('telefono_usuario', async (_t, u, req) => {
+  const tel = await accesos.setTelefono(u, req.body?.telefono);
+  return { telefono: tel, audit: { telefono: tel } };
 }));
 
 router.post('/tenants/:id/invitar', h(async (req, res) => {

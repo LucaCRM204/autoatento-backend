@@ -12,13 +12,13 @@ const { tenantNombre } = require('../tenancy/settings');
 const HORAS = { reset: 1, invitacion: 72 };
 const sha = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
 
-async function crearToken(userId, tipo = 'reset', { createdBy = null, ip = null } = {}) {
+async function crearToken(userId, tipo = 'reset', { createdBy = null, ip = null, horas = null } = {}) {
   const token = crypto.randomBytes(32).toString('base64url');
   // Un link nuevo invalida los anteriores del mismo usuario
   await pool.execute('UPDATE password_resets SET used_at = NOW() WHERE user_id = ? AND used_at IS NULL', [userId]);
   await pool.execute(
     'INSERT INTO password_resets (user_id, token_hash, tipo, expires_at, created_by, ip) VALUES (?, ?, ?, NOW() + INTERVAL ? HOUR, ?, ?)',
-    [userId, sha(token), tipo, HORAS[tipo] || 1, createdBy, ip ? String(ip).slice(0, 64) : null]);
+    [userId, sha(token), tipo, horas || HORAS[tipo] || 1, createdBy, ip ? String(ip).slice(0, 64) : null]);
   return token;
 }
 
@@ -28,7 +28,7 @@ async function buscarToken(token) {
   const [rows] = await pool.execute(
     `SELECT pr.id, pr.user_id, pr.tipo, u.email, u.name, u.active
        FROM password_resets pr JOIN users u ON u.id = pr.user_id
-      WHERE pr.token_hash = ? AND pr.used_at IS NULL AND pr.expires_at > NOW() LIMIT 1`, [sha(token)]);
+      WHERE pr.token_hash = ? AND pr.used_at IS NULL AND pr.expires_at > NOW() AND COALESCE(u.bloqueado, 0) = 0 LIMIT 1`, [sha(token)]);
   return rows[0] || null;
 }
 

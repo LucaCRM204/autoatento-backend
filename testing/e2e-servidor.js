@@ -23,6 +23,7 @@ const E = require('./entorno');
 const env = require('../tenancy/env');
 const { levantarServer } = require('../scripts/lib/test-server');
 const { iniciarGraphFalsa, META } = require('./graphFalsa');
+const { iniciarBotFalso } = require('./botFalso');
 
 const q = (n) => `\`${String(n).replace(/`/g, '')}\``;
 
@@ -54,6 +55,10 @@ async function main() {
 
   // El número de PymeAtenta (Panel → Bot de WhatsApp) es un tenant aparte, como en producción
   const casa = await E.crearTenant('casa', { modulos: { whatsapp_bot: true } });
+  // Cuenta con el bot de PymeAtenta (sin bot propio): sección WhatsApp del dueño y link de vinculación
+  const wa = await E.crearTenant('wa', { modulos: { whatsapp_bot: true } });
+  const provision = require('../tenancy/provision');
+  for (const t of [casa, wa]) await provision.actualizarTenant(t.id, { config: { wa_bot_url: null } });
 
   // Base vacía para el alta de un tenant desde el panel ("usar una base existente")
   const slugAlta = `${E.PREFIJO}alta`;
@@ -75,6 +80,7 @@ async function main() {
   fs.writeFileSync(mailArchivo, '');
   // Graph API de Meta falsa: el E2E conecta Meta desde el panel y manda un leadgen firmado.
   const graph = await iniciarGraphFalsa();
+  const bot = await iniciarBotFalso();
   const srv = await levantarServer({
     TENANTS_SOLO_PREFIJO: E.PREFIJO,
     META_GRAPH_URL: graph.url,
@@ -85,6 +91,8 @@ async function main() {
     MAIL_TRANSPORT: 'archivo',
     MAIL_ARCHIVO: mailArchivo,
     COBRANZAS_WA_SLUG: casa.slug,
+    PYMEATENTA_BOT_URL: bot.url,
+    PYMEATENTA_BOT_SECRET: bot.secreto,
   });
 
   // E2E_LOG_SERVER=1: los logs del server salen por stderr (para depurar un E2E)
@@ -99,6 +107,7 @@ async function main() {
     cerrando = true;
     try { await srv.stop(); } catch { /* ya estaba parado */ }
     try { await graph.close(); } catch { /* ya estaba cerrada */ }
+    try { await bot.close(); } catch { /* ya estaba cerrado */ }
     try { await E.limpiar(); } catch (e) { console.error('E2E: no se pudo limpiar:', e.message); }
     fs.rmSync(mailArchivo, { force: true });
     process.exit(0);
@@ -121,6 +130,7 @@ async function main() {
     alta: { slug: slugAlta, dbUrl: env.withDatabase(env.tenantServerUrl(), baseAlta) },
     mailArchivo,
     meta: { ...META, graph: graph.url },
+    wa: { slug: wa.slug, id: wa.id, bot: bot.url },
   }));
 }
 

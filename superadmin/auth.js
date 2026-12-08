@@ -43,7 +43,7 @@ async function login(req, res) {
   const clave = `${req.ip}|${email}`;
   if (bloqueado(clave)) return res.status(429).json({ ok: false, error: 'Demasiados intentos, probá en 15 minutos' });
 
-  const [rows] = await getControlPool().execute('SELECT * FROM superadmins WHERE email = ? LIMIT 1', [email]);
+  const [rows] = await getControlPool().execute('SELECT *, UNIX_TIMESTAMP(clave_cambiada_at) AS clave_ts FROM superadmins WHERE email = ? LIMIT 1', [email]);
   const sa = rows[0];
   if (!sa || !sa.activo || !(await bcrypt.compare(password, sa.password))) {
     fallo(clave);
@@ -51,6 +51,9 @@ async function login(req, res) {
   }
   intentos.delete(clave);
   await getControlPool().execute('UPDATE superadmins SET last_login_at = NOW() WHERE id = ?', [sa.id]);
+  // Recién cambió la contraseña (en este mismo segundo): esperar el corte para que el token valga
+  const falta = Number(sa.clave_ts || 0) * 1000 - Date.now();
+  if (falta > 0) await new Promise((r) => setTimeout(r, Math.min(falta, 2000) + 20));
 
   const token = jwt.sign({ sid: sa.id, email: sa.email, scope: 'superadmin' }, process.env.SUPERADMIN_JWT_SECRET, { expiresIn: EXPIRA });
   res.json({ ok: true, token, superadmin: { id: sa.id, email: sa.email, nombre: sa.nombre } });
@@ -74,9 +77,15 @@ async function requireSuperadmin(req, res, next) {
   if (decoded.scope !== 'superadmin') return res.status(401).json({ ok: false, error: 'Token inválido' });
 
   try {
-    const [rows] = await getControlPool().execute('SELECT id, email, nombre, activo FROM superadmins WHERE id = ?', [decoded.sid]);
+    const [rows] = await getControlPool().execute(
+      'SELECT id, email, nombre, activo, UNIX_TIMESTAMP(clave_cambiada_at) AS clave_ts FROM superadmins WHERE id = ?', [decoded.sid]);
     if (!rows[0]?.activo) return res.status(401).json({ ok: false, error: 'Usuario desactivado' });
-    req.superadmin = rows[0];
+    // Después de cambiar la contraseña, los ingresos anteriores dejan de valer
+    if (rows[0].clave_ts && Number(decoded.iat || 0) < Number(rows[0].clave_ts)) {
+      return res.status(401).json({ ok: false, error: 'La contraseña cambió: volvé a ingresar' });
+    }
+    const { clave_ts, ...sa } = rows[0];
+    req.superadmin = sa;
     next();
   } catch (e) {
     console.error('[superadmin] auth:', e.message);
@@ -84,4 +93,31 @@ async function requireSuperadmin(req, res, next) {
   }
 }
 
-module.exports = { login, requireSuperadmin, problemaDeConfig };
+/**
+ * POST /api/superadmin/me/clave { actual, nueva } — cambia la contraseña propia (sin script).
+ * Cierra las otras sesiones del panel y devuelve un token nuevo para esta. Queda en Auditoría.
+ */
+async function cambiarClave(req, res) {
+  const actual = String(req.body?.actual || '');
+  const nueva = String(req.body?.nueva || '');
+  const clave = `clave|${req.superadmin.id}`;
+  if (bloqueado(clave)) return res.status(429).json({ ok: false, error: 'Demasiados intentos, probá en 15 minutos' });
+  if (nueva.length < 10) return res.status(400).json({ ok: false, error: 'La contraseña nueva tiene que tener al menos 10 caracteres' });
+  if (nueva.length > 200) return res.status(400).json({ ok: false, error: 'La contraseña nueva es demasiado larga' });
+  const [[sa]] = await getControlPool().execute('SELECT id, email, nombre, password FROM superadmins WHERE id = ?', [req.superadmin.id]);
+  if (!sa || !(await bcrypt.compare(actual, sa.password))) {
+    fallo(clave);
+    return res.status(400).json({ ok: false, error: 'La contraseña actual no es correcta' });
+  }
+  if (await bcrypt.compare(nueva, sa.password)) return res.status(400).json({ ok: false, error: 'La contraseña nueva tiene que ser distinta de la actual' });
+  intentos.delete(clave);
+  // Corte con el reloj de este servidor: los tokens anteriores (iat menor) dejan de valer
+  const corte = Math.floor(Date.now() / 1000) + 1;
+  await getControlPool().execute('UPDATE superadmins SET password = ?, clave_cambiada_at = FROM_UNIXTIME(?) WHERE id = ?', [await bcrypt.hash(nueva, 12), corte, sa.id]);
+  await new Promise((r) => setTimeout(r, corte * 1000 - Date.now() + 20));
+  const token = jwt.sign({ sid: sa.id, email: sa.email, scope: 'superadmin' }, process.env.SUPERADMIN_JWT_SECRET, { expiresIn: EXPIRA });
+  await require('./audit').auditar(req, 'cambiar_clave_superadmin', null, { superadmin_id: sa.id, email: sa.email });
+  res.json({ ok: true, token, superadmin: { id: sa.id, email: sa.email, nombre: sa.nombre } });
+}
+
+module.exports = { login, requireSuperadmin, problemaDeConfig, cambiarClave };

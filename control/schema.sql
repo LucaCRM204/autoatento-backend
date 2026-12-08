@@ -122,6 +122,13 @@ SET @sql := IF(@c = 0,
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+-- Cambio de contraseña del superadmin desde el panel: los tokens emitidos antes dejan de valer.
+SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'superadmins' AND COLUMN_NAME = 'clave_cambiada_at');
+SET @sql := IF(@c = 0, 'ALTER TABLE superadmins ADD COLUMN clave_cambiada_at DATETIME NULL AFTER last_login_at', 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 INSERT IGNORE INTO planes (plan, nombre, precio_mensual, ia_respuestas_mes, usuarios_incluidos, precio_usuario_extra) VALUES
   ('bot', 'Bot', 120000, 1500, 2, 20000),
   ('crm', 'CRM', 160000, 300, 5, 20000),

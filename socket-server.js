@@ -104,8 +104,10 @@ function initSocketServer(httpServer, pool) {
       // Usuario desactivado (o borrado) después de recibir el token: no conecta
       const uid = decoded.id || decoded.uid;
       const [filas] = await new Promise((resolve, reject) =>
-        runWithTenant(tenant, () => pool.query('SELECT active, name FROM users WHERE id = ? LIMIT 1', [uid]).then(resolve, reject)));
+        runWithTenant(tenant, () => pool.query('SELECT active, name, bloqueado, UNIX_TIMESTAMP(sesiones_desde) AS sesiones_ts FROM users WHERE id = ? LIMIT 1', [uid]).then(resolve, reject)));
       if (!filas.length || !filas[0].active) return next(new Error('Usuario desactivado'));
+      const problema = require('./services/accesos').problemaSesion(filas[0], decoded);
+      if (problema) return next(new Error(problema.error));
 
       socket.data.tenant = tenant;
       // Sesión de soporte ("entrar como owner" desde el panel superadmin):

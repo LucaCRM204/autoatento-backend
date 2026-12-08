@@ -8,24 +8,9 @@ const express = require('express');
 const router = express.Router();
 
 // Middleware de autenticación (importa el tuyo o usa este básico)
-const jwt = require('jsonwebtoken');
 
-const authenticateToken = (req, res, next) => {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
-
-  if (!token) {
-    return res.status(401).json({ ok: false, error: 'Token requerido' });
-  }
-
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = decoded;
-    next();
-  } catch (err) {
-    return res.status(403).json({ ok: false, error: 'Token inválido' });
-  }
-};
+// El mismo de todo el CRM: valida en la base (dado de baja, bloqueado, sesiones cerradas)
+const { authenticateToken } = require('../middleware/auth');
 
 const requireRole = (allowedRoles) => {
   return (req, res, next) => {

@@ -28,7 +28,7 @@ const authenticateToken = async (req, res, next) => {
     if (pool) {
       try {
         const [users] = await pool.query(
-          'SELECT id, email, name, role, active, reportsTo FROM users WHERE id = ? LIMIT 1',
+          'SELECT id, email, name, role, active, reportsTo, bloqueado, debe_cambiar_clave, UNIX_TIMESTAMP(sesiones_desde) AS sesiones_ts FROM users WHERE id = ? LIMIT 1',
           [decoded.id || decoded.uid]
         );
 
@@ -38,6 +38,13 @@ const authenticateToken = async (req, res, next) => {
           if (!user.active) {
             // 401: la sesión ya no sirve (el front cierra sesión y vuelve al login)
             return res.status(401).json({ ok: false, error: 'Tu usuario fue dado de baja. Hablá con el dueño de la cuenta.', codigo: 'usuario_inactivo' });
+          }
+          // Bloqueado o con las sesiones cerradas (desde el panel o por el dueño): 401, vuelve al login
+          const problema = require('../services/accesos').problemaSesion(user, decoded);
+          if (problema) return res.status(401).json({ ok: false, ...problema });
+          // Tiene que elegir otra contraseña antes de usar el CRM (salvo soporte de PymeAtenta)
+          if (Number(user.debe_cambiar_clave) === 1 && !decoded.imp) {
+            return res.status(403).json({ ok: false, codigo: 'debe_cambiar_clave', error: 'Tenés que elegir una contraseña nueva para seguir.' });
           }
 
           req.user = {
