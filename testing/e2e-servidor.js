@@ -1,7 +1,8 @@
 /**
  * Entorno para los E2E del frontend (autoatento-frontend/e2e). NUNCA usa producción:
- * corre sobre la MySQL de desarrollo con los mismos espacios que los tests
- * (crm_test_<run>_*, tenants test-<run>-*, superadmin test-<run>@pymeatenta.test).
+ * corre sobre la MySQL local de los tests (TEST_MYSQL_URL, `npm run db:test`) con los
+ * mismos espacios que los tests (base de control ctl_test_<run>, crm_test_<run>_*,
+ * tenants test-<run>-*, superadmin test-<run>@pymeatenta.test).
  *
  *   node testing/e2e-servidor.js
  *
@@ -65,6 +66,11 @@ async function main() {
   }
 
   await E.crearSuperadmin();
+  // Datos para transferir (ficticios): la base de control es nueva en cada corrida y sin esto
+  // Mi cuenta → Facturación muestra "Escribinos por WhatsApp" en vez del monto a transferir.
+  await require('../services/ajustes').guardar({
+    transferencia: { titular: 'PymeAtenta (prueba E2E)', cuit: '20-00000000-1', banco: 'Banco de prueba', cbu: '0000000000000000000000', cvu: '', alias: 'pymeatenta.e2e' },
+  });
   const mailArchivo = path.join(os.tmpdir(), `pymeatenta-e2e-${E.RUN}.jsonl`);
   fs.writeFileSync(mailArchivo, '');
   // Graph API de Meta falsa: el E2E conecta Meta desde el panel y manda un leadgen firmado.
