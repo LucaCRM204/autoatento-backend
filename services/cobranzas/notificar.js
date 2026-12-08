@@ -15,6 +15,7 @@ async function whatsapp(telefono, texto) {
   const slug = process.env.COBRANZAS_WA_SLUG || 'pymeatenta';
   if (!flag('COBRANZAS_WHATSAPP') || !base || !telefono) return { ok: false, motivo: 'apagado' };
   const tel = String(telefono).replace(/\D/g, '');
+  if (require('../prueba').esTelefonoPrueba(tel)) return { ok: false, motivo: 'prueba' };
   try {
     const r = await axios.post(`${base}/t/${slug}/enviar`, { telefono: tel, texto },
       { headers: { 'x-agent-key': process.env.PYMEATENTA_BOT_SECRET || '' }, timeout: 15000 });

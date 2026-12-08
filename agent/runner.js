@@ -16,6 +16,7 @@ const { currentTenant } = require('../tenancy/context');
 const { tenantNombre, tenantConfig, crmTenant } = require('../tenancy/settings');
 const { completar } = require('../rubros');
 const usoIa = require('../services/usoIa');
+const prueba = require('../services/prueba');
 
 const MAX_STEPS = 8;
 function init() { /* compatibilidad */ }
@@ -92,6 +93,7 @@ Reglas:
 /** Algunos eventos dejan de tener sentido si el lead cambió mientras esperaban en la cola. */
 function sigueVigente(type, payload, lead) {
   if (!lead) return 'El lead ya no existe';
+  if (prueba.esLeadPrueba(lead)) return 'Lead de prueba: el agente no hace nada';
   if (type === 'lead.sla_nuevo' && lead.estado !== 'nuevo') return `El lead ya pasó a "${lead.estado}"`;
   if (type === 'lead.sla_nuevo' && payload.assigned_to && lead.vendedor?.id !== payload.assigned_to) return 'El lead ya fue reasignado';
   if (type === 'lead.no_contesta' && lead.estado !== payload.estado) return `El lead ya pasó a "${lead.estado}"`;
@@ -106,6 +108,7 @@ function sigueVigente(type, payload, lead) {
  */
 async function run(event) {
   const payload = (typeof event.payload === 'string' ? JSON.parse(event.payload || '{}') : event.payload) || {};
+  if (event.lead_id && (await prueba.estadoLead(event.lead_id)) === 'prueba') return { status: 'skipped', reason: 'Lead de prueba: el agente no hace nada' };
   const contexto = await tools.getLeadContext(event.lead_id).catch(() => null);
   const motivoSkip = sigueVigente(event.type, payload, contexto?.lead);
   if (motivoSkip) return { status: 'skipped', reason: motivoSkip };
@@ -157,7 +160,7 @@ async function run(event) {
           out = { error: `Límite de ${cfgRun.max_acciones_corrida} acciones por análisis alcanzado. Terminá con finish.` };
         } else {
           if (!tools.isReadOnly(c.name) && tools.has(c.name)) escrituras++;
-          out = await tools.executeTool(c.name, c.input || {}, { source: 'agent', runId, eventId: event.id });
+          out = await tools.executeTool(c.name, c.input || {}, { source: 'agent', runId, eventId: event.id, leadId: event.lead_id });
         }
         const text = JSON.stringify(out);
         results.push({

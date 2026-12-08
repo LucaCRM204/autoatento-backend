@@ -137,9 +137,10 @@ async function crearLeadDeFormulario(valorWebhook, token) {
   const fuente = (crm.fuentes || []).some((f) => f.key === 'facebook') ? 'facebook' : fuenteEntrada(crm, 'formulario');
   const { userId } = await asignacion.elegirConRespaldo({ fuente: 'meta-leadgen' });
   const [r] = await pool.execute(
-    `INSERT INTO leads (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, assigned_to, created_at, assigned_at)
-     VALUES (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, NOW(), ${userId ? 'NOW()' : 'NULL'})`,
-    [nombre.slice(0, 120), telefono, 'Consultar', resolverMarca(undefined), crm.rubro === 'concesionaria' ? 'Consultar' : null, fuente, notas, userId || null]);
+    `INSERT INTO leads (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, assigned_to, created_at, assigned_at, es_prueba)
+     VALUES (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, NOW(), ${userId ? 'NOW()' : 'NULL'}, ?)`,
+    [nombre.slice(0, 120), telefono, 'Consultar', resolverMarca(undefined), crm.rubro === 'concesionaria' ? 'Consultar' : null, fuente, notas, userId || null,
+      require('./prueba').flag(telefono)]);
   const leadId = r.insertId;
 
   await origen.guardar(leadId, {

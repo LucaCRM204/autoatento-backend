@@ -208,8 +208,8 @@ async function crearLead(d) {
   const modelo = d.necesidad ? d.necesidad.replace(/\s+/g, ' ').slice(0, 120) : 'Consultar';
   const [r] = await pool.execute(
     `INSERT INTO leads
-      (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, campos, assigned_to, created_at, assigned_at)
-     VALUES (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, ?, NOW(), ${asignado ? 'NOW()' : 'NULL'})`,
+      (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, campos, assigned_to, created_at, assigned_at, es_prueba)
+     VALUES (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, ?, NOW(), ${asignado ? 'NOW()' : 'NULL'}, ?)`,
     [
       d.nombre,
       d.telefono || null,
@@ -220,6 +220,7 @@ async function crearLead(d) {
       textoNotas,
       Object.keys(campos).length ? JSON.stringify(campos) : null,
       asignado,
+      require('../services/prueba').flag(d.telefono),
     ]);
   const [[lead]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [r.insertId]);
   return lead || null;

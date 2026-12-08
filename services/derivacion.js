@@ -81,9 +81,10 @@ async function derivarAHumano(d) {
     const nombre = String(d.nombre || '').trim().slice(0, 120) || `WhatsApp ${tel.slice(-10)}`;
     const [r] = await pool.execute(
       `INSERT INTO leads (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, assigned_to, created_at, assigned_at,
-                          atender_humano, atender_motivo, atender_desde)
-       VALUES (?, ?, 'Consultar', ?, ?, 'nuevo', ?, '', ?, NOW(), ${asignado ? 'NOW()' : 'NULL'}, 1, ?, NOW())`,
-      [nombre, tel, resolverMarca(undefined), crm.rubro === 'concesionaria' ? 'Consultar' : null, fuenteEntrada(crm, 'bot'), asignado, motivoTxt]);
+                          atender_humano, atender_motivo, atender_desde, es_prueba)
+       VALUES (?, ?, 'Consultar', ?, ?, 'nuevo', ?, '', ?, NOW(), ${asignado ? 'NOW()' : 'NULL'}, 1, ?, NOW(), ?)`,
+      [nombre, tel, resolverMarca(undefined), crm.rubro === 'concesionaria' ? 'Consultar' : null, fuenteEntrada(crm, 'bot'), asignado, motivoTxt,
+        require('./prueba').flag(tel)]);
     creado = true;
     [[lead]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [r.insertId]);
   } else {

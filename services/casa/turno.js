@@ -152,14 +152,14 @@ async function leadVentas(telefono, d, { nombreWa, prueba, cfg, data }) {
     const canalRef = ref || CANAL_DE_ORIGEN[o.origen] || null;
     const nombreLead = `${prueba ? '[Prueba] ' : ''}${nombre || `WhatsApp ${tel.slice(-10)}`}`.slice(0, 120);
     const [r] = await pool.execute(
-      `INSERT INTO leads (nombre, telefono, modelo, estado, etiqueta, fuente, canal_ref, notas, campos, assigned_to, created_at, assigned_at)
-       VALUES (?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+      `INSERT INTO leads (nombre, telefono, modelo, estado, etiqueta, fuente, canal_ref, notas, campos, assigned_to, created_at, assigned_at, es_prueba)
+       VALUES (?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, ?, NOW(), NOW(), ?)`,
       [nombreLead, tel, txt(d.necesidad, 120) || 'Consultar', temperatura, fuente, canalRef, notasConResumen('', bloqueResumen(d, origenTxt(o.origen, canalRef))),
-        Object.keys(campos).length ? JSON.stringify(campos) : null, await dueno()]);
+        Object.keys(campos).length ? JSON.stringify(campos) : null, await dueno(), prueba ? 1 : 0]);
     const [[lead]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [r.insertId]);
     // "De dónde vino" en la ficha
     if (o.origen === 'meta_ads') await origen.aplicarPendiente(lead.id, tel).catch(() => {});
-    else if (o.origen === 'google_ads') await origen.guardar(lead.id, { canal: 'otro', utm_source: 'google', utm_medium: 'cpc', titulo: 'Google Ads', texto: txt(o.texto, 4000) || null }).catch(() => {});
+    else if (o.origen === 'google_ads') await origen.guardar(lead.id, { canal: 'google_ads', utm_source: 'google', utm_medium: 'cpc', titulo: 'Google Ads', texto: txt(o.texto, 4000) || null }).catch(() => {});
     else if (o.origen === 'pagina') await origen.guardar(lead.id, { canal: 'web', landing_url: 'https://pymeatenta.vercel.app/', texto: txt(o.texto, 4000) || null }).catch(() => {});
     await pool.execute('UPDATE wa_messages SET lead_id = ? WHERE phone = ? AND lead_id IS NULL', [lead.id, tel]);
     data.origen = o.origen;
@@ -204,11 +204,11 @@ async function leadCliente(telefono, cuentas, { nombreWa, prueba }) {
   const cuenta = cuentas.map((c) => c.nombre).join(' / ');
   const keys = (crmTenant().etapas || []).map((e) => e.key);
   const [r] = await pool.execute(
-    `INSERT INTO leads (nombre, telefono, modelo, estado, fuente, notas, campos, assigned_to, created_at, assigned_at)
-     VALUES (?, ?, 'Cliente', ?, ?, ?, ?, ?, NOW(), NOW())`,
+    `INSERT INTO leads (nombre, telefono, modelo, estado, fuente, notas, campos, assigned_to, created_at, assigned_at, es_prueba)
+     VALUES (?, ?, 'Cliente', ?, ?, ?, ?, ?, NOW(), NOW(), ?)`,
     [`${prueba ? '[Prueba] ' : ''}${txt(nombreWa, 60) || 'Cliente'} · ${cuenta}`.slice(0, 120), tel, keys.includes('vendido') ? 'vendido' : 'nuevo',
       await fuenteDe('directo'), `Contacto del cliente ${cuenta} (tenant ${cuentas.map((c) => c.slug).join(', ')}). Lo creó el bot de WhatsApp.`,
-      JSON.stringify({ empresa: cuenta.slice(0, 120) }), await dueno()]);
+      JSON.stringify({ empresa: cuenta.slice(0, 120) }), await dueno(), prueba ? 1 : 0]);
   const [[lead]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [r.insertId]);
   await pool.execute('UPDATE wa_messages SET lead_id = ? WHERE phone = ? AND lead_id IS NULL', [lead.id, tel]);
   acceso.emitLead('lead:created', lead);
@@ -399,9 +399,15 @@ async function procesar(b) {
       const lead = await leadCliente(tel, cuentas, { nombreWa, prueba });
       out.lead_id = lead.id;
       const detalle = txt(d.detalle, 1500) || txt(d.resumen, 1500) || txt(b.ultimo, 1500) || 'Sin detalle';
-      const tr = await tarea(lead.id, accion, `${prueba ? '[Prueba] ' : ''}${avisos.TIPOS[accion].titulo} de ${cuentaTxt}: ${detalle}`, detalle);
-      out.acciones.push(`tarea:${accion}${tr.nueva ? '' : ':actualizada'}`);
-      if (tr.nueva) await avisar(accion, { cuenta: cuentaTxt, detalle });
+      if (prueba) {
+        // Lead de prueba: no se crea la tarea ni se avisa (queda registrado qué se habría hecho)
+        out.acciones.push(`tarea:${accion}:omitida_prueba`);
+        out.avisos.push({ tipo: accion, whatsapp: 'prueba', destino: null, panel: false });
+      } else {
+        const tr = await tarea(lead.id, accion, `${avisos.TIPOS[accion].titulo} de ${cuentaTxt}: ${detalle}`, detalle);
+        out.acciones.push(`tarea:${accion}${tr.nueva ? '' : ':actualizada'}`);
+        if (tr.nueva) await avisar(accion, { cuenta: cuentaTxt, detalle });
+      }
     }
   }
 

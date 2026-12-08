@@ -39,7 +39,7 @@ router.get('/reporte-publicidad', authenticateToken, async (req, res) => {
     const canal = String(req.query.canal || '').slice(0, 40);
     const f = await acceso.filtroSql(req.user, 'l');
     // Período y permisos (para todas las tablas); el canal filtra campañas y anuncios
-    const wPeriodo = [f.where];
+    const wPeriodo = [f.where, 'l.es_prueba = 0']; // los leads de prueba no cuentan
     const pPeriodo = [...f.params];
     if (desde) { wPeriodo.push('l.created_at >= ?'); pPeriodo.push(`${desde} 00:00:00`); }
     if (hasta) { wPeriodo.push('l.created_at <= ?'); pPeriodo.push(`${hasta} 23:59:59`); }

@@ -104,6 +104,9 @@ async function sembrarDemo(dbUrl, rubro, { reemplazar = false } = {}) {
         await c.query('DELETE FROM notas_internas WHERE lead_id IN (?)', [ids]);
         await c.query('DELETE FROM recordatorios WHERE lead_id IN (?)', [ids]);
         await c.query('DELETE FROM leads WHERE id IN (?)', [ids]);
+        // Propuestas del Agente IA sobre esos leads: se descartan sin ejecutar
+        await c.query("UPDATE agent_actions SET status = 'rejected', decided_at = NOW(), decision_note = 'Descartada automáticamente: Lead eliminado' WHERE status = 'pending' AND lead_id IN (?)", [ids]).catch(() => {});
+        await c.query("UPDATE agent_events SET status = 'skipped', error = 'Descartada automáticamente: Lead eliminado', processed_at = NOW() WHERE status = 'pending' AND lead_id IN (?)", [ids]).catch(() => {});
       }
     }
     const [usuarios] = await c.query("SELECT id, name, role FROM users WHERE active = 1 ORDER BY id");

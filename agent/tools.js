@@ -20,6 +20,7 @@ const db = require('../db');
 const { emitTenant } = require('../tenancy/realtime');
 const { waBot, etapasTenant, crmTenant } = require('../tenancy/settings');
 const agentState = require('./state');
+const prueba = require('../services/prueba');
 
 // Bot de WhatsApp del tenant (tenants.config.wa_bot_url / wa_bot_key, ver
 // tenancy/settings.waBot). Ver src/routes/agent.js del bot.
@@ -448,8 +449,15 @@ async function executeTool(name, args = {}, meta = {}) {
     catch (e) { return { error: e.userFacing ? e.message : 'Error interno consultando el CRM' }; }
   }
 
-  const leadId = Number.isInteger(args.lead_id) ? args.lead_id : null;
+  // Lead de la acción: el de los argumentos o, si no trae (p. ej. notify_user), el del evento que la originó.
+  // Así queda colgada del lead: se descarta si el lead se borra y no corre sobre leads de prueba.
+  const leadArg = Number(args.lead_id);
+  const leadId = Number.isInteger(leadArg) && leadArg > 0 ? leadArg : (Number.isInteger(meta.leadId) && meta.leadId > 0 ? meta.leadId : null);
   if (leadId) {
+    // Nada sobre leads de prueba ni sobre leads borrados: ni se propone ni se ejecuta
+    const est = await prueba.estadoLead(leadId, ctx.pool);
+    if (est === 'prueba') return { error: `El lead #${leadId} es de prueba: no se hace nada sobre él.` };
+    if (est === 'inexistente') return { error: `No existe el lead #${leadId}` };
     const [dup] = await ctx.pool.execute(
       "SELECT id FROM agent_actions WHERE lead_id = ? AND tool = ? AND status = 'pending' LIMIT 1", [leadId, name]);
     if (dup.length) return { error: `Ya hay una acción ${name} pendiente para este lead (#${dup[0].id}). No la repitas.` };
@@ -486,6 +494,14 @@ async function approveAction(actionId, userId) {
     [userId, actionId]);
   if (!claim.affectedRows) return { ok: false, error: 'La acción no existe o ya se resolvió' };
   const [[action]] = await ctx.pool.execute('SELECT * FROM agent_actions WHERE id = ?', [actionId]);
+  // Si el lead se borró o es de prueba, no se ejecuta: queda descartada
+  const est = await prueba.estadoLead(action.lead_id, ctx.pool);
+  if (est !== 'ok') {
+    const motivo = est === 'prueba' ? 'Lead de prueba' : 'Lead eliminado';
+    await ctx.pool.execute("UPDATE agent_actions SET status = 'rejected', decision_note = ? WHERE id = ?", [`Descartada automáticamente: ${motivo}`, actionId]);
+    if (ctx.io) ctx.io.emit('agent:action', { id: actionId, status: 'rejected' });
+    return { ok: false, error: `${motivo}: la acción se descartó sin ejecutarse.` };
+  }
   const tool = BY_NAME[action.tool];
   try {
     const result = await tool.run(parseJSON(action.args) || {});

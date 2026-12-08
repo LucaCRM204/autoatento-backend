@@ -120,6 +120,7 @@ async function elegirConRespaldo(opts = {}) {
 /** Aviso al asignado (campanita + tiempo real) cuando un lead entra solo. */
 async function notificarAsignado(lead, origen = 'automático') {
   if (!lead?.assigned_to) return;
+  if (require('./prueba').esLeadPrueba(lead)) return; // leads de prueba: sin alertas ni notificaciones
   const msg = `${lead.nombre || 'Lead nuevo'}${lead.modelo && lead.modelo !== 'Consultar' ? ` - ${lead.modelo}` : ''} (${origen})`.slice(0, 500);
   try {
     await pool.execute(

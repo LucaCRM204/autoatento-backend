@@ -33,6 +33,7 @@ const { marcaPermitida, marcaDefault, normMarca, crmTenant } = require('../tenan
 const { fuenteEntrada } = require('../rubros');
 const camposLead = require('../utils/camposLead');
 const acceso = require('../services/acceso');
+const prueba = require('../services/prueba');
 
 // Importar funciones del socket server
 let socketFunctions = null;
@@ -443,21 +444,21 @@ router.post('/', authenticateToken, async (req, res) => {
       INSERT INTO leads (
         nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos,
         assigned_to, infoUsado, entrega, fecha, created_at, created_by,
-        pending_acceptance, assigned_at
+        pending_acceptance, assigned_at, es_prueba
       ) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, FALSE, ${assignedTo ? 'NOW()' : 'NULL'})
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, FALSE, ${assignedTo ? 'NOW()' : 'NULL'}, ?)
     `, [
       nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas,
       campos ? JSON.stringify(campos) : null,
-      assignedTo, infoUsado, !!entrega, fecha, req.user.id
+      assignedTo, infoUsado, !!entrega, fecha, req.user.id, prueba.flag(telefono)
     ]);
 
     const leadId = result.insertId;
     const [rows] = await pool.execute('SELECT * FROM leads WHERE id = ?', [leadId]);
     const lead = rows[0];
 
-    // Notificar al vendedor asignado
-    if (assignedTo && io) {
+    // Notificar al vendedor asignado (los leads de prueba no avisan a nadie)
+    if (assignedTo && io && !prueba.esLeadPrueba(lead)) {
       const sockets = require('../socket-server');
       if (sockets && sockets.emitToUser) {
         sockets.emitToUser(io, assignedTo, 'notification', {
@@ -903,6 +904,8 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     if (!lead) return;
 
     await pool.execute('DELETE FROM leads WHERE id = ?', [lead.id]);
+    // Las propuestas del Agente IA sobre este lead ya no tienen sentido: se descartan sin ejecutar
+    await prueba.descartarPendientes([lead.id], 'Lead eliminado').catch((e) => console.error('[leads] descartar propuestas:', e.message));
     console.log(`🗑️ Lead #${lead.id} eliminado por ${req.user.email} (${req.user.role})`);
     res.json({ ok: true, message: 'Lead eliminado' });
   } catch (error) {

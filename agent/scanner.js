@@ -27,6 +27,7 @@ const { perTenant } = require('../tenancy/state');
 const { currentTenant } = require('../tenancy/context');
 const { agentUser } = require('./state');
 const { etapasTenant } = require('../tenancy/settings');
+const prueba = require('../services/prueba');
 
 /** Etapas "en curso" del tenant: abiertas menos nuevo y los no_contesta (tienen su propio evento). */
 const etapasEnCurso = () => etapasTenant('abierta').filter((k) => k !== 'nuevo' && !/^no_contesta/.test(k));
@@ -47,7 +48,7 @@ async function avisarRecordatoriosVencidos() {
             COALESCE(l.assigned_to, r.created_by) AS destinatario, l.nombre
        FROM recordatorios r
        JOIN leads l ON l.id = r.lead_id
-      WHERE r.completado = 0
+      WHERE r.completado = 0 AND l.es_prueba = 0
         AND TIMESTAMP(r.fecha, r.hora) <= ?
         AND TIMESTAMP(r.fecha, r.hora) > ? - INTERVAL 48 HOUR
         AND NOT EXISTS (SELECT 1 FROM alertas a WHERE a.related_id = r.id AND a.type = 'recordatorio' AND a.message LIKE '⏰%')
@@ -85,10 +86,10 @@ async function maxId(table) {
 async function scanNuevos(activo) {
   let cursor = await config.getCursor('leads');
   if (cursor === null) { await config.setCursor('leads', await maxId('leads')); return 0; }
-  const [rows] = await pool.execute('SELECT id, fuente FROM leads WHERE id > ? ORDER BY id LIMIT 200', [cursor]);
+  const [rows] = await pool.execute('SELECT id, fuente, telefono, es_prueba FROM leads WHERE id > ? ORDER BY id LIMIT 200', [cursor]);
   let n = 0;
   for (const l of rows) {
-    if (activo && (await enqueue('lead.created', l.id, { fuente: l.fuente }, `created:${l.id}`))) n++;
+    if (activo && !prueba.esLeadPrueba(l) && (await enqueue('lead.created', l.id, { fuente: l.fuente }, `created:${l.id}`))) n++;
     cursor = l.id;
   }
   if (rows.length) await config.setCursor('leads', cursor);
@@ -99,11 +100,12 @@ async function scanCambiosEstado(activo) {
   let cursor = await config.getCursor('history');
   if (cursor === null) { await config.setCursor('history', await maxId('lead_history')); return 0; }
   const [rows] = await pool.execute(
-    `SELECT id, lead_id, field_name, new_value, user_id FROM lead_history WHERE id > ? ORDER BY id LIMIT 500`, [cursor]);
+    `SELECT h.id, h.lead_id, h.field_name, h.new_value, h.user_id, COALESCE(l.es_prueba, 0) AS es_prueba
+       FROM lead_history h LEFT JOIN leads l ON l.id = h.lead_id WHERE h.id > ? ORDER BY h.id LIMIT 500`, [cursor]);
   let n = 0;
   for (const h of rows) {
     cursor = h.id;
-    if (!activo || h.user_id === agentUserId()) continue;
+    if (!activo || h.user_id === agentUserId() || Number(h.es_prueba) === 1) continue;
     const campo = String(h.field_name || '').toLowerCase();
     if (campo === 'estado' && /^no_contesta_[123]$/.test(h.new_value)) {
       if (await enqueue('lead.no_contesta', h.lead_id, { estado: h.new_value }, `nocontesta:${h.id}`)) n++;
@@ -118,7 +120,7 @@ async function scanSLA(cfg) {
   const [rows] = await pool.execute(
     `SELECT l.id, l.assigned_to, l.assigned_at, UNIX_TIMESTAMP(l.assigned_at) AS assigned_ts, TIMESTAMPDIFF(MINUTE, l.assigned_at, NOW()) AS minutos
        FROM leads l
-      WHERE l.estado = 'nuevo' AND l.assigned_to IS NOT NULL
+      WHERE l.estado = 'nuevo' AND l.assigned_to IS NOT NULL AND l.es_prueba = 0
         AND l.assigned_at < NOW() - INTERVAL ? MINUTE
         AND l.assigned_at > NOW() - INTERVAL 3 DAY
         AND NOT EXISTS (SELECT 1 FROM notas_internas n WHERE n.lead_id = l.id AND n.user_id <> ? AND n.timestamp >= l.assigned_at)
@@ -150,7 +152,7 @@ async function scanEstancados(cfg) {
     `SELECT l.id, l.estado, YEARWEEK(NOW(), 1) AS semana
        FROM leads l
       WHERE l.estado IN (?)
-        AND l.assigned_to IS NOT NULL
+        AND l.assigned_to IS NOT NULL AND l.es_prueba = 0
         AND l.updated_at < NOW() - INTERVAL ? DAY
         AND l.updated_at > NOW() - INTERVAL 45 DAY
         AND NOT EXISTS (SELECT 1 FROM recordatorios r WHERE r.lead_id = l.id AND r.completado = 0 AND r.fecha >= CURDATE())
@@ -178,7 +180,8 @@ async function scanRespuestas(activo) {
         WHERE phone = ? AND sent_by = 'agente' AND id < ? AND created_at > NOW() - INTERVAL 7 DAY
         ORDER BY id DESC LIMIT 1`, [m.phone, m.id]);
     const leadId = m.lead_id || ag[0]?.lead_id;
-    if (!ag.length || !leadId) continue;
+    if (!ag.length || !leadId || prueba.esTelefonoPrueba(m.phone)) continue;
+    if ((await prueba.estadoLead(leadId)) !== 'ok') continue;
     // Una sola vez por seguimiento: la primera respuesta después de ese mensaje
     if (await enqueue('lead.respondio', leadId, { mensaje: String(m.message || '').slice(0, 300) }, `respondio:${ag[0].id}`)) n++;
   }

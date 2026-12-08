@@ -1045,6 +1045,18 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.equal(o.utm_source, 'google');
     const [c] = await E.enBase(CASA, 'SELECT canal_ref FROM leads WHERE id = ?', [r.body.lead_id]);
     assert.equal(c.canal_ref, 'google-ads', 'sin "(ref: ...)": el canal sale del texto del anuncio');
+    // Canal de entrada en la ficha: "Google Ads", no "Otro"
+    const [oc] = await E.enBase(CASA, 'SELECT canal FROM lead_origen WHERE lead_id = ?', [r.body.lead_id]);
+    assert.equal(oc.canal, 'google_ads');
+    const origen = require('../services/origen');
+    const { runWithTenant } = require('../tenancy/context');
+    const [fila] = await E.enBase(CASA, 'SELECT * FROM leads WHERE id = ?', [r.body.lead_id]);
+    const ficha = await runWithTenant(t, () => origen.deLead(fila));
+    assert.equal(ficha.canal_label, 'Google Ads');
+    assert.equal(ficha.canal_ref_label, 'Google Ads');
+    // Sin fila de origen (entró por WhatsApp y el canal llegó después): también "Google Ads"
+    const sinFila = await runWithTenant(t, () => origen.deLead({ ...fila, id: 0, fuente: 'whatsapp', created_by: null }));
+    assert.equal(sinFila.canal_label, 'Google Ads');
   });
 
   it('desde la página con "(ref: canal)": el canal va al lead (no al texto) y decide el origen; sin ref queda sin canal', async () => {
@@ -1165,6 +1177,121 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.equal(del.status, 200, txt(del));
     assert.ok(del.body.leads >= 1 && del.body.chats >= 1);
     assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM wa_conversations WHERE phone = ?', [TEL_PRUEBA]))[0].n, 0);
+  });
+
+  it('leads de prueba: quedan marcados y nadie hace nada sobre ellos (Agente IA, bot, avisos, cobranzas); se borran al terminar', async () => {
+    const tools = require('../agent/tools');
+    const runner = require('../agent/runner');
+    const scanner = require('../agent/scanner');
+    const asignacion = require('../services/asignacion');
+    const notificar = require('../services/cobranzas/notificar');
+    const { runWithTenant } = require('../tenancy/context');
+    // El scanner solo encola con el agente prendido (se restaura al final)
+    const [{ modulos: modAntes }] = await q('SELECT modulos FROM tenants WHERE id = ?', [CASA.id]);
+    await q("UPDATE tenants SET modulos = JSON_SET(COALESCE(modulos, JSON_OBJECT()), '$.agente_ia', true) WHERE id = ?", [CASA.id]);
+    registry.invalidate();
+    const t = await registry.getById(CASA.id);
+    assert.equal(t.modulos.agente_ia, true);
+    try {
+    const [[owner]] = [await E.enBase(CASA, "SELECT id FROM users WHERE role = 'owner' ORDER BY id LIMIT 1")];
+    await runWithTenant(t, async () => { await require('../agent/state').ensureReady(); await scanner.tick(); }); // fija el cursor de leads
+
+    // El bot crea el lead de prueba ya marcado (y uno real para comparar)
+    const TEL_P = '5491100009077';
+    const TEL_REAL = `54911790${sufijo}`;
+    await entra(TEL_P, 'Hola, quiero info de PymeAtenta');
+    const pr = await turno(TEL_P, { nombre: 'Tester', rubro: 'gimnasio', temperatura: 'caliente', accion: 'llamada' });
+    assert.equal(pr.status, 200, txt(pr));
+    assert.ok(pr.body.avisos.every((a) => a.whatsapp === 'prueba'), 'sin avisos reales');
+    await entra(TEL_REAL, 'Hola, quiero info');
+    const re = await turno(TEL_REAL, { nombre: 'Real', rubro: 'gimnasio' });
+    const [lp] = await E.enBase(CASA, 'SELECT id, es_prueba FROM leads WHERE id = ?', [pr.body.lead_id]);
+    const [lr] = await E.enBase(CASA, 'SELECT id, es_prueba FROM leads WHERE id = ?', [re.body.lead_id]);
+    assert.equal(Number(lp.es_prueba), 1, 'el lead de prueba queda marcado');
+    assert.equal(Number(lr.es_prueba), 0);
+
+    // Cargado a mano con un teléfono de prueba: también queda marcado
+    const tok = await loginDe(CASA);
+    const man = await como(CASA, tok)(api().post('/api/leads')).send({ nombre: 'Manual prueba', telefono: '5491100009078', modelo: 'Consultar' });
+    assert.equal(man.status, 200, txt(man));
+    assert.equal(Number((await E.enBase(CASA, 'SELECT es_prueba FROM leads WHERE id = ?', [man.body.lead.id]))[0].es_prueba), 1);
+
+    await runWithTenant(t, async () => {
+      // Agente IA: el scanner no encola nada del lead de prueba
+      await scanner.tick();
+      const evs = await E.enBase(CASA, "SELECT lead_id FROM agent_events WHERE type = 'lead.created' AND lead_id IN (?, ?, ?)", [lp.id, lr.id, man.body.lead.id]);
+      assert.deepEqual(evs.map((e) => e.lead_id), [lr.id], 'solo el lead real genera evento');
+      // ni corre, ni propone, ni ejecuta
+      const rr = await runner.run({ id: 0, type: 'lead.created', lead_id: lp.id, payload: '{}' });
+      assert.equal(rr.status, 'skipped');
+      assert.match(rr.reason, /prueba/);
+      for (const [tool, args] of [['add_nota', { texto: 'x' }], ['create_recordatorio', { fecha: '2030-01-01', hora: '10:00', descripcion: 'x' }], ['notify_user', { user_id: owner.id, mensaje: 'x' }]]) {
+        const r = await tools.executeTool(tool, { lead_id: lp.id, ...args }, { source: 'agent' });
+        assert.match(String(r.error), /prueba/, `${tool}: ${JSON.stringify(r)}`);
+      }
+      // Un aviso sin lead_id en los argumentos queda colgado del lead del evento: tampoco pasa
+      const sinLead = await tools.executeTool('notify_user', { user_id: owner.id, mensaje: 'Lead nuevo por WhatsApp' }, { source: 'agent', leadId: lp.id });
+      assert.match(String(sinLead.error), /prueba/);
+      assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM agent_actions WHERE lead_id = ?', [lp.id]))[0].n, 0, 'no queda ninguna propuesta');
+      // Una propuesta vieja sobre un lead de prueba no se ejecuta aunque la aprueben
+      await E.enBase(CASA, "INSERT INTO agent_actions (lead_id, tool, args, status) VALUES (?, 'add_nota', ?, 'pending')", [lp.id, JSON.stringify({ lead_id: lp.id, texto: 'vieja' })]);
+      const [[vieja]] = [await E.enBase(CASA, 'SELECT id FROM agent_actions WHERE lead_id = ? ORDER BY id DESC LIMIT 1', [lp.id])];
+      const ap = await tools.approveAction(vieja.id, owner.id);
+      assert.equal(ap.ok, false);
+      const [va] = await E.enBase(CASA, 'SELECT status, decision_note FROM agent_actions WHERE id = ?', [vieja.id]);
+      assert.equal(va.status, 'rejected');
+      assert.match(va.decision_note, /Lead de prueba/);
+      assert.equal((await E.enBase(CASA, "SELECT COUNT(*) AS n FROM notas_internas WHERE lead_id = ? AND texto LIKE '%vieja%'", [lp.id]))[0].n, 0, 'no se ejecutó');
+      // Avisos: "lead asignado" no avisa por un lead de prueba
+      const [fila] = await E.enBase(CASA, 'SELECT * FROM leads WHERE id = ?', [lp.id]);
+      await asignacion.notificarAsignado({ ...fila, assigned_to: owner.id });
+      assert.equal((await E.enBase(CASA, "SELECT COUNT(*) AS n FROM alertas WHERE lead_id = ? AND type = 'lead_assigned'", [lp.id]))[0].n, 0);
+    });
+
+    // Cobranzas: nunca un WhatsApp a un teléfono de prueba
+    const envAntes = { w: process.env.COBRANZAS_WHATSAPP, u: process.env.PYMEATENTA_BOT_URL };
+    process.env.COBRANZAS_WHATSAPP = '1';
+    process.env.PYMEATENTA_BOT_URL = 'http://127.0.0.1:9';
+    try {
+      assert.deepEqual(await notificar.whatsapp(TEL_P, 'Tu cobro vence mañana'), { ok: false, motivo: 'prueba' });
+    } finally {
+      for (const [k, v] of [['COBRANZAS_WHATSAPP', envAntes.w], ['PYMEATENTA_BOT_URL', envAntes.u]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    }
+
+    // Al terminar la prueba se borra todo (incluido lo del agente)
+    const del = await comoSA(api().delete('/api/superadmin/bot/pruebas'));
+    assert.equal(del.status, 200, txt(del));
+    assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM leads WHERE es_prueba = 1'))[0].n, 0);
+    assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM agent_actions WHERE lead_id IN (?, ?)', [lp.id, man.body.lead.id]))[0].n, 0);
+    assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM leads WHERE id = ?', [lr.id]))[0].n, 1, 'el lead real queda');
+    } finally {
+      await q('UPDATE tenants SET modulos = ? WHERE id = ?', [typeof modAntes === 'string' ? modAntes : JSON.stringify(modAntes), CASA.id]);
+      registry.invalidate();
+    }
+  });
+
+  it('al borrar un lead, sus propuestas pendientes del Agente IA se descartan solas (sin ejecutarse)', async () => {
+    const tok = await loginDe(CASA);
+    const nuevo = await como(CASA, tok)(api().post('/api/leads')).send({ nombre: 'Para borrar', telefono: `54911791${sufijo}`, modelo: 'Consultar' });
+    assert.equal(nuevo.status, 200, txt(nuevo));
+    const id = nuevo.body.lead.id;
+    await E.enBase(CASA, "INSERT INTO agent_actions (lead_id, tool, args, status) VALUES (?, 'create_recordatorio', '{}', 'pending'), (?, 'add_nota', '{}', 'pending'), (?, 'add_nota', '{}', 'executed')", [id, id, id]);
+    await E.enBase(CASA, "INSERT INTO agent_events (type, lead_id, payload, dedupe_key) VALUES ('lead.estancado', ?, '{}', ?)", [id, `test-borrar:${id}:${Date.now()}`]);
+    // Un aviso viejo sin lead_id, originado por un evento de ese lead
+    await E.enBase(CASA, "INSERT INTO agent_events (type, lead_id, payload, dedupe_key, status) VALUES ('lead.created', ?, '{}', ?, 'done')", [id, `test-borrar-aviso:${id}:${Date.now()}`]);
+    const [[evAviso]] = [await E.enBase(CASA, "SELECT id FROM agent_events WHERE lead_id = ? AND status = 'done' ORDER BY id DESC LIMIT 1", [id])];
+    await E.enBase(CASA, "INSERT INTO agent_actions (event_id, lead_id, tool, args, status) VALUES (?, NULL, 'notify_user', '{}', 'pending')", [evAviso.id]);
+    const del = await como(CASA, tok)(api().delete(`/api/leads/${id}`));
+    assert.equal(del.status, 200, txt(del));
+    const acc = await E.enBase(CASA, 'SELECT status, decision_note FROM agent_actions WHERE lead_id = ? ORDER BY id', [id]);
+    assert.deepEqual(acc.map((a) => a.status), ['rejected', 'rejected', 'executed'], 'las pendientes se descartan; lo ya hecho queda');
+    assert.match(acc[0].decision_note, /Descartada automáticamente: Lead eliminado/);
+    const [aviso] = await E.enBase(CASA, 'SELECT status FROM agent_actions WHERE event_id = ?', [evAviso.id]);
+    assert.equal(aviso.status, 'rejected', 'el aviso sin lead_id también se descarta');
+    const [ev] = await E.enBase(CASA, "SELECT status FROM agent_events WHERE lead_id = ? AND type = 'lead.estancado'", [id]);
+    assert.equal(ev.status, 'skipped');
+    // Y la bandeja ya no las cuenta como "Para aprobar"
+    assert.equal((await E.enBase(CASA, "SELECT COUNT(*) AS n FROM agent_actions WHERE lead_id = ? AND status = 'pending'", [id]))[0].n, 0);
   });
 
   it('avisos fuera de horario quedan en cola; los avisos de cobro quedan en el chat y el bot sabe de qué cobro le hablan', async () => {

@@ -180,15 +180,18 @@ router.post('/bot/probar', h(async (req, res) => {
   res.json({ ok: true, resultado: r.resultado, respuestas: r.respuestas || [] });
 }));
 
-/** Borra todo lo de los teléfonos de prueba (549110000…): chats, leads, tareas, notas y avisos. */
+/**
+ * Borra todo lo de las pruebas: leads marcados es_prueba o con teléfono de prueba (549110000…),
+ * sus chats, tareas, notas, recordatorios, avisos y lo que el Agente IA haya registrado sobre ellos.
+ */
 async function borrarPruebas(t) {
   const like = `${casa.PREFIJO_PRUEBA}%`;
   const n = await conDb(t, async (pool) => {
-    const [leads] = await pool.execute('SELECT id FROM leads WHERE telefono LIKE ?', [like]);
+    const [leads] = await pool.execute('SELECT id FROM leads WHERE telefono LIKE ? OR es_prueba = 1', [like]);
     const ids = leads.map((l) => l.id);
     if (ids.length) {
       const enIds = ids.map(() => '?').join(',');
-      for (const tb of ['tareas_asignadas', 'notas_internas', 'lead_history', 'lead_origen', 'lead_origen_media', 'alertas']) {
+      for (const tb of ['tareas_asignadas', 'notas_internas', 'recordatorios', 'lead_history', 'lead_origen', 'lead_origen_media', 'alertas', 'agent_actions', 'agent_events', 'agent_runs']) {
         await pool.execute(`DELETE FROM ${tb} WHERE lead_id IN (${enIds})`, ids).catch(() => {});
       }
       await pool.execute(`DELETE FROM leads WHERE id IN (${enIds})`, ids);

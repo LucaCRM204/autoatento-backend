@@ -54,6 +54,7 @@ const waBot = require('../services/waBot');
 const avisos = require('../services/avisos');
 const provision = require('../tenancy/provision');
 const casa = require('../services/casa/config');
+const prueba = require('../services/prueba');
 const router = express.Router();
 
 // El reparto general (porcentajes, pausas, equipos) está en services/asignacion.js.
@@ -174,9 +175,9 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
     const extra = extrasLead(req.body, 'bot');
     const [result] = await pool.execute(
       `INSERT INTO leads
-        (nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos, assigned_to, created_at, assigned_at)
+        (nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos, assigned_to, created_at, assigned_at, es_prueba)
        VALUES
-        (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, NOW(), NOW())`,
+        (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, NOW(), NOW(), ?)`,
       [
         nombre,
         telefono,
@@ -187,7 +188,8 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
         extra.fuente,
         notas || '',
         extra.campos,
-        assigned_to
+        assigned_to,
+        prueba.flag(telefono)
       ]
     );
 
@@ -253,9 +255,9 @@ router.post('/zapier-formularios', intakeAuth, async (req, res) => {
 
     const [result] = await pool.execute(
       `INSERT INTO leads
-        (nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos, assigned_to, created_at, assigned_at)
+        (nombre, telefono, modelo, marca, formaPago, estado, etiqueta, fuente, notas, campos, assigned_to, created_at, assigned_at, es_prueba)
        VALUES
-        (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, NOW(), NOW())`,
+        (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, ?, ?, NOW(), NOW(), ?)`,
       [
         nombre,
         telefono,
@@ -266,7 +268,8 @@ router.post('/zapier-formularios', intakeAuth, async (req, res) => {
         extra.fuente,
         notasFinal,
         extra.campos,
-        assigned_to
+        assigned_to,
+        prueba.flag(telefono)
       ]
     );
 
@@ -350,9 +353,9 @@ router.post('/sheets', intakeAuth, async (req, res) => {
 
     const [result] = await pool.execute(
       `INSERT INTO leads
-        (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, assigned_to, created_at, assigned_at)
+        (nombre, telefono, modelo, marca, formaPago, estado, fuente, notas, assigned_to, created_at, assigned_at, es_prueba)
        VALUES
-        (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, NOW(), NOW())`,
+        (?, ?, ?, ?, ?, 'nuevo', ?, ?, ?, NOW(), NOW(), ?)`,
       [
         String(nombre).trim(),
         telefono,
@@ -361,7 +364,8 @@ router.post('/sheets', intakeAuth, async (req, res) => {
         formaPago || 'Consultar',
         fuente,
         notasFinal,
-        assigned_to
+        assigned_to,
+        prueba.flag(telefono)
       ]
     );
 

@@ -7,6 +7,7 @@
  *   formulario_meta   formulario de Meta (Lead Ads), por webhook o por Zapier/Make
  *   web               formulario web (con UTM, fbclid, gclid)
  *   whatsapp          WhatsApp directo (sin anuncio)
+ *   google_ads        anuncio de Google que abre WhatsApp (el bot de PymeAtenta lo reconoce por el mensaje)
  *   manual            carga manual en el CRM
  *   importado         planillas (Google Sheets) o importaciones
  *   otro
@@ -33,6 +34,7 @@ const CANALES = {
   formulario_meta: 'Formulario de Meta',
   web: 'Formulario web',
   whatsapp: 'WhatsApp directo',
+  google_ads: 'Google Ads',
   manual: 'Carga manual',
   importado: 'Importado',
   otro: 'Otro',
@@ -111,6 +113,7 @@ function canalDeducido(lead) {
   const f = String(lead?.fuente || '').toLowerCase();
   // Lo cargó una persona en el CRM (aunque haya elegido la fuente "WhatsApp")
   if (lead?.created_by) return 'manual';
+  if (f === 'google_ads') return 'google_ads';
   if (['whatsapp', 'community', 'bot'].includes(f)) return 'whatsapp';
   if (['web', 'formulario'].includes(f)) return 'web';
   if (['facebook', 'instagram'].includes(f)) return 'formulario_meta';
@@ -315,7 +318,9 @@ async function leadPorTelefono(telefono) {
 async function deLead(lead) {
   const [[o]] = await pool.execute('SELECT * FROM lead_origen WHERE lead_id = ?', [lead.id]);
   const [[m]] = await pool.execute('SELECT bytes FROM lead_origen_media WHERE lead_id = ?', [lead.id]);
-  const canal = o?.canal || canalDeducido(lead);
+  let canal = o?.canal || canalDeducido(lead);
+  // Entró por WhatsApp (o sin dato claro) con canal de marketing google-ads: el canal de entrada es Google Ads
+  if (['otro', 'whatsapp'].includes(canal) && lead.canal_ref === 'google-ads') canal = 'google_ads';
   let formulario = null;
   if (o?.formulario) {
     try { formulario = typeof o.formulario === 'string' ? JSON.parse(o.formulario) : o.formulario; } catch { formulario = null; }
