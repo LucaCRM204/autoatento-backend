@@ -163,18 +163,27 @@ let planesAt = 0;
 async function planes(conn = null) {
   if (planesCache && Date.now() - planesAt < TTL) return planesCache;
   const [rows] = await (conn || getControlPool()).query(
-    "SELECT plan, nombre, precio_mensual, ia_respuestas_mes, conversaciones_mes, usuarios_incluidos, precio_usuario_extra FROM planes ORDER BY FIELD(plan, 'bot', 'crm', 'pack', 'esencial', 'pro', 'arm'), plan");
+    `SELECT plan, nombre, producto, precio_mensual, ia_respuestas_mes, conversaciones_mes, usuarios_incluidos, precio_usuario_extra,
+            profesionales_incluidos, precio_profesional_extra, prueba_dias
+       FROM planes ORDER BY FIELD(plan, 'bot', 'crm', 'pack', 'atx_solo', 'atx_equipo', 'atx_centro', 'esencial', 'pro', 'arm'), plan`);
   planesCache = rows.map((r) => ({
     ...r, precio_mensual: Number(r.precio_mensual), ia_respuestas_mes: Number(r.ia_respuestas_mes),
     conversaciones_mes: r.conversaciones_mes === null || r.conversaciones_mes === undefined ? null : Number(r.conversaciones_mes),
     usuarios_incluidos: r.usuarios_incluidos === null ? null : Number(r.usuarios_incluidos), precio_usuario_extra: Number(r.precio_usuario_extra || 0),
+    producto: r.producto || 'crm',
+    profesionales_incluidos: r.profesionales_incluidos === null || r.profesionales_incluidos === undefined ? null : Number(r.profesionales_incluidos),
+    precio_profesional_extra: Number(r.precio_profesional_extra || 0),
+    prueba_dias: Number(r.prueba_dias || 0),
   }));
   planesAt = Date.now();
   return planesCache;
 }
 
 async function plan(clave) {
-  return (await planes()).find((p) => p.plan === clave) || { plan: clave, nombre: clave, precio_mensual: 0, ia_respuestas_mes: RESPUESTAS_DEFAULT, conversaciones_mes: null, usuarios_incluidos: null, precio_usuario_extra: 0 };
+  return (await planes()).find((p) => p.plan === clave) || {
+    plan: clave, nombre: clave, producto: 'crm', precio_mensual: 0, ia_respuestas_mes: RESPUESTAS_DEFAULT, conversaciones_mes: null, usuarios_incluidos: null,
+    precio_usuario_extra: 0, profesionales_incluidos: null, precio_profesional_extra: 0, prueba_dias: 0,
+  };
 }
 
 async function guardarPlan(clave, cambios) {
@@ -198,8 +207,17 @@ async function guardarPlan(clave, cambios) {
   if (incl !== null && (!Number.isInteger(incl) || incl < 0 || incl > 10000)) throw err('Usuarios incluidos: un número entero (vacío = sin límite)');
   const extra = cambios.precio_usuario_extra === undefined ? actual.precio_usuario_extra : Number(cambios.precio_usuario_extra);
   if (!Number.isFinite(extra) || extra < 0 || extra > 1e9) throw err('Precio por usuario extra inválido');
-  await getControlPool().execute('UPDATE planes SET nombre = ?, precio_mensual = ?, ia_respuestas_mes = ?, conversaciones_mes = ?, usuarios_incluidos = ?, precio_usuario_extra = ? WHERE plan = ?',
-    [nombre, precio, cupo, conv, incl, extra, clave]);
+  const prof = cambios.profesionales_incluidos === undefined ? actual.profesionales_incluidos
+    : (cambios.profesionales_incluidos === null || cambios.profesionales_incluidos === '' ? null : Number(cambios.profesionales_incluidos));
+  if (prof !== null && (!Number.isInteger(prof) || prof < 0 || prof > 10000)) throw err('Profesionales incluidos: un número entero (vacío = sin límite)');
+  const profExtra = cambios.precio_profesional_extra === undefined ? actual.precio_profesional_extra : Number(cambios.precio_profesional_extra);
+  if (!Number.isFinite(profExtra) || profExtra < 0 || profExtra > 1e9) throw err('Precio por profesional extra inválido');
+  const prueba = cambios.prueba_dias === undefined ? actual.prueba_dias : Number(cambios.prueba_dias || 0);
+  if (!Number.isInteger(prueba) || prueba < 0 || prueba > 365) throw err('Días de prueba gratis: un número entero entre 0 y 365');
+  await getControlPool().execute(
+    `UPDATE planes SET nombre = ?, precio_mensual = ?, ia_respuestas_mes = ?, conversaciones_mes = ?, usuarios_incluidos = ?, precio_usuario_extra = ?,
+            profesionales_incluidos = ?, precio_profesional_extra = ?, prueba_dias = ? WHERE plan = ?`,
+    [nombre, precio, cupo, conv, incl, extra, prof, profExtra, prueba, clave]);
   invalidar();
   return plan(clave);
 }

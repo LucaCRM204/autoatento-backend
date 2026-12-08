@@ -56,6 +56,8 @@ const provision = require('../tenancy/provision');
 const casa = require('../services/casa/config');
 const prueba = require('../services/prueba');
 const router = express.Router();
+/** Cuenta solo Atiendex (agenda sin el embudo de ventas del CRM). */
+const esAtiendex = (t) => !!t?.modulos?.agenda && !t?.modulos?.crm_ventas;
 
 // El reparto general (porcentajes, pausas, equipos) está en services/asignacion.js.
 // Si no hay vendedores, el lead lo recibe el dueño: nunca se pierde.
@@ -392,8 +394,9 @@ router.post('/sheets', intakeAuth, async (req, res) => {
 // prompt según el rubro: prompt base ya completado, campos a pedir, etapas,
 // etiquetas y fuentes. El dueño lo edita en Configuración > Prompts.
 // ========================================
-router.get('/bot-config', intakeAuth, (req, res) => {
+router.get('/bot-config', intakeAuth, async (req, res) => {
   const tenant = req.tenant;
+  const cfgCasa = casa.esCasa(tenant) ? await casaBotConfig(tenant).catch(() => null) : null;
   const crm = crmTenant(tenant);
   const empresa = tenant.branding?.nombre || tenant.nombre;
   res.set('Cache-Control', 'no-store');
@@ -417,12 +420,34 @@ router.get('/bot-config', intakeAuth, (req, res) => {
     horario: tenant.config?.bot_horario || (casa.esCasa(tenant) ? casa.HORARIO_DEFAULT : null),
     zona_horaria: tenant.config?.timezone || 'America/Argentina/Buenos_Aires',
     // Solo el número de PymeAtenta: modo ventas / cliente (ver services/casa)
-    ...(casa.esCasa(tenant) ? { casa: casaBotConfig(tenant) } : {}),
+    ...(cfgCasa ? { casa: cfgCasa } : {}),
+    // Atiendex: el bot es recepcionista de turnos (pide el contexto de la agenda en cada mensaje)
+    ...(tenant.modulos?.agenda && !casa.esCasa(tenant) ? { atiendex: { activo: true } } : {}),
   });
 });
 
+/**
+ * Precios de Atiendex tal como están en Superadmin → IA → Planes. Si todavía no tienen precio,
+ * el bot no inventa: dice que el precio lo pasa una persona del equipo.
+ */
+async function preciosAtiendex() {
+  const planes = (await ajustes.planes()).filter((p) => p.producto === 'atiendex');
+  const conPrecio = planes.filter((p) => Number(p.precio_mensual) > 0);
+  const fmt = (n) => `$${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
+  if (!conPrecio.length) return 'Precios de Atiendex: todavía no están publicados; si los pide, una persona del equipo se los pasa (accion "humano").';
+  const prueba = Math.max(0, ...planes.map((p) => Number(p.prueba_dias) || 0));
+  const filas = conPrecio.map((p) => {
+    const n = Number(p.profesionales_incluidos) || 0;
+    const prof = n ? ` (hasta ${n} ${n === 1 ? 'profesional' : 'profesionales'})` : '';
+    const extra = Number(p.precio_profesional_extra) > 0 ? `; profesional extra ${fmt(p.precio_profesional_extra)} por mes` : '';
+    return `- ${p.nombre}${prof}: ${fmt(p.precio_mensual)} por mes${extra}.`;
+  });
+  if (prueba) filas.push(`- Prueba gratis de ${prueba} días.`);
+  return `Precios de Atiendex (abono mensual, con factura):\n${filas.join('\n')}`;
+}
+
 /** Lo que el bot de PymeAtenta necesita para atender: entrenamiento y rubros para la demo en vivo. */
-function casaBotConfig(tenant) {
+async function casaBotConfig(tenant) {
   const cfg = casa.leer(tenant);
   const rubros = require('../rubros');
   const EJEMPLOS = { concesionaria: 'Autos del Oeste', inmobiliaria: 'Inmobiliaria del Centro', consultorio: 'Consultorio Salud Integral', comercio: 'Distribuidora Norte', servicios: 'Estudio Contable Pérez' };
@@ -431,7 +456,15 @@ function casaBotConfig(tenant) {
     const p = rubros.plantilla(r.key) || {};
     return { key: r.key, nombre: r.nombre, descripcion: r.descripcion, empresa, prompt: completar(p.prompt_bot || '', { empresa, item: p.vocabulario?.item || '', pais: 'Argentina' }) };
   });
-  return { activo: true, entrenamiento: cfg.entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos };
+  // Demo de Atiendex: recepcionista de una barbería de ejemplo (para negocios con turnos)
+  const barb = require('../services/agenda/plantillas').de('barberia');
+  demos.push({
+    key: 'turnos', nombre: 'Atiendex (negocio con turnos)', descripcion: 'Recepcionista de turnos 24/7', empresa: 'Barbería Don Nico',
+    prompt: `Sos ${barb.bot}, el recepcionista de WhatsApp de "Barbería Don Nico". Das turnos: preguntás qué servicio quiere (${barb.servicios.map((s) => `${s.nombre} ${s.duracion_min} min`).join(', ')}), con quién (Nico o Fede, o el primero libre) y para cuándo; y ofrecés 2 o 3 horarios concretos libres (día y hora) para que elija uno. Cuando elige, confirmás el turno con día, hora, servicio y profesional, y avisás que el día anterior le llega un recordatorio para confirmar con 1, cambiar con 2 o cancelar con 3. También reprogramás, cancelás y anotás en lista de espera si no hay lugar. Horario: martes a viernes de 10 a 20 y sábados de 10 a 18. Mensajes cortos, de vos.`,
+  });
+  const entrenamiento = { ...cfg.entrenamiento };
+  entrenamiento.atiendex = [entrenamiento.atiendex, await preciosAtiendex().catch(() => '')].filter(Boolean).join('\n');
+  return { activo: true, entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos };
 }
 
 // ========================================
@@ -506,6 +539,11 @@ router.post('/uso-ia', intakeAuth, async (req, res) => {
 router.post('/derivar', intakeAuth, async (req, res) => {
   try {
     const b = req.body || {};
+    // Atiendex sin embudo de ventas: no se crean leads; se pausa la charla y se avisa al dueño
+    if (esAtiendex(req.tenant)) {
+      const r = await require('../services/agenda/derivar').derivar({ telefono: b.telefono, nombre: b.nombre, motivo: b.motivo, ultimo_mensaje: b.ultimo_mensaje });
+      return res.json({ ok: true, lead_id: null, ...r });
+    }
     const r = await derivacion.derivarAHumano({
       telefono: b.telefono, nombre: b.nombre, motivo: b.motivo, contexto: b.contexto, ultimo_mensaje: b.ultimo_mensaje,
     });
@@ -581,7 +619,17 @@ router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req
         .catch((e) => console.warn(`[wa-mensaje] ${req.tenant.slug}: canal ${refCanal}: ${e.message}`));
     }
     const cfgCasa = esCasa ? casa.leer(req.tenant) : null;
-    const estado = await waBot.estadoCharla(b.telefono, { reanudarHoras: esCasa ? cfgCasa.reanudar_horas : 0 });
+    // Atiendex: si alguien del equipo tomó la charla, el bot vuelve solo después de X horas sin mensajes del equipo.
+    // Y si un cliente que había pedido la baja vuelve a escribir, se lo atiende (él inició la charla); el
+    // "no me escribas más" sigue valiendo para los mensajes que manda la agenda por su cuenta ("volvé").
+    let reanudarHoras = esCasa ? cfgCasa.reanudar_horas : 0;
+    if (esAtiendex(req.tenant)) {
+      reanudarHoras = (await require('../services/agenda/config').get('reglas').catch(() => ({}))).reanudar_bot_horas || 0;
+      if (direccion === 'in' && !g.duplicado) {
+        await pool.execute("UPDATE wa_conversations SET baja = 0, vendor_takeover = 0, pausa_motivo = NULL WHERE phone = ? AND baja = 1", [String(b.telefono).replace(/\D/g, '')]);
+      }
+    }
+    const estado = await waBot.estadoCharla(b.telefono, { reanudarHoras });
     if (estado.reanudado) console.log(`[wa-mensaje] ${req.tenant.slug}: el bot volvió a atender un chat pausado (pasaron ${cfgCasa.reanudar_horas} h sin respuesta)`);
     // Número de PymeAtenta: quién escribe (cliente con sus cuentas, prospecto o el dueño)
     const contacto = esCasa && direccion === 'in' && !g.duplicado
@@ -646,11 +694,40 @@ router.post('/casa-turno', requireModulo('whatsapp_bot'), intakeAuth, async (req
   }
 });
 
+// ========================================
+// Atiendex (bot recepcionista). Ver services/agenda/recepcion.js
+//   POST /agenda-contexto { telefono, texto }            -> { manejado, mensajes? , agenda? }
+//   POST /agenda-accion   { telefono, nombre_wa?, datos } -> { mensajes, derivar? }
+// ========================================
+router.post('/agenda-contexto', requireModulo(['agenda']), intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
+    res.json({ ok: true, ...(await require('../services/agenda/recepcion').contexto({ telefono: b.telefono, texto: b.texto || '' })) });
+  } catch (e) {
+    console.error(`[webhooks] agenda-contexto ${req.tenant.slug}:`, e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo leer la agenda' });
+  }
+});
+router.post('/agenda-accion', requireModulo(['agenda']), intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
+    const r = await require('../services/agenda/recepcion').accion({ telefono: b.telefono, nombre_wa: b.nombre_wa || null, datos: b.datos || {} });
+    if (r.accion && r.accion !== 'ninguna') console.log(`[agenda] ${req.tenant.slug}: bot -> ${r.accion}${r.turno_id ? ` (turno #${r.turno_id})` : ''}`);
+    res.json({ ok: true, ...r });
+  } catch (e) {
+    console.error(`[webhooks] agenda-accion ${req.tenant.slug}:`, e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo hacer el cambio en la agenda' });
+  }
+});
+
 router.post('/wa-baja', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
   try {
     const b = req.body || {};
     if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
     const r = await waBot.marcarBaja(b.telefono);
+    if (req.tenant.modulos?.agenda) await require('../services/agenda/clientes').marcarNoVolver(b.telefono).catch(() => {});
     if (r.nuevo) console.log(`[wa-baja] ${req.tenant.slug}: un cliente pidió no recibir más mensajes${r.lead_id ? ` (lead #${r.lead_id})` : ''}`);
     res.json({ ok: true, ...r });
   } catch (e) {

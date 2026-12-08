@@ -237,3 +237,8 @@ CREATE TABLE IF NOT EXISTS ajustes_ipc (
   detalle JSON NULL,                       -- precios antes / después
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Atiendex: conversaciones incluidas por plan (solo la primera vez; después se editan en el panel)
+UPDATE planes SET conversaciones_mes = 300 WHERE plan = 'atx_solo' AND conversaciones_mes IS NULL;
+UPDATE planes SET conversaciones_mes = 800 WHERE plan = 'atx_equipo' AND conversaciones_mes IS NULL;
+UPDATE planes SET conversaciones_mes = 2000 WHERE plan = 'atx_centro' AND conversaciones_mes IS NULL;

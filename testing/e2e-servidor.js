@@ -7,7 +7,8 @@
  *   node testing/e2e-servidor.js
  *
  * Arma un tenant con todos los roles (owner, director, gerente, supervisor, dos
- * vendedores) y algunos leads, una base vacía para probar el alta de un tenant
+ * vendedores) y algunos leads, dos cuentas Atiendex (una con la demo de barbería y otra
+ * recién creada, para el asistente de alta), una base vacía para probar el alta de un tenant
  * desde el panel, un superadmin y el server en un puerto libre. Los emails se
  * escriben en un archivo (MAIL_TRANSPORT=archivo) para que el E2E lea los links.
  *
@@ -60,6 +61,18 @@ async function main() {
   const provision = require('../tenancy/provision');
   for (const t of [casa, wa]) await provision.actualizarTenant(t.id, { config: { wa_bot_url: null } });
 
+  // Atiendex: una cuenta con la demo de barbería cargada (agenda, clientes, métricas) y otra
+  // recién creada (el asistente de alta). Al pasar a producto atiendex se ajustan los módulos.
+  const atx = await E.crearTenant('atx');
+  const atxAlta = await E.crearTenant('atxalta');
+  for (const t of [atx, atxAlta]) await provision.actualizarTenant(t.id, { producto: 'atiendex', plan: 'atx_equipo', config: { wa_bot_url: null } });
+  {
+    const registry = require('../tenancy/registry');
+    const { runWithTenant } = require('../tenancy/context');
+    registry.invalidate();
+    await runWithTenant(await registry.getById(atx.id), () => require('../services/agenda/demo').sembrar('barberia'));
+  }
+
   // Base vacía para el alta de un tenant desde el panel ("usar una base existente")
   const slugAlta = `${E.PREFIJO}alta`;
   const baseAlta = E.schemaDe('alta');
@@ -93,6 +106,7 @@ async function main() {
     COBRANZAS_WA_SLUG: casa.slug,
     PYMEATENTA_BOT_URL: bot.url,
     PYMEATENTA_BOT_SECRET: bot.secreto,
+    AGENDA_JOBS: '0',
   });
 
   // E2E_LOG_SERVER=1: los logs del server salen por stderr (para depurar un E2E)
@@ -131,6 +145,8 @@ async function main() {
     mailArchivo,
     meta: { ...META, graph: graph.url },
     wa: { slug: wa.slug, id: wa.id, bot: bot.url },
+    atx: { slug: atx.slug, id: atx.id },
+    atxAlta: { slug: atxAlta.slug, id: atxAlta.id },
   }));
 }
 

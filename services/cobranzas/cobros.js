@@ -63,6 +63,17 @@ async function usuariosActivos(tenant) {
   }
 }
 
+/** Profesionales activos de la agenda (Atiendex). null si no se pudo contar. */
+async function profesionalesActivos(tenant) {
+  try {
+    const [[r]] = await pools.getPool(tenant).query('SELECT COUNT(*) AS n FROM ag_profesionales WHERE activo = 1');
+    return Number(r.n) || 0;
+  } catch (e) {
+    if (e.code !== 'ER_NO_SUCH_TABLE') console.error(`[cobranzas] profesionales de ${tenant.slug}:`, e.message);
+    return null;
+  }
+}
+
 /** Ítems del abono de `periodo` (sin guardar nada). */
 /** Lo del abono que no necesita la transacción (plan, precio acordado, usuarios activos): se calcula ANTES de tomar la conexión. */
 async function baseAbono(tenant, fact) {
@@ -70,11 +81,15 @@ async function baseAbono(tenant, fact) {
   // Precio acordado del cliente o, si no tiene, el del plan
   const pr = await require('./precios').efectivos(tenant, fact);
   const cuentaUsuarios = plan.usuarios_incluidos !== null && plan.usuarios_incluidos !== undefined;
-  return { plan, pr, activos: cuentaUsuarios ? await usuariosActivos(tenant) : null };
+  const cuentaProfesionales = plan.profesionales_incluidos !== null && plan.profesionales_incluidos !== undefined && plan.precio_profesional_extra > 0;
+  return {
+    plan, pr, activos: cuentaUsuarios ? await usuariosActivos(tenant) : null,
+    profesionales: cuentaProfesionales ? await profesionalesActivos(tenant) : null,
+  };
 }
 
 async function itemsAbono(conn, tenant, fact, periodo, base = null) {
-  const { plan, pr, activos } = base || await baseAbono(tenant, fact);
+  const { plan, pr, activos, profesionales = null } = base || await baseAbono(tenant, fact);
   const precio = pr.abono.valor;
   const precioUsuario = pr.usuario_extra.valor;
   const items = [{ concepto: `Abono ${plan.nombre} ${periodo}`, cantidad: 1, unitario: r2(precio), importe: r2(precio) }];
@@ -82,6 +97,13 @@ async function itemsAbono(conn, tenant, fact, periodo, base = null) {
     const extra = activos === null ? 0 : Math.max(0, activos - plan.usuarios_incluidos);
     if (extra > 0 && precioUsuario > 0) {
       items.push({ concepto: `Usuarios extra (${activos} activos, ${plan.usuarios_incluidos} incluidos)`, cantidad: extra, unitario: r2(precioUsuario), importe: r2(extra * precioUsuario) });
+    }
+  }
+  // Atiendex: profesionales por encima de los que trae el plan (si el plan les pone precio)
+  if (profesionales !== null && plan.profesionales_incluidos !== null && plan.precio_profesional_extra > 0) {
+    const extra = Math.max(0, profesionales - plan.profesionales_incluidos);
+    if (extra > 0) {
+      items.push({ concepto: `Profesionales extra (${profesionales} activos, ${plan.profesionales_incluidos} incluidos)`, cantidad: extra, unitario: r2(plan.precio_profesional_extra), importe: r2(extra * plan.precio_profesional_extra) });
     }
   }
   const bloques = await conversaciones.bloquesSinCobrar(conn, tenant.id, periodo);

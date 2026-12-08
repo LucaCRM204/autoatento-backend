@@ -6,7 +6,7 @@
  * Su configuración va en tenants.config.casa_bot (se edita en Panel → Bot de WhatsApp):
  *   aviso_whatsapp   número al que llegan los avisos para el dueño (vacío = chat "Mensajes para mí")
  *   reanudar_horas   el bot vuelve solo a un chat pausado después de N horas sin respuesta humana (0 = nunca)
- *   entrenamiento    { servicios, precios, pagos, proceso, faq, soporte, tono, extra } (todo editable)
+ *   entrenamiento    { servicios, atiendex, precios, pagos, proceso, faq, soporte, tono, extra } (todo editable)
  *   origenes         { google_ads: [frases], pagina: [frases] } para saber de dónde vino un prospecto
  * El horario de atención es el bot_horario del tenant (el mismo que usa el bot de cualquier cliente).
  */
@@ -25,6 +25,7 @@ const HORARIO_DEFAULT = { dias: [1, 2, 3, 4, 5], desde: '09:00', hasta: '18:00' 
 
 const SECCIONES = {
   servicios: 'Servicios (qué hacemos y plazos)',
+  atiendex: 'Atiendex (recepcionista de turnos 24/7)',
   precios: 'Precios desde',
   pagos: 'Formas de pago, abono y conversaciones incluidas',
   proceso: 'Cómo trabajamos',
@@ -45,6 +46,13 @@ const ENTRENAMIENTO_DEFAULT = {
 - Pack Máquina de ventas: página + bot con IA + CRM conectados. 15 a 20 días (7 días con express, +40%).
 - El CRM con agente de IA ya viene preparado por rubro: concesionarias, inmobiliarias, consultorios, comercios y estudios.
 - Trabajamos con PyMEs de todo el país, todo por videollamada y WhatsApp.`,
+  atiendex: `- Atiendex es "tu recepcionista 24/7": para negocios que trabajan con turnos (barberías, peluquerías, consultorios, odontología, kinesiología, estética, uñas, spa, veterinarias, talleres, canchas, clases).
+- El bot atiende el WhatsApp del negocio las 24 horas: ofrece 2 o 3 horarios concretos libres, reserva, reprograma y cancela, maneja la lista de espera y, si el negocio quiere, cobra una seña con su propio Mercado Pago.
+- Manda recordatorios 24 horas antes (el cliente responde 1 para confirmar, 2 para cambiar o 3 para cancelar) y, opcional, 2 horas antes. Menos ausencias.
+- Agenda por profesional (día y semana), servicios con duración y precio, feriados de Argentina, vacaciones, y métricas: turnos, ausencias, ocupación e ingresos.
+- Si el dueño contesta desde el teléfono, el bot se corre de ese chat. Si el cliente pide hablar con una persona, avisa al dueño.
+- En salud el bot no pide ni guarda datos clínicos.
+- Se arma en unos 15 minutos con el asistente de alta (rubro, servicios, equipo, conectar WhatsApp con un QR y probar). Planes: Solo (1 profesional), Equipo (hasta 5) y Centro (hasta 15).`,
   precios: `Precios "desde", con factura (el valor final depende de lo que necesite el negocio y se pasa cerrado por escrito antes de arrancar):
 - Bot de WhatsApp con IA: desde $290.000 de setup + $120.000 por mes (incluye hasta 300 conversaciones por mes).
 - CRM a medida: desde $390.000 + $160.000 por mes.
@@ -87,7 +95,7 @@ const ORIGENES_DEFAULT = {
   google_ads: ['google'],
   // Mensajes que arma pymeatenta.vercel.app en sus botones y formulario
   pagina: ['quiero info de pymeatenta', 'diagnóstico gratis', 'diagnostico gratis', 'quiero consultar por', 'quiero ver una demo del crm',
-    'me interesa el pack', 'quiero cotizar un software a medida', 'quiero aprovechar el', 'quiero más información', 'mandame esta cuenta'],
+    'me interesa el pack', 'atiendex', 'quiero cotizar un software a medida', 'quiero aprovechar el', 'quiero más información', 'mandame esta cuenta'],
 };
 
 function leer(t = currentTenant()) {

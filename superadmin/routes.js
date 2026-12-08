@@ -93,6 +93,7 @@ function vistaTenant(row) {
     nombre: row.nombre,
     estado: row.estado,
     plan: row.plan,
+    producto: row.producto || 'crm',
     dominios: parseJSON(row.dominios, []),
     url: subdominios.urlDeSlug(row.slug),
     rubro: rubros.configCrm(config).rubro,
@@ -140,6 +141,8 @@ router.get('/config', (_req, res) => res.json({
   rubros: rubros.listaRubros(),
   rubro_default: rubros.RUBRO_DEFAULT,
   planes: provision.PLANES,
+  productos: provision.PRODUCTOS,
+  rubros_agenda: require('../services/agenda/plantillas').lista(),
   modulos_por_rubro: Object.fromEntries(Object.keys(rubros.RUBROS).map((r) => [r, rubros.modulosRubro(r)])),
 }));
 
@@ -170,6 +173,7 @@ router.post('/tenants', h(async (req, res) => {
     slug: String(b.slug || '').trim().toLowerCase(),
     nombre: b.nombre,
     plan: b.plan,
+    producto: b.producto || undefined,
     rubro: b.rubro || b.config?.rubro || null,
     dominios: b.dominios || [],
     modulos: b.modulos || {},
@@ -187,11 +191,22 @@ router.post('/tenants', h(async (req, res) => {
       .then((x) => require('../services/cuentas').paraPanel(x))
       .catch((e) => ({ enviada: false, error: e.message }));
   }
+  // Atiendex: plantilla del rubro (servicios típicos) y prueba gratis del plan
+  const nuevo = await tenantVivo(r.id);
+  let prueba = null;
+  if (nuevo.producto === 'atiendex') {
+    await runWithTenant(nuevo, () => require('../services/agenda/alta').inicial(b.rubro_agenda || null))
+      .catch((e) => console.error(`[superadmin] plantilla de agenda de ${r.slug}:`, e.message));
+  }
+  if (b.prueba_gratis !== false) {
+    prueba = await require('../services/cobranzas/pruebaGratis').iniciar(nuevo, { dias: b.prueba_dias })
+      .catch((e) => { console.error(`[superadmin] prueba gratis de ${r.slug}:`, e.message); return null; });
+  }
   await auditar(req, 'crear_tenant', r.id, {
-    slug: r.slug, rubro: b.rubro || b.config?.rubro || null, base_existente: !!b.db_url, schema_creado: r.schemaCreado,
+    slug: r.slug, producto: nuevo.producto, prueba_gratis: prueba, rubro: b.rubro || b.config?.rubro || null, base_existente: !!b.db_url, schema_creado: r.schemaCreado,
     migraciones: r.migraciones.aplicadas, owner: owner?.email || null, invitacion: !!invitacion,
   });
-  res.status(201).json({ ok: true, ...r, invitacion, tenant: vistaTenant(await filaTenant(r.id)) });
+  res.status(201).json({ ok: true, ...r, invitacion, prueba_gratis: prueba, tenant: vistaTenant(await filaTenant(r.id)) });
 }));
 
 router.get('/tenants/:id', h(async (req, res) => {
@@ -203,7 +218,7 @@ router.patch('/tenants/:id', h(async (req, res) => {
   const b = req.body || {};
   if ('estado' in b) return res.status(400).json({ ok: false, error: 'El estado se cambia con /suspender, /reactivar o /baja' });
   const tocados = await provision.actualizarTenant(row.id, {
-    nombre: b.nombre, plan: b.plan, dominios: b.dominios, modulos: b.modulos,
+    nombre: b.nombre, plan: b.plan, producto: b.producto, dominios: b.dominios, modulos: b.modulos,
     branding: b.branding, config: b.config, dbUrl: b.db_url,
   });
   if (tocados.length) await auditar(req, 'editar_tenant', row.id, { slug: row.slug, campos: tocados });

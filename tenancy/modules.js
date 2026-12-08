@@ -15,6 +15,10 @@ const MODULOS = {
   multi_marca: { default: false, nombre: 'Multi marca' },
   motos: { default: false, nombre: 'Motos' },
   scoring: { default: false, nombre: 'Scoring de leads' },
+  // Atiendex: agenda de turnos + bot recepcionista. crm_ventas = embudo de ventas (leads, metas,
+  // equipo...): un tenant solo Atiendex lo tiene apagado y ve únicamente lo suyo.
+  agenda: { default: false, nombre: 'Agenda de turnos (Atiendex)' },
+  crm_ventas: { default: true, nombre: 'Embudo de ventas del CRM' },
 };
 
 /** Devuelve todos los módulos con valor booleano (defaults + lo guardado). */

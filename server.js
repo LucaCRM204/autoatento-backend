@@ -83,6 +83,7 @@ app.get('/api/health', (_req, res) => res.json({ ok: true, ts: new Date().toISOS
 app.use('/api/public/leads', require('./routes/publicLeads')); // formulario web, sin login
 app.use('/api/meta', require('./routes/metaWebhook')); // formularios de Meta (Lead Ads), firmado por Meta
 app.use('/api/errores', require('./routes/errores')); // errores del front (sin login)
+app.use('/api/public/agenda', require('./routes/agendaPublica')); // Atiendex: OAuth de Mercado Pago / Google y avisos de pago de señas
 app.use('/api/public', publicTenantRouter);
 app.use('/api/pagos', require('./routes/pagos')); // notificaciones de Mercado Pago (firmadas, sin login)
 
@@ -110,6 +111,9 @@ app.use('/api/auth', authRouter);
 // Middleware: avisa en tiempo real los cambios de leads, solo a quienes pueden
 // ver cada lead (services/acceso.js). Va después de responder.
 const acceso = require('./services/acceso');
+// Embudo de ventas (leads, metas, ranking, cotizaciones...): no lo ven las cuentas solo-Atiendex
+const ventas = requireModulo('crm_ventas');
+for (const r of ['/api/leads', '/api/distribution', '/api/cotizaciones', '/api/notas', '/api/recordatorios', '/api/metas', '/api/ranking']) app.use(r, ventas);
 app.use('/api/leads', (req, res, next) => {
   if (req.method === 'GET') return next();
   const originalJson = res.json.bind(res);
@@ -167,6 +171,8 @@ app.use('/api/whatsapp', requireModulo('chat_whatsapp'), whatsappRouter);
 // Conectar el WhatsApp de la cuenta desde el CRM (por rol, sin contraseña aparte) y link de vinculación
 app.use('/api/whatsapp-conexion', requireModulo('whatsapp_bot'), authenticateToken, require('./routes/whatsappConexion'));
 app.use('/api/vincular', requireModulo('whatsapp_bot'), require('./routes/vincular'));
+// Atiendex: agenda de turnos, clientes, mensajes, métricas y alta
+app.use('/api/agenda', requireModulo('agenda'), authenticateToken, require('./routes/agenda'));
 
 // Agente IA: bandeja/aprobaciones en /api/agent y servidor MCP en /api/mcp
 // (externos: /api/t/<slug>/mcp)
@@ -222,6 +228,14 @@ everyTenant('reset-mensual', 60 * MIN, async (t) => {
     throw e;
   }
 });
+
+// Atiendex: mensajes escalonados de la agenda (cada minuto) y recordatorios, señas vencidas,
+// lista de espera y "volvé" (cada 5 minutos). Solo las cuentas con el módulo agenda.
+if (process.env.NODE_ENV !== 'test' && process.env.AGENDA_JOBS !== '0') {
+  const conAgenda = (t) => !!t.modulos?.agenda;
+  everyTenant('agenda-cola', MIN, () => require('./services/agenda/cola').procesar(), { filter: conAgenda, concurrency: 4, firstRunMs: 45 * 1000 });
+  everyTenant('agenda-ciclo', 5 * MIN, () => require('./services/agenda/recordatorios').ciclo(), { filter: conAgenda, firstRunMs: 60 * 1000 });
+}
 
 // Uso mensual por tenant (usuarios activos y leads) para facturar: cada hora
 require('./superadmin/uso').startUsoJob();

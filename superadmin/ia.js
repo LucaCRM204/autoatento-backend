@@ -6,7 +6,8 @@
  *
  *   GET   /ia                         planes, ajustes globales, gasto global del mes,
  *                                     costo promedio real por respuesta, avisos nuevos
- *   PUT   /ia/planes/:plan            { nombre?, precio_mensual?, ia_respuestas_mes?, usuarios_incluidos?, precio_usuario_extra? }
+ *   PUT   /ia/planes/:plan            { nombre?, precio_mensual?, ia_respuestas_mes?, conversaciones_mes?, usuarios_incluidos?, precio_usuario_extra?,
+ *                                       profesionales_incluidos?, precio_profesional_extra?, prueba_dias? }
  *   PUT   /ia/ajustes                 { ia_tope_global_usd?, ia_mensaje_derivacion?, ia_paquetes?, moneda?, cotizacion_usd? }
  *   GET   /ia/reporte?mes=YYYY-MM     consumo y costo por tenant contra lo que paga
  *   GET   /tenants/:id/ia             estado de la IA del tenant (con costo), paquetes del mes, prompts

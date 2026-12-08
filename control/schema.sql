@@ -201,3 +201,49 @@ CREATE TABLE IF NOT EXISTS errores (
   INDEX idx_errores_tenant (tenant_id, created_at),
   INDEX idx_errores_resuelto (resuelto, ultimo_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================
+-- Atiendex (producto para negocios con turnos) — 2026-12
+-- tenants.producto: qué contrató el cliente (crm, bot, pack o atiendex). Define qué ve en la app.
+-- tenants.plan suma los planes de Atiendex (atx_solo, atx_equipo, atx_centro).
+-- planes.producto / profesionales_incluidos / precio_profesional_extra / prueba_dias.
+-- Para volver atrás: ALTER TABLE tenants DROP COLUMN producto;
+--   ALTER TABLE planes DROP COLUMN producto, DROP COLUMN profesionales_incluidos, DROP COLUMN precio_profesional_extra, DROP COLUMN prueba_dias;
+--   DELETE FROM planes WHERE plan LIKE 'atx\_%';  (y el ENUM de tenants.plan vuelve a la lista anterior)
+-- ============================================
+SET @tipo := (SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenants' AND COLUMN_NAME = 'plan');
+SET @sql := IF(@tipo NOT LIKE '%atx_centro%',
+  "ALTER TABLE tenants MODIFY COLUMN plan ENUM('esencial','pro','arm','bot','crm','pack','atx_solo','atx_equipo','atx_centro') NOT NULL DEFAULT 'esencial'",
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'tenants' AND COLUMN_NAME = 'producto');
+SET @sql := IF(@c = 0,
+  "ALTER TABLE tenants ADD COLUMN producto ENUM('crm','bot','pack','atiendex') NOT NULL DEFAULT 'crm' AFTER plan",
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+-- La primera vez: el producto sale del plan que ya tenían (bot y pack; el resto, CRM)
+SET @sql := IF(@c = 0, "UPDATE tenants SET producto = IF(plan IN ('bot','pack'), plan, 'crm')", 'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'planes' AND COLUMN_NAME = 'profesionales_incluidos');
+SET @sql := IF(@c = 0,
+  "ALTER TABLE planes ADD COLUMN producto VARCHAR(20) NOT NULL DEFAULT 'crm' AFTER nombre, ADD COLUMN profesionales_incluidos INT NULL, ADD COLUMN precio_profesional_extra DECIMAL(14,2) NOT NULL DEFAULT 0, ADD COLUMN prueba_dias INT NOT NULL DEFAULT 0",
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+UPDATE planes SET producto = 'bot' WHERE plan = 'bot' AND producto = 'crm';
+UPDATE planes SET producto = 'pack' WHERE plan = 'pack' AND producto = 'crm';
+-- Planes de Atiendex: precio 0 hasta que PymeAtenta los defina en el panel (Planes)
+INSERT IGNORE INTO planes (plan, nombre, producto, precio_mensual, ia_respuestas_mes, usuarios_incluidos, precio_usuario_extra, profesionales_incluidos, precio_profesional_extra, prueba_dias) VALUES
+  ('atx_solo', 'Atiendex Solo', 'atiendex', 0, 300, 2, 0, 1, 0, 14),
+  ('atx_equipo', 'Atiendex Equipo', 'atiendex', 0, 800, 5, 0, 5, 0, 14),
+  ('atx_centro', 'Atiendex Centro', 'atiendex', 0, 2000, 15, 0, 15, 0, 14);

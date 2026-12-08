@@ -23,9 +23,21 @@ const { problemaSlug, esDeBaseDomain } = require('./subdominios');
 const rubros = require('../rubros');
 
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,59}$/;
-const PLANES = ['bot', 'crm', 'pack', 'esencial', 'pro', 'arm'];
+const PLANES = ['bot', 'crm', 'pack', 'atx_solo', 'atx_equipo', 'atx_centro', 'esencial', 'pro', 'arm'];
+/** Productos que se venden: define qué ve el cliente en la app. */
+const PRODUCTOS = ['crm', 'bot', 'pack', 'atiendex'];
+/** Atiendex: agenda + bot recepcionista, sin el embudo de ventas del CRM (salvo que lo contrate aparte). */
+const MODULOS_ATIENDEX = {
+  agenda: true, crm_ventas: false, whatsapp_bot: true, chat_whatsapp: true,
+  agente_ia: false, presupuestos: false, metas: false, ranking: false, analytics: false, asignar_tareas: false, scoring: false,
+};
 /** Módulos que prende o apaga cada plan al crear el tenant (lo demás, según el rubro). */
-const MODULOS_PLAN = { bot: { whatsapp_bot: true, chat_whatsapp: true }, crm: { whatsapp_bot: false }, pack: { whatsapp_bot: true, chat_whatsapp: true } };
+const MODULOS_PLAN = {
+  bot: { whatsapp_bot: true, chat_whatsapp: true }, crm: { whatsapp_bot: false }, pack: { whatsapp_bot: true, chat_whatsapp: true },
+  atx_solo: MODULOS_ATIENDEX, atx_equipo: MODULOS_ATIENDEX, atx_centro: MODULOS_ATIENDEX,
+};
+/** Producto que corresponde a un plan (si no se dice otro). */
+const productoDePlan = (plan) => (String(plan || '').startsWith('atx_') ? 'atiendex' : ['bot', 'pack'].includes(plan) ? plan : 'crm');
 const ESTADOS = ['activo', 'suspendido', 'baja'];
 const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 
@@ -336,12 +348,14 @@ async function registerTenant(t) {
   if (!t.dbUrl) fail('Falta la connection string del tenant');
   const plan = t.plan || 'esencial';
   if (!PLANES.includes(plan)) fail(`Plan inválido (${PLANES.join(', ')})`);
+  const producto = t.producto || productoDePlan(plan);
+  if (!PRODUCTOS.includes(producto)) fail(`Producto inválido (${PRODUCTOS.join(', ')})`);
   const dominios = normalizarDominios(t.dominios || []);
   await verificarDominiosLibres(dominios);
   const [r] = await getControlPool().execute(
-    `INSERT INTO tenants (slug, nombre, estado, plan, db_url_cifrada, dominios, modulos, branding, config)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [t.slug, t.nombre, t.estado || 'activo', plan, encrypt(t.dbUrl),
+    `INSERT INTO tenants (slug, nombre, estado, plan, producto, db_url_cifrada, dominios, modulos, branding, config)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [t.slug, t.nombre, t.estado || 'activo', plan, producto, encrypt(t.dbUrl),
       JSON.stringify(dominios), JSON.stringify(normalizarModulos(t.modulos || {})),
       JSON.stringify(normalizarBranding(t.branding || {})), JSON.stringify(mergeConfig({}, t.config || {}))]);
   invalidate();
@@ -364,6 +378,11 @@ async function slugOcupado(slug) {
  */
 async function crearTenant(opts) {
   validarSlugNuevo(opts.slug);
+  if (opts.producto !== undefined && opts.producto !== null && !PRODUCTOS.includes(opts.producto)) fail(`Producto inválido (${PRODUCTOS.join(', ')})`);
+  // Atiendex: módulos propios (agenda y bot, sin embudo de ventas) aunque el plan sea otro
+  if ((opts.producto || productoDePlan(opts.plan)) === 'atiendex') {
+    opts = { ...opts, producto: 'atiendex', modulos: { ...MODULOS_ATIENDEX, ...(opts.modulos || {}) } };
+  }
   // Rubro: carga la plantilla (etapas, campos, etiquetas, prompts) y apaga
   // los módulos que no le corresponden, salvo que vengan explícitos.
   const rubro = opts.rubro || opts.config?.rubro;
@@ -443,6 +462,14 @@ async function actualizarTenant(id, cambios = {}) {
     if (!PLANES.includes(cambios.plan)) fail(`Plan inválido (${PLANES.join(', ')})`);
     set('plan', cambios.plan);
   }
+  if (cambios.producto !== undefined && cambios.producto !== row.producto) {
+    if (!PRODUCTOS.includes(cambios.producto)) fail(`Producto inválido (${PRODUCTOS.join(', ')})`);
+    set('producto', cambios.producto);
+    // Pasar a Atiendex prende la agenda; salir de Atiendex vuelve a mostrar el CRM
+    if (cambios.modulos === undefined) {
+      cambios = { ...cambios, modulos: cambios.producto === 'atiendex' ? MODULOS_ATIENDEX : { crm_ventas: true } };
+    }
+  }
   if (cambios.estado !== undefined) {
     if (!ESTADOS.includes(cambios.estado)) fail(`Estado inválido (${ESTADOS.join(', ')})`);
     set('estado', cambios.estado);
@@ -480,5 +507,5 @@ async function actualizarTenant(id, cambios = {}) {
 module.exports = {
   crearTenant, actualizarTenant, registerTenant, ensureOwner, testConnection,
   createTenantSchema, dropTenantSchema, schemaTableCount, runSqlFile, mergeConfig,
-  validarSlug, validarSlugNuevo, schemaName, quoteId, maskDbUrl, PLANES, MODULOS_PLAN, ESTADOS, CONFIG_KEYS, BRANDING_KEYS,
+  validarSlug, validarSlugNuevo, schemaName, quoteId, maskDbUrl, PLANES, PRODUCTOS, MODULOS_PLAN, MODULOS_ATIENDEX, productoDePlan, ESTADOS, CONFIG_KEYS, BRANDING_KEYS,
 };
