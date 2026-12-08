@@ -993,8 +993,8 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.equal((await plan({ precio_mensual: 45000, prueba_dias: 14 })).status, 200);
     try {
       const r2 = await api().get(`/api/t/${CASA.slug}/webhooks/bot-config`).set('x-api-key', CASA.keys['whatsapp-bot']);
-      assert.match(r2.body.casa.entrenamiento.atiendex, /\$45\.000 por mes/);
-      assert.match(r2.body.casa.entrenamiento.atiendex, /Prueba gratis de 14 días/);
+      assert.match(r2.body.casa.entrenamiento.atiendex, /Atiendex Solo \(1 profesional\): \$45\.000 \+ IVA por mes/);
+      assert.match(r2.body.casa.entrenamiento.atiendex, /Sin costo de setup y con 14 días gratis/);
     } finally {
       await plan({ precio_mensual: 0, prueba_dias: 14 });
     }
