@@ -7,7 +7,10 @@
  *            directo, resumen, rubro, temperatura) y avisa si está caliente; demo en vivo.
  *   cliente: "ya pagué" (verifica en Mercado Pago), link de pago, link de débito, soporte,
  *            reclamos y pedidos de cambio (tarea en el CRM + aviso).
- *   los dos: pedir una persona (pausa el chat + aviso) y spam (respuesta corta y pausa).
+ *   los dos: pedir una persona (pausa el chat + aviso).
+ * Todo prospecto que escribe queda como lead (aunque solo diga "Hola"). Spam lo confirma
+ * services/casa/spam.js (no alcanza con que lo diga la IA): si lo es, el lead pasa a "Dato inválido",
+ * se pausa el chat y queda el aviso en Alertas; si no, el bot da la bienvenida o reencauza.
  * Nunca da datos de una cuenta a un teléfono que no está registrado en ella: las cuentas
  * salen de contacto.identificar(), no de lo que diga la IA.
  */
@@ -21,6 +24,7 @@ const { crmTenant } = require('../../tenancy/settings');
 const casa = require('./config');
 const contacto = require('./contacto');
 const avisos = require('./avisos');
+const spamSrv = require('./spam');
 
 const ACCIONES = ['ninguna', 'ya_pague', 'link_pago', 'link_debito', 'soporte', 'cambio', 'reclamo', 'humano', 'llamada'];
 const TEMPERATURAS = ['caliente', 'tibio', 'frio'];
@@ -352,11 +356,14 @@ async function procesar(b) {
     out.acciones.push(`pausa:${motivo}`);
   };
 
-  // Spam / contenido raro: ya respondió corto; no insiste (pausa, vuelve solo después de reanudar_horas)
-  if (d.spam && modo === 'ventas') {
-    await pausar('spam');
-    await guardarDatosChat(tel, { modo });
-    return out;
+  // La IA dijo spam: se confirma con reglas fijas (un "Hola" o un audio nunca es spam)
+  let spam = null;
+  if (d.spam && modo === 'ventas' && !d.demo) {
+    const [rows] = await pool.execute("SELECT message FROM wa_messages WHERE phone = ? AND direction = 'in' ORDER BY id DESC LIMIT 10", [tel]);
+    spam = spamSrv.evaluar({ ultimo: txt(b.ultimo, 2000), textos: rows.map((r) => r.message).filter(Boolean), fueraDeTemaPrevios: Number(data.fuera_de_tema) || 0 });
+    data.fuera_de_tema = spam.fuera_de_tema;
+    out.spam = spam.spam;
+    out.respuesta_spam = spam.respuesta;
   }
 
   // Demo en vivo (solo prospectos)
@@ -368,11 +375,22 @@ async function procesar(b) {
   }
 
   if (modo === 'ventas') {
-    const util = txt(d.rubro) || txt(d.necesidad) || txt(d.negocio) || txt(d.nombre) || TEMPERATURAS.includes(d.temperatura) || ['llamada', 'humano'].includes(accion);
-    if (util) {
-      const { lead, creado } = await leadVentas(tel, d, { nombreWa, prueba, cfg, data });
-      out.lead_id = lead.id;
-      out.acciones.push(creado ? 'lead:creado' : 'lead:actualizado');
+    // Ningún número nuevo se pierde: el lead se crea desde el primer mensaje (con la charla completa)
+    const { lead, creado } = await leadVentas(tel, spam?.spam ? {} : d, { nombreWa, prueba, cfg, data });
+    out.lead_id = lead.id;
+    out.acciones.push(creado ? 'lead:creado' : 'lead:actualizado');
+    if (spam?.spam) {
+      await marcarInvalido(lead, `Spam: ${spam.motivo}`);
+      out.acciones.push('lead:dato_invalido');
+      await pausar('spam');
+      await avisar('spam', { nombre: lead.nombre.replace(/^\[Prueba\] /, ''), sinWhatsApp: true, detalle: [
+        `Motivo: ${spam.motivo}.`, `Último mensaje: "${txt(b.ultimo, 300)}"`,
+        'El lead quedó en "Dato inválido" y el bot pausado en ese chat. Si no era spam, pasalo a Nuevo y reactivá el bot.',
+      ].join('\n') });
+      await guardarDatosChat(tel, { modo, fuera_de_tema: data.fuera_de_tema, ...(data.origen ? { origen: data.origen } : {}) });
+      return out;
+    }
+    {
       const caliente = d.temperatura === 'caliente' || accion === 'llamada';
       if (caliente && data.aviso_caliente !== lead.id) {
         data.aviso_caliente = lead.id;
@@ -417,8 +435,21 @@ async function procesar(b) {
     await avisar('humano', { cuenta: cuentaTxt, detalle: [txt(d.detalle, 600) || null, `El bot quedó pausado en ese chat${cfg.reanudar_horas ? ` (vuelve solo en ${cfg.reanudar_horas} h si nadie contesta)` : ''}. Se reactiva desde Panel → Bot de WhatsApp.`].filter(Boolean).join('\n') });
   }
 
-  await guardarDatosChat(tel, { modo, ...(data.origen ? { origen: data.origen } : {}), ...(data.aviso_caliente ? { aviso_caliente: data.aviso_caliente } : {}) });
+  await guardarDatosChat(tel, { modo, ...(data.origen ? { origen: data.origen } : {}), ...(data.aviso_caliente ? { aviso_caliente: data.aviso_caliente } : {}), ...(data.fuera_de_tema !== undefined ? { fuera_de_tema: data.fuera_de_tema } : {}) });
   return out;
 }
 
-module.exports = { procesar, detectarOrigen, registrarRef, notasConResumen, ACCIONES };
+/** Pasa el lead a "Dato inválido" (si la etapa existe y el lead no avanzó), con historial. */
+async function marcarInvalido(lead, motivo) {
+  const etapas = (crmTenant().etapas || []).map((e) => e.key);
+  const destino = etapas.includes('numero_invalido') ? 'numero_invalido' : null;
+  if (!destino || lead.estado === destino || !['nuevo', null, ''].includes(lead.estado ?? null)) return false;
+  await pool.execute('UPDATE leads SET estado = ? WHERE id = ?', [destino, lead.id]);
+  await pool.execute('INSERT INTO lead_history (lead_id, action, field_name, old_value, new_value, user_id, user_name) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [lead.id, 'update', 'estado', lead.estado ?? null, destino, null, `Bot de WhatsApp (${motivo})`.slice(0, 100)]).catch(() => {});
+  const [[nuevo]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [lead.id]);
+  acceso.emitLead('lead:updated', nuevo, { antes: lead });
+  return true;
+}
+
+module.exports = { procesar, detectarOrigen, registrarRef, notasConResumen, leadVentas, ACCIONES };

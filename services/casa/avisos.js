@@ -22,6 +22,7 @@ const TIPOS = {
   reclamo: { emoji: '⚠️', titulo: 'Reclamo', nivel: 'alerta' },
   cambio: { emoji: '✏️', titulo: 'Pedido de cambio', nivel: 'info' },
   pago: { emoji: '💸', titulo: 'Dice que pagó', nivel: 'info' },
+  spam: { emoji: '🚫', titulo: 'Marcado como spam', nivel: 'info' },
 };
 const CLAVE_COLA = 'casa_avisos';
 const MAX_COLA = 50;
@@ -57,7 +58,7 @@ async function guardarCola(lista) {
 }
 
 /**
- * @param {{ tipo: keyof TIPOS, telefono: string, nombre?: string, cuenta?: string, resumen?: string, detalle?: string, prueba?: boolean }} a
+ * @param {{ tipo: keyof TIPOS, telefono: string, nombre?: string, cuenta?: string, resumen?: string, detalle?: string, prueba?: boolean, sinWhatsApp?: boolean }} a
  * @returns {Promise<{ panel: boolean, whatsapp: 'enviado'|'en_cola'|'no_enviado'|'prueba', destino: string, texto: string }>}
  */
 async function avisar(a) {
@@ -84,6 +85,8 @@ async function avisar(a) {
     r.panel = true;
   } catch (e) { console.error('[casa] aviso al panel:', e.message); }
   await avisosSrv.avisarDuenos(t, { tipo: `bot_${a.tipo}`, titulo: `${info.emoji} ${info.titulo}`, mensaje: lineas.slice(1).join(' · ') }).catch((e) => console.error('[casa] aviso en el CRM:', e.message));
+  // Algunos avisos van solo al panel y a Alertas del CRM (spam: no hace falta el WhatsApp)
+  if (a.sinWhatsApp) return { ...r, whatsapp: 'no_enviado' };
 
   // WhatsApp: ya, o en cola hasta que abra
   const h = estadoHorario(cfg.horario, t.config?.timezone || 'America/Argentina/Buenos_Aires');

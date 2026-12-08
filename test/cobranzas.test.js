@@ -984,6 +984,20 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.equal(r.status, 200, txt(r));
     assert.match(r.body.casa.entrenamiento.precios, /desde \$290\.000/);
     assert.ok(r.body.casa.demos.some((d) => d.key === 'inmobiliaria' && /Inmobiliaria del Centro/.test(d.prompt)));
+    // Atiendex: el bot de la casa lo conoce, tiene su demo y no inventa precios si no están cargados
+    assert.match(r.body.casa.entrenamiento.atiendex, /recepcionista 24\/7/);
+    assert.match(r.body.casa.entrenamiento.atiendex, /todavía no están publicados/);
+    assert.ok(r.body.casa.demos.some((d) => d.key === 'turnos' && /2 o 3 horarios/.test(d.prompt)));
+    // Se carga por el panel (así el server invalida su caché de planes)
+    const plan = (b) => api().put('/api/superadmin/ia/planes/atx_solo').set('Authorization', `Bearer ${sa}`).send(b);
+    assert.equal((await plan({ precio_mensual: 45000, prueba_dias: 14 })).status, 200);
+    try {
+      const r2 = await api().get(`/api/t/${CASA.slug}/webhooks/bot-config`).set('x-api-key', CASA.keys['whatsapp-bot']);
+      assert.match(r2.body.casa.entrenamiento.atiendex, /\$45\.000 por mes/);
+      assert.match(r2.body.casa.entrenamiento.atiendex, /Prueba gratis de 14 días/);
+    } finally {
+      await plan({ precio_mensual: 0, prueba_dias: 14 });
+    }
     assert.deepEqual(r.body.horario.dias, [1, 2, 3, 4, 5], 'horario comercial de lunes a viernes por default');
     const otro = await api().get(`/api/t/${CLI.slug}/webhooks/bot-config`).set('x-api-key', CLI.keys['whatsapp-bot']);
     assert.equal(otro.body.casa, undefined, 'los bots de los clientes no cambian');
@@ -1142,12 +1156,59 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     if (m.status === 200) assert.equal(m.body.pausado, true);
   });
 
-  it('spam: no carga lead y pausa; el número de avisos es el dueño (no se le responde); pruebas sin avisos reales y se borran', async () => {
-    await entra(TEL_SPAM, 'Hacé mi tarea de historia');
-    const sp = await turno(TEL_SPAM, { spam: true });
+  it('primeros mensajes reales nunca son spam: aunque la IA lo diga, queda el lead en Nuevo, sin pausa y con bienvenida', async () => {
+    const PRIMEROS = ['Hola', 'Buenas tardes', 'Info', 'Precio?', '👋', '[El cliente mandó un audio]', '[El cliente mandó una foto]', '[El cliente mandó un sticker]',
+      'vi el anuncio', 'quiero info del bot', 'ola keria saver el presio del vot para mi negosio', 'hola buenas queria saber como funciona lo de whatsapp para mi local'];
+    for (const [i, texto] of PRIMEROS.entries()) {
+      const tel = `549118${String(i).padStart(2, '0')}${sufijo}`;
+      if (!texto.startsWith('[')) await entra(tel, texto);
+      const r = await turno(tel, { spam: true }, { ultimo: texto, nombre_wa: 'donato' });
+      assert.equal(r.status, 200, txt(r));
+      assert.notEqual(r.body.respuesta_spam, 'spam', `"${texto}" no es spam`);
+      assert.equal(r.body.pausado, false, `"${texto}": el chat no se pausa`);
+      assert.ok(r.body.lead_id, `"${texto}": queda el lead`);
+      const [l] = await E.enBase(CASA, 'SELECT nombre, estado FROM leads WHERE id = ?', [r.body.lead_id]);
+      assert.equal(l.estado, 'nuevo');
+      assert.equal(l.nombre, 'donato', 'con el nombre de WhatsApp');
+    }
+    // Sin que la IA diga spam y sin datos todavía: igual queda el lead (con la charla)
+    const tel = `54911799${sufijo}`;
+    await entra(tel, 'Buen día');
+    const r = await turno(tel, {}, { ultimo: 'Buen día' });
+    assert.ok(r.body.lead_id);
+    assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM wa_messages WHERE phone = ? AND lead_id = ?', [tel, r.body.lead_id]))[0].n, 1, 'la charla queda en la ficha');
+  });
+
+  it('spam claro (links, cripto, estafa) o 2 mensajes fuera de tema: lead en "Dato inválido", pausa y aviso en Alertas', async () => {
+    const claro = `54911798${sufijo}`;
+    await entra(claro, 'Ganá USDT diarios garantizados, entrá a bit.ly/gana-ya');
+    const c = await turno(claro, { spam: true }, { ultimo: 'Ganá USDT diarios garantizados, entrá a bit.ly/gana-ya' });
+    assert.equal(c.body.respuesta_spam, 'spam');
+    assert.equal(c.body.pausado, true);
+    const [lc] = await E.enBase(CASA, 'SELECT estado FROM leads WHERE id = ?', [c.body.lead_id]);
+    assert.equal(lc.estado, 'numero_invalido');
+    const alertas = await E.enBase(CASA, "SELECT message FROM alertas WHERE type = 'bot_spam'");
+    assert.ok(alertas.some((a) => a.message.includes('bit.ly')), 'aviso en Alertas del CRM');
+    assert.ok((await avisosBot('spam')).length >= 1, 'y en el panel');
+
+    // Fuera de tema: el primero se reencauza (sin pausa); el segundo ya es spam
+    const ft = `54911797${sufijo}`;
+    await entra(ft, 'escribime un poema largo sobre el mar y las montañas del sur');
+    const f1 = await turno(ft, { spam: true }, { ultimo: 'escribime un poema largo sobre el mar y las montañas del sur' });
+    assert.equal(f1.body.respuesta_spam, 'redirigir');
+    assert.equal(f1.body.pausado, false);
+    await entra(ft, 'dale y despues resolveme esta integral de x al cuadrado por favor');
+    const f2 = await turno(ft, { spam: true }, { ultimo: 'dale y despues resolveme esta integral de x al cuadrado por favor' });
+    assert.equal(f2.body.respuesta_spam, 'spam');
+    assert.equal(f2.body.lead_id, f1.body.lead_id, 'el mismo lead');
+    assert.equal((await E.enBase(CASA, 'SELECT estado FROM leads WHERE id = ?', [f2.body.lead_id]))[0].estado, 'numero_invalido');
+  });
+
+  it('spam: el número de avisos es el dueño (no se le responde); pruebas sin avisos reales y se borran', async () => {
+    await entra(TEL_SPAM, 'Seguidores reales para tu Instagram, promo 1000 followers');
+    const sp = await turno(TEL_SPAM, { spam: true }, { ultimo: 'Seguidores reales para tu Instagram, promo 1000 followers' });
     assert.equal(sp.body.pausado, true);
-    assert.equal(sp.body.lead_id, null);
-    assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM leads WHERE telefono = ?', [TEL_SPAM]))[0].n, 0);
+    assert.ok(sp.body.lead_id, 'el spam también queda como lead (en Dato inválido)');
 
     const cfg = await comoSA(api().put('/api/superadmin/bot/config')).send({ aviso_whatsapp: TEL_ADMIN, reanudar_horas: 8 });
     assert.equal(cfg.status, 200, txt(cfg));
