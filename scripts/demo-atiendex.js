@@ -46,6 +46,9 @@ async function una(rubro) {
     console.log(`➕ ${slug}: cuenta creada`);
   }
   if (t.producto !== 'atiendex' || !t.modulos?.agenda) throw new Error(`"${slug}" existe pero no es una cuenta Atiendex: no la toco`);
+  // Las demos nunca se facturan
+  await require('../tenancy/control').getControlPool().query(
+    'INSERT INTO facturacion_clientes (tenant_id, no_facturar) VALUES (?, 1) ON DUPLICATE KEY UPDATE no_facturar = 1', [t.id]);
   const r = await runWithTenant(t, () => demo.sembrar(rubro));
   console.log(`✅ ${slug}: ${r.servicios} servicios, ${r.profesionales} profesionales, ${r.clientes} clientes, ${r.turnos} turnos`);
 }
