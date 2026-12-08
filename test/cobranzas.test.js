@@ -1233,6 +1233,15 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
       const sinLead = await tools.executeTool('notify_user', { user_id: owner.id, mensaje: 'Lead nuevo por WhatsApp' }, { source: 'agent', leadId: lp.id });
       assert.match(String(sinLead.error), /prueba/);
       assert.equal((await E.enBase(CASA, 'SELECT COUNT(*) AS n FROM agent_actions WHERE lead_id = ?', [lp.id]))[0].n, 0, 'no queda ninguna propuesta');
+      // Un lead de ejemplo de las demos (mismo prefijo de teléfono, sin la marca) NO se ignora
+      await E.enBase(CASA, "INSERT INTO leads (nombre, telefono, modelo, estado, fuente) VALUES ('Lucía Gómez (ejemplo)', '5491100000101', 'Consultar', 'nuevo', 'whatsapp')");
+      const [[ej]] = [await E.enBase(CASA, "SELECT id, es_prueba FROM leads WHERE telefono = '5491100000101' ORDER BY id DESC LIMIT 1")];
+      assert.equal(Number(ej.es_prueba), 0);
+      const rej = await tools.executeTool('add_nota', { lead_id: ej.id, texto: 'Seguimiento de ejemplo' }, { source: 'agent' });
+      assert.ok(!rej.error, JSON.stringify(rej));
+      await E.enBase(CASA, 'DELETE FROM agent_actions WHERE lead_id = ?', [ej.id]);
+      await E.enBase(CASA, 'DELETE FROM notas_internas WHERE lead_id = ?', [ej.id]);
+      await E.enBase(CASA, 'DELETE FROM leads WHERE id = ?', [ej.id]);
       // Una propuesta vieja sobre un lead de prueba no se ejecuta aunque la aprueben
       await E.enBase(CASA, "INSERT INTO agent_actions (lead_id, tool, args, status) VALUES (?, 'add_nota', ?, 'pending')", [lp.id, JSON.stringify({ lead_id: lp.id, texto: 'vieja' })]);
       const [[vieja]] = [await E.enBase(CASA, 'SELECT id FROM agent_actions WHERE lead_id = ? ORDER BY id DESC LIMIT 1', [lp.id])];

@@ -17,7 +17,9 @@ const { PREFIJO_PRUEBA, digitos } = require('./casa/config');
 const esTelefonoPrueba = (tel) => !!tel && digitos(tel).startsWith(PREFIJO_PRUEBA);
 /** Valor para la columna es_prueba al crear un lead. */
 const flag = (tel) => (esTelefonoPrueba(tel) ? 1 : 0);
-const esLeadPrueba = (lead) => !!lead && (Number(lead.es_prueba) === 1 || esTelefonoPrueba(lead.telefono));
+// Manda la marca guardada (no el teléfono): los leads de ejemplo de las demos usan números
+// 54911000001xx que tienen el mismo prefijo y NO son de prueba.
+const esLeadPrueba = (lead) => !!lead && Number(lead.es_prueba) === 1;
 
 /**
  * Estado de un lead para decidir si se puede actuar sobre él:

@@ -180,7 +180,7 @@ async function scanRespuestas(activo) {
         WHERE phone = ? AND sent_by = 'agente' AND id < ? AND created_at > NOW() - INTERVAL 7 DAY
         ORDER BY id DESC LIMIT 1`, [m.phone, m.id]);
     const leadId = m.lead_id || ag[0]?.lead_id;
-    if (!ag.length || !leadId || prueba.esTelefonoPrueba(m.phone)) continue;
+    if (!ag.length || !leadId) continue;
     if ((await prueba.estadoLead(leadId)) !== 'ok') continue;
     // Una sola vez por seguimiento: la primera respuesta después de ese mensaje
     if (await enqueue('lead.respondio', leadId, { mensaje: String(m.message || '').slice(0, 300) }, `respondio:${ag[0].id}`)) n++;
