@@ -328,6 +328,10 @@ describe('cobros, precios acordados y mora (con fechas simuladas)', () => {
     assert.equal(items[1].cantidad, 2, '4 usuarios activos, 2 incluidos en el plan Bot');
     assert.equal(items[1].unitario, 15000, 'precio acordado del usuario extra');
     assert.equal(Number(enero.total), 130000);
+    // Precios finales (PymeAtenta factura como monotributo): el total es la suma de los precios, sin IVA ni impuestos
+    assert.equal(Number(enero.subtotal), items.reduce((a, i) => a + Number(i.importe), 0));
+    assert.equal(Number(enero.total), Number(enero.subtotal));
+    assert.ok(!items.some((i) => /\biva\b|impuesto/i.test(`${i.concepto || ''} ${i.descripcion || ''}`)), 'ningún ítem de IVA');
     const mt = Number(enero.monto_transferencia);
     assert.ok(mt > 130000 && mt < 130001, `monto único: ${mt}`);
     assert.equal(new Date(enero.vence).toISOString().slice(0, 10), '2027-01-15');
@@ -994,7 +998,8 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.equal((await plan({ precio_mensual: 45000, prueba_dias: 14 })).status, 200);
     try {
       const r2 = await api().get(`/api/t/${CASA.slug}/webhooks/bot-config`).set('x-api-key', CASA.keys['whatsapp-bot']);
-      assert.match(r2.body.casa.entrenamiento.atiendex, /Atiendex Solo \(1 profesional\): \$45\.000 \+ IVA por mes/);
+      assert.match(r2.body.casa.entrenamiento.atiendex, /Atiendex Solo \(1 profesional\): \$45\.000 por mes\./);
+      assert.doesNotMatch(r2.body.casa.entrenamiento.atiendex, /\bIVA\b/, 'precios finales: PymeAtenta factura como monotributo');
       assert.match(r2.body.casa.entrenamiento.atiendex, /Sin costo de setup y con 14 días gratis/);
       // Y en datos, para que el bot arme la respuesta de precio si la IA no la da
       assert.deepEqual(r2.body.casa.atiendex_planes.find((p) => p.nombre === 'Atiendex Solo'), { nombre: 'Atiendex Solo', precio_mensual: 45000, profesionales_incluidos: 1, precio_profesional_extra: 0, prueba_dias: 14 });

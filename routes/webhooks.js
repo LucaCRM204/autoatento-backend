@@ -439,11 +439,11 @@ async function preciosAtiendex() {
   const filas = conPrecio.map((p) => {
     const n = Number(p.profesionales_incluidos) || 0;
     const prof = n ? ` (${n === 1 ? '1 profesional' : `hasta ${n} profesionales`})` : '';
-    const extra = Number(p.precio_profesional_extra) > 0 ? ` Cada profesional extra: ${fmt(p.precio_profesional_extra)} + IVA por mes.` : '';
-    return `- ${p.nombre}${prof}: ${fmt(p.precio_mensual)} + IVA por mes.${extra}`;
+    const extra = Number(p.precio_profesional_extra) > 0 ? ` Cada profesional extra: ${fmt(p.precio_profesional_extra)} por mes.` : '';
+    return `- ${p.nombre}${prof}: ${fmt(p.precio_mensual)} por mes.${extra}`;
   });
   filas.push(`- Sin costo de setup${prueba ? ` y con ${prueba} días gratis` : ''}.`);
-  return `Precios vigentes de Atiendex (Superadmin → Planes; abono mensual + IVA, con factura; si otro texto no coincide, valen estos):\n${filas.join('\n')}`;
+  return `Precios vigentes de Atiendex (Superadmin → Planes; abono mensual, precio final: PymeAtenta factura como monotributo, con Factura C, y no se suma nada; si otro texto no coincide, valen estos):\n${filas.join('\n')}`;
 }
 
 /** Los planes de Atiendex con precio, en datos: con esto el bot arma la respuesta de precio si la IA no la da. */
