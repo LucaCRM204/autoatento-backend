@@ -247,3 +247,22 @@ INSERT IGNORE INTO planes (plan, nombre, producto, precio_mensual, ia_respuestas
   ('atx_solo', 'Atiendex Solo', 'atiendex', 0, 300, 2, 0, 1, 0, 14),
   ('atx_equipo', 'Atiendex Equipo', 'atiendex', 0, 800, 5, 0, 5, 0, 14),
   ('atx_centro', 'Atiendex Centro', 'atiendex', 0, 2000, 15, 0, 15, 0, 14);
+
+-- ============================================
+-- Llamador IA: minutos y gasto por cuenta y por mes (para el tope de gasto y el costo real por minuto).
+-- La configuración por cuenta (proveedor, número saliente, voces, tope, modo prueba) va en tenants.config.llamador.
+-- Para volver atrás: DROP TABLE llamador_consumo;
+-- ============================================
+CREATE TABLE IF NOT EXISTS llamador_consumo (
+  tenant_id INT NOT NULL,
+  mes CHAR(7) NOT NULL,                  -- 'YYYY-MM' (hora de Argentina)
+  llamadas INT NOT NULL DEFAULT 0,
+  atendidas INT NOT NULL DEFAULT 0,
+  segundos INT NOT NULL DEFAULT 0,
+  costo_usd DECIMAL(12,4) NOT NULL DEFAULT 0,
+  costo_real_usd DECIMAL(12,4) NOT NULL DEFAULT 0,   -- parte informada por el proveedor
+  segundos_costo_real INT NOT NULL DEFAULT 0,        -- segundos de las llamadas con costo informado
+  corte_at DATETIME NULL,                            -- cuándo se cortó por llegar al tope
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (tenant_id, mes)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

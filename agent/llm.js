@@ -66,7 +66,7 @@ async function post(url, body, headers, PROVIDER) {
 function anthropic({ system, messages, tools, maxTokens }, s) {
   return post(
     'https://api.anthropic.com/v1/messages',
-    { model: s.model, max_tokens: maxTokens, system, messages, tools },
+    { model: s.model, max_tokens: maxTokens, system, messages, ...(tools && tools.length ? { tools } : {}) },
     { 'x-api-key': s.key, 'anthropic-version': '2023-06-01' },
     s.provider
   );
@@ -123,9 +123,12 @@ async function openai({ system, messages, tools, maxTokens }, s) {
       model: s.model,
       max_completion_tokens: maxTokens,
       messages: toOpenAIMessages(system, messages),
-      tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })),
-      tool_choice: 'auto',
-      parallel_tool_calls: true,
+      // Sin herramientas (p. ej. un análisis que devuelve JSON) no se mandan tools ni tool_choice
+      ...(tools && tools.length ? {
+        tools: tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })),
+        tool_choice: 'auto',
+        parallel_tool_calls: true,
+      } : {}),
     },
     { Authorization: `Bearer ${s.key}` },
     s.provider

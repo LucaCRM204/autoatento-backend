@@ -60,7 +60,7 @@ app.use(tenantPathRewrite);
 app.use(helmet());
 // 15 MB: el chat de WhatsApp del CRM manda imágenes en base64
 // rawBody solo para el webhook de Meta (la firma se calcula sobre los bytes crudos)
-app.use(express.json({ limit: '15mb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/meta/')) req.rawBody = buf; } }));
+app.use(express.json({ limit: '15mb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/meta/') || req.originalUrl.startsWith('/api/public/llamador/')) req.rawBody = buf; } }));
 app.use(cookieParser());
 app.use(compression());
 app.use(morgan('dev'));
@@ -84,6 +84,7 @@ app.use('/api/public/leads', require('./routes/publicLeads')); // formulario web
 app.use('/api/meta', require('./routes/metaWebhook')); // formularios de Meta (Lead Ads), firmado por Meta
 app.use('/api/errores', require('./routes/errores')); // errores del front (sin login)
 app.use('/api/public/agenda', require('./routes/agendaPublica')); // Atiendex: OAuth de Mercado Pago / Google y avisos de pago de señas
+app.use('/api/public/llamador', require('./routes/llamadorPublico')); // Llamador IA: avisos firmados del proveedor de voz
 app.use('/api/public', publicTenantRouter);
 app.use('/api/pagos', require('./routes/pagos')); // notificaciones de Mercado Pago (firmadas, sin login)
 
@@ -173,6 +174,8 @@ app.use('/api/whatsapp-conexion', requireModulo('whatsapp_bot'), authenticateTok
 app.use('/api/vincular', requireModulo('whatsapp_bot'), require('./routes/vincular'));
 // Atiendex: agenda de turnos, clientes, mensajes, métricas y alta
 app.use('/api/agenda', requireModulo('agenda'), authenticateToken, require('./routes/agenda'));
+// Llamador IA: campañas de llamadas con IA para recuperar leads fríos
+app.use('/api/llamador', requireModulo('llamador'), authenticateToken, require('./routes/llamador'));
 
 // Agente IA: bandeja/aprobaciones en /api/agent y servidor MCP en /api/mcp
 // (externos: /api/t/<slug>/mcp)
@@ -235,6 +238,11 @@ if (process.env.NODE_ENV !== 'test' && process.env.AGENDA_JOBS !== '0') {
   const conAgenda = (t) => !!t.modulos?.agenda;
   everyTenant('agenda-cola', MIN, () => require('./services/agenda/cola').procesar(), { filter: conAgenda, concurrency: 4, firstRunMs: 45 * 1000 });
   everyTenant('agenda-ciclo', 5 * MIN, () => require('./services/agenda/recordatorios').ciclo(), { filter: conAgenda, firstRunMs: 60 * 1000 });
+}
+
+// Llamador IA: cada minuto disca, reconcilia llamadas y borra grabaciones vencidas (solo cuentas con el módulo)
+if (process.env.NODE_ENV !== 'test' && process.env.LLAMADOR_JOBS !== '0') {
+  everyTenant('llamador', MIN, () => require('./services/llamador/motor').ciclo(), { filter: (t) => !!t.modulos?.llamador, concurrency: 4, firstRunMs: 50 * 1000 });
 }
 
 // Uso mensual por tenant (usuarios activos y leads) para facturar: cada hora

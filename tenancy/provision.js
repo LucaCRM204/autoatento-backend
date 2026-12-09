@@ -47,6 +47,7 @@ const CONFIG_KEYS = [
   'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
   'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos', 'meta',
   'bot_horario', 'wa_estado', 'conversaciones_mes', 'casa_bot',
+  'llamador', // Llamador IA: proveedor, números, voces, tope y modo prueba (services/llamador/cuenta.js)
   ...SECRET_KEYS,
 ];
 const BRANDING_KEYS = ['nombre', 'logo_url', 'favicon_url', 'color_primario'];
@@ -295,6 +296,9 @@ function validarValorConfig(k, v) {
     }
     case 'wa_bot_url':
       if (!/^https?:\/\/\S+$/.test(v)) fail('wa_bot_url tiene que ser una URL http(s)');
+      break;
+    case 'llamador': // ya validado por services/llamador/cuenta.validar (superadmin)
+      if (!v || typeof v !== 'object' || Array.isArray(v) || JSON.stringify(v).length > 20000) fail('config.llamador inválido');
       break;
     default:
       if (typeof v !== 'string' || v.length > 500) fail(`config.${k} inválido`);

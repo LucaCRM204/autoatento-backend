@@ -545,5 +545,6 @@ router.use(require('./cobranzas'));
 router.use(require('./errores'));
 router.use(require('./sistema'));
 router.use(require('./casa'));
+router.use(require('./llamador'));
 
 module.exports = router;
