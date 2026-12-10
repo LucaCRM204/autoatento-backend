@@ -1,5 +1,5 @@
 /**
- * Bot de WhatsApp de PymeAtenta falso (pymeatenta-bot) para los E2E: responde /t/<slug>/estado,
+ * Bot de WhatsApp de Sando Call falso (pymeatenta-bot) para los E2E: responde /t/<slug>/estado,
  * /conectar, /desconectar, /enviar y /avisar como el real, sin WhatsApp.
  *   POST /__e2e/escaneado/<slug>   simula que escanearon el QR (queda conectado)
  *   GET  /__e2e/pedidos            lo que le pidió el CRM (sin las keys)

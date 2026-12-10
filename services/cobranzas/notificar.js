@@ -28,7 +28,7 @@ async function whatsapp(telefono, texto) {
 }
 
 /**
- * El aviso queda en el chat del número de PymeAtenta (sent_by 'cobranza'): si el cliente
+ * El aviso queda en el chat del número de Sando Call (sent_by 'cobranza'): si el cliente
  * responde, el bot sabe de qué cobro le hablan. No pausa el bot.
  */
 async function guardarEnElChat(slug, telefono, texto, waId) {
@@ -52,7 +52,7 @@ async function cliente({ tenant, fact, tipo = 'cobranza', titulo, mensaje, link 
     const m = await mailer.enviar({
       para: fact.email_facturacion, asunto: `${titulo} · ${tenant.nombre}`, titulo, parrafos: [mensaje],
       ...(link ? { link, boton: boton || 'Ver y pagar' } : {}), adjuntos,
-      pie: 'PymeAtenta · Este email es automático. Ante cualquier duda respondé por WhatsApp.',
+      pie: 'Sando Call · Este email es automático. Ante cualquier duda respondé por WhatsApp.',
     }).catch(() => ({ ok: false }));
     r.email = !!m.ok;
   }

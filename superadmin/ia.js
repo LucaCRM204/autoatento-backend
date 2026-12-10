@@ -7,7 +7,8 @@
  *   GET   /ia                         planes, ajustes globales, gasto global del mes,
  *                                     costo promedio real por respuesta, avisos nuevos
  *   PUT   /ia/planes/:plan            { nombre?, precio_mensual?, ia_respuestas_mes?, conversaciones_mes?, usuarios_incluidos?, precio_usuario_extra?,
- *                                       profesionales_incluidos?, precio_profesional_extra?, prueba_dias? }
+ *                                       profesionales_incluidos?, precio_profesional_extra?, prueba_dias?,
+ *                                       por_usuario?, precio_usuario_volumen?, usuarios_volumen_desde? }
  *   PUT   /ia/ajustes                 { ia_tope_global_usd?, ia_mensaje_derivacion?, ia_paquetes?, moneda?, cotizacion_usd? }
  *   GET   /ia/reporte?mes=YYYY-MM     consumo y costo por tenant contra lo que paga
  *   GET   /tenants/:id/ia             estado de la IA del tenant (con costo), paquetes del mes, prompts
@@ -122,12 +123,14 @@ router.get('/ia/reporte', h(async (req, res) => {
     const extraResp = Number(p?.respuestas || 0);
     // Usuarios del CRM por encima de los que incluye el plan: se cobran aparte
     let usuarios = null;
-    if (vivo && plan.usuarios_incluidos !== null) {
+    if (vivo && (plan.por_usuario || plan.usuarios_incluidos !== null)) {
       try { [[{ n: usuarios }]] = await require('../tenancy/pools').getPool(vivo).query('SELECT COUNT(*) n FROM users WHERE active = 1'); usuarios = Number(usuarios); } catch { usuarios = null; }
     }
-    const usuariosExtra = usuarios !== null && plan.usuarios_incluidos !== null ? Math.max(0, usuarios - plan.usuarios_incluidos) : 0;
+    const usuariosExtra = !plan.por_usuario && usuarios !== null && plan.usuarios_incluidos !== null ? Math.max(0, usuarios - plan.usuarios_incluidos) : 0;
     const pagaUsuarios = usuariosExtra * Number(plan.precio_usuario_extra || 0);
-    const paga = Number(plan.precio_mensual) + Number(p?.precio || 0) + pagaUsuarios;
+    // Abono por usuario: usuarios activos × precio por usuario (con volumen)
+    const abonoPlan = plan.por_usuario ? (() => { const a = ajustes.abonoPorUsuario(plan, usuarios); return a.usuarios * a.unitario; })() : Number(plan.precio_mensual);
+    const paga = abonoPlan + Number(p?.precio || 0) + pagaUsuarios;
     const cupo = Number(cupoPlan) + extraResp;
     filas.push({
       id: t.id, slug: t.slug, nombre: t.nombre, plan: t.plan, plan_nombre: plan.nombre, estado: t.estado,
@@ -136,7 +139,7 @@ router.get('/ia/reporte', h(async (req, res) => {
       tokens_entrada: Number(u?.ent || 0), tokens_salida: Number(u?.sal || 0),
       costo_usd: Number(costoUsd.toFixed(4)),
       costo_por_respuesta_usd: respuestas ? Number((costoUsd / respuestas).toFixed(6)) : null,
-      paga, paga_plan: Number(plan.precio_mensual), paga_extra: Number(p?.precio || 0),
+      paga, paga_plan: abonoPlan, paga_extra: Number(p?.precio || 0),
       usuarios, usuarios_incluidos: plan.usuarios_incluidos, usuarios_extra: usuariosExtra, paga_usuarios: pagaUsuarios,
       costo_en_moneda: cot ? Number((costoUsd * cot).toFixed(2)) : null,
       margen: cot ? Number((paga - costoUsd * cot).toFixed(2)) : null,
@@ -247,7 +250,7 @@ router.post('/tenants/:id/ia/paquetes', h(async (req, res) => {
   await avisos.avisarDuenos(t, {
     tipo: 'ia_paquete',
     titulo: 'Respuestas de IA habilitadas',
-    mensaje: `PymeAtenta te habilitó ${respuestas} respuestas de IA más para ${mes}. Ahora tenés ${e.restantes} disponibles.`,
+    mensaje: `Sando Call te habilitó ${respuestas} respuestas de IA más para ${mes}. Ahora tenés ${e.restantes} disponibles.`,
   }).catch((x) => console.error('[superadmin/ia] aviso paquete:', x.message));
   res.status(201).json({ ok: true, id: r.insertId, estado: e });
 }));

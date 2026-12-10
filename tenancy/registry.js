@@ -186,7 +186,7 @@ function urlImagen(tenant, campo) {
 function publicView(tenant) {
   const config = {};
   for (const k of PUBLIC_CONFIG_KEYS) if (tenant.config[k] !== undefined) config[k] = tenant.config[k];
-  const branding = { ...tenant.branding, nombre: tenant.branding?.nombre || tenant.nombre || 'PymeAtenta' };
+  const branding = { ...tenant.branding, nombre: tenant.branding?.nombre || tenant.nombre || 'Sando Call' };
   if (branding.logo_url) branding.logo_url = urlImagen(tenant, 'logo_url');
   if (branding.favicon_url) branding.favicon_url = urlImagen(tenant, 'favicon_url');
   return {
@@ -198,6 +198,8 @@ function publicView(tenant) {
     modulos: tenant.modulos,
     config,
     crm: require('../rubros').configCrmPublica(tenant.config),
+    // Marca de la plataforma (Sando Call) y link al sitio público (SITIO_URL)
+    plataforma: require('../marca').publica(),
   };
 }
 

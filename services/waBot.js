@@ -1,5 +1,5 @@
 /**
- * Bot de WhatsApp de PymeAtenta (servicio pymeatenta-bot, uno para todos los tenants).
+ * Bot de WhatsApp de Sando Call (servicio pymeatenta-bot, uno para todos los tenants).
  *
  * El bot no toca la base: todo pasa por la API.
  *   bot -> CRM  /api/t/<slug>/webhooks/wa-*   (x-api-key = lead_api_keys['whatsapp-bot'] del tenant)
@@ -20,17 +20,17 @@ const MAX_MEDIA = 12 * 1024 * 1024; // MEDIUMBLOB llega a 16 MB; el resto se ve 
 const TIPOS_MEDIA = ['image', 'audio', 'video', 'document', 'sticker'];
 const SESION = 'pymeatenta';
 
-/** ¿El tenant actual usa el bot de PymeAtenta? */
+/** ¿El tenant actual usa el bot de Sando Call? */
 function usaBotPymeatenta() {
   const b = waBot();
   return b.tipo === 'pymeatenta' && !!b.key;
 }
 
-/** Llamada al bot de PymeAtenta para el tenant actual (o el que se pase). */
+/** Llamada al bot de Sando Call para el tenant actual (o el que se pase). */
 async function llamarBot(metodo, ruta, body, { tenant = currentTenant(), timeout = 15000 } = {}) {
   const b = waBot(tenant);
   if (b.tipo !== 'pymeatenta' || !b.key) {
-    const e = new Error('El bot de WhatsApp de PymeAtenta no está configurado (PYMEATENTA_BOT_URL / PYMEATENTA_BOT_SECRET)');
+    const e = new Error('El bot de WhatsApp de Sando Call no está configurado (PYMEATENTA_BOT_URL / PYMEATENTA_BOT_SECRET)');
     e.status = 503;
     throw e;
   }

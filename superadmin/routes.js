@@ -2,7 +2,7 @@
  * ============================================
  * PANEL SUPERADMIN — /api/superadmin/*
  * ============================================
- * Para el equipo de PymeAtenta (no para los clientes). Login propio
+ * Para el equipo de Sando Call (no para los clientes). Login propio
  * (tabla superadmins, SUPERADMIN_JWT_SECRET, scope 'superadmin').
  *
  *   POST  /login
@@ -23,7 +23,7 @@
  *                                       (sin envío de mails configurado devuelve el link para copiar)
  *   GET   /tenants/:id/usuarios         usuarios del CRM del tenant (rol, estado, último ingreso, teléfono)
  *   POST  /tenants/:id/usuarios/:uid/link            link para elegir contraseña (un solo uso, 24 h)
- *   POST  /tenants/:id/usuarios/:uid/link/whatsapp   { telefono? } el link por WhatsApp desde el número de PymeAtenta
+ *   POST  /tenants/:id/usuarios/:uid/link/whatsapp   { telefono? } el link por WhatsApp desde el número de Sando Call
  *   POST  /tenants/:id/usuarios/:uid/forzar-cambio   { activo } elegir otra contraseña en el próximo ingreso
  *   POST  /tenants/:id/usuarios/:uid/bloquear        { activo } bloquear / desbloquear (bloquear corta sus sesiones)
  *   POST  /tenants/:id/usuarios/:uid/cerrar-sesiones invalida todos sus ingresos
@@ -187,7 +187,7 @@ router.post('/tenants', h(async (req, res) => {
   if (invitarOwner && r.owner?.creado) {
     const t = await tenantVivo(r.id);
     invitacion = await runWithTenant(t, () => require('../services/cuentas')
-      .enviarInvitacion(t, { id: r.owner.id, email: owner.email, name: owner.name || 'Owner' }, { invitadoPor: { name: 'PymeAtenta' } }))
+      .enviarInvitacion(t, { id: r.owner.id, email: owner.email, name: owner.name || 'Owner' }, { invitadoPor: { name: 'Sando Call' } }))
       .then((x) => require('../services/cuentas').paraPanel(x))
       .catch((e) => ({ enviada: false, error: e.message }));
   }
@@ -295,7 +295,7 @@ router.post('/tenants/:id/meta/probar', h(async (req, res) => {
   }
 }));
 
-// ─── WhatsApp del bot de PymeAtenta (un número por tenant) ───
+// ─── WhatsApp del bot de Sando Call (un número por tenant) ───
 //   GET  /tenants/:id/whatsapp              estado (conectado, esperando_qr con el QR, desconectado)
 //   POST /tenants/:id/whatsapp/key          genera la key whatsapp-bot si no tiene (no pisa la que hay)
 //   POST /tenants/:id/whatsapp/conectar     genera la key si falta, registra el tenant en el bot y pide el QR
@@ -353,7 +353,7 @@ router.post('/tenants/:id/whatsapp/desconectar', h(async (req, res) => {
 }));
 
 // Link para que el cliente vincule su WhatsApp escaneando el QR él mismo (un solo uso, 1 h).
-// Con { telefono } (o enviar: true, al dueño de la cuenta) se lo manda por WhatsApp desde el número de PymeAtenta.
+// Con { telefono } (o enviar: true, al dueño de la cuenta) se lo manda por WhatsApp desde el número de Sando Call.
 router.post('/tenants/:id/whatsapp/vinculo', h(async (req, res) => {
   const t = await tenantVivo(req.params.id);
   if (t.estado !== 'activo') return res.status(409).json({ ok: false, error: 'El tenant no está activo' });
@@ -433,7 +433,7 @@ router.post('/tenants/:id/usuarios/:uid/link', accionUsuario('link_contrasena', 
   ...(await accesos.link(t, u, { creadoPor: null, ip: req.ip })), user: { id: u.id, name: u.name, email: u.email },
 })));
 
-// El mismo link por WhatsApp desde el número de PymeAtenta (al teléfono indicado o al cargado)
+// El mismo link por WhatsApp desde el número de Sando Call (al teléfono indicado o al cargado)
 router.post('/tenants/:id/usuarios/:uid/link/whatsapp', accionUsuario('link_contrasena_whatsapp', async (t, u, req) => {
   const r = await accesos.mandarLink(t, u, { telefono: req.body?.telefono || null, ip: req.ip });
   return { ...r, audit: { enviado: r.enviado, telefono: r.telefono || null } };
@@ -476,7 +476,7 @@ router.post('/tenants/:id/invitar', h(async (req, res) => {
       e.status = 409;
       throw e;
     }
-    const inv = await require('../services/cuentas').enviarInvitacion(t, user, { invitadoPor: { name: 'PymeAtenta' } });
+    const inv = await require('../services/cuentas').enviarInvitacion(t, user, { invitadoPor: { name: 'Sando Call' } });
     return { user, creado: !existe, ...require('../services/cuentas').paraPanel(inv) };
   });
   await auditar(req, 'invitar_usuario', t.id, { slug: t.slug, email, role, creado: r.creado });

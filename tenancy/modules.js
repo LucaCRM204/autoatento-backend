@@ -20,7 +20,7 @@ const MODULOS = {
   agenda: { default: false, nombre: 'Agenda de turnos (Atiendex)' },
   crm_ventas: { default: true, nombre: 'Embudo de ventas del CRM' },
   // Llamador IA: llamadas con IA para recuperar leads fríos (campañas, cumplimiento No Llame, resultado en el CRM)
-  llamador: { default: false, nombre: 'Llamador IA' },
+  llamador: { default: false, nombre: 'Sando Call · Llamadas con IA' },
 };
 
 /** Devuelve todos los módulos con valor booleano (defaults + lo guardado). */

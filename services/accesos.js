@@ -4,7 +4,7 @@
  *
  *   listar()                 usuarios con rol, estado y último ingreso
  *   link(tenant, u)          link de un solo uso para elegir contraseña (vence en 24 h)
- *   mandarLink(...)          el link por WhatsApp desde el número de PymeAtenta
+ *   mandarLink(...)          el link por WhatsApp desde el número de Sando Call
  *   forzarCambio(u, on)      tiene que elegir otra contraseña en el próximo ingreso
  *   bloquear(u, on)          no puede entrar; corta sus sesiones al bloquear
  *   cerrarSesiones(u)        invalida todos sus tokens y corta los sockets

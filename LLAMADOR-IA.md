@@ -1,4 +1,4 @@
-# Llamador IA (nombre provisorio)
+# Sando Call · Llamadas con IA (antes "Llamador IA")
 
 Llamadas salientes con un agente de voz con IA para recuperar leads fríos. Va adentro de la plataforma,
 igual que Atiendex: mismo login, mismo superadmin y mismo CRM. Es el módulo `llamador`, apagado por defecto.
@@ -133,7 +133,7 @@ Job "llamador" (cada 1 min, por cuenta con el módulo): motor.ciclo()
 
 ---
 
-## Puesta en marcha (lo que hace PymeAtenta)
+## Puesta en marcha (lo que hace Sando Call)
 
 1. **Retell AI**: crear la cuenta en retellai.com y cargar saldo. En *API Keys* copiar la clave y cargarla en
    Railway como `RETELL_API_KEY`. Nunca en archivos.

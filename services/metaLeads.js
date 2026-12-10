@@ -2,7 +2,7 @@
  * ============================================
  * FORMULARIOS DE META (Lead Ads) — por tenant y detrás de una bandera
  * ============================================
- * Meta avisa cada formulario completado al webhook único de PymeAtenta
+ * Meta avisa cada formulario completado al webhook único de Sando Call
  * (POST /api/meta/leadgen, routes/metaWebhook.js) con { leadgen_id, page_id,
  * form_id, ad_id }. Con eso:
  *   1. se busca el tenant que tiene esa página conectada y la bandera

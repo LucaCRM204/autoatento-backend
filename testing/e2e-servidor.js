@@ -54,9 +54,9 @@ async function main() {
     await db.end();
   }
 
-  // El número de PymeAtenta (Panel → Bot de WhatsApp) es un tenant aparte, como en producción
+  // El número de Sando Call (Panel → Bot de WhatsApp) es un tenant aparte, como en producción
   const casa = await E.crearTenant('casa', { modulos: { whatsapp_bot: true } });
-  // Cuenta con el bot de PymeAtenta (sin bot propio): sección WhatsApp del dueño y link de vinculación
+  // Cuenta con el bot de Sando Call (sin bot propio): sección WhatsApp del dueño y link de vinculación
   const wa = await E.crearTenant('wa', { modulos: { whatsapp_bot: true } });
   const provision = require('../tenancy/provision');
   for (const t of [casa, wa]) await provision.actualizarTenant(t.id, { config: { wa_bot_url: null } });
@@ -87,7 +87,7 @@ async function main() {
   // Datos para transferir (ficticios): la base de control es nueva en cada corrida y sin esto
   // Mi cuenta → Facturación muestra "Escribinos por WhatsApp" en vez del monto a transferir.
   await require('../services/ajustes').guardar({
-    transferencia: { titular: 'PymeAtenta (prueba E2E)', cuit: '20-00000000-1', banco: 'Banco de prueba', cbu: '0000000000000000000000', cvu: '', alias: 'pymeatenta.e2e' },
+    transferencia: { titular: 'Sando Call (prueba E2E)', cuit: '20-00000000-1', banco: 'Banco de prueba', cbu: '0000000000000000000000', cvu: '', alias: 'pymeatenta.e2e' },
   });
   const mailArchivo = path.join(os.tmpdir(), `pymeatenta-e2e-${E.RUN}.jsonl`);
   fs.writeFileSync(mailArchivo, '');

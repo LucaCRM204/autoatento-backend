@@ -239,11 +239,11 @@ function validarValorConfig(k, v) {
       for (const h of [v.desde, v.hasta]) if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(String(h))) fail('El horario va como HH:MM (por ejemplo 09:00)');
       if (v.desde >= v.hasta) fail('La hora de cierre tiene que ser después de la de apertura');
       break;
-    case 'casa_bot': // Bot del número de PymeAtenta (services/casa/config.js): se valida entero ahí
+    case 'casa_bot': // Bot del número de Sando Call (services/casa/config.js): se valida entero ahí
       if (typeof v !== 'object' || Array.isArray(v)) fail('casa_bot tiene que ser un objeto');
       require('../services/casa/config').validar(v, {});
       break;
-    case 'wa_estado': // Último estado que informó el bot de PymeAtenta: { estado, telefono, desde }
+    case 'wa_estado': // Último estado que informó el bot de Sando Call: { estado, telefono, desde }
       if (typeof v !== 'object' || Array.isArray(v)) fail('wa_estado tiene que ser un objeto');
       break;
     case 'meta_page_token':

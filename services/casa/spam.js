@@ -1,5 +1,5 @@
 /**
- * ¿Es spam lo que escribió un prospecto al número de PymeAtenta? Lo decide el CRM con reglas fijas,
+ * ¿Es spam lo que escribió un prospecto al número de Sando Call? Lo decide el CRM con reglas fijas,
  * no solo la IA: un cliente real que escribe "Hola" no se puede perder.
  *
  * Spam solo en casos claros:
@@ -17,7 +17,7 @@ const SPAM_CLARO = [
   /\b(ganaste|sos (el|la) ganador|premio|sorteo|herencia|transferencia pendiente|c[oó]digo de verificaci[oó]n|pr[eé]stamo (aprobado|inmediato|sin requisitos))\b/i,
   // contenido sexual
   /\b(sexo|sexual|porno\w*|xxx|nudes?|desnud[ao]s?|onlyfans|escorts?|hot ?pics?)\b/i,
-  // publicidad masiva / venta de servicios a PymeAtenta
+  // publicidad masiva / venta de servicios a Sando Call
   /\b(seguidores|followers|likes|backlinks|posicionamiento seo|lista de emails|base de datos de (clientes|emails))\b/i,
   /\b(promo(ci[oó]n)?|oferta|descuento)\b[^.\n]{0,60}\b(link|click|clic|entr[aá]|registr[aá]te|c[oó]digo|cup[oó]n)\b/i,
 ];

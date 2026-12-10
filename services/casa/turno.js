@@ -1,9 +1,9 @@
 /**
- * Lo que pasa después de cada respuesta del bot de PymeAtenta (POST /webhooks/casa-turno).
+ * Lo que pasa después de cada respuesta del bot de Sando Call (POST /webhooks/casa-turno).
  * El bot manda lo que entendió la IA; acá se hace todo lo que toca la base y se devuelven los
  * mensajes extra que el bot tiene que mandar (resultado de la verificación de pago, links).
  *
- *   ventas:  crea o actualiza el lead en el CRM de PymeAtenta (origen Google Ads / página /
+ *   ventas:  crea o actualiza el lead en el CRM de Sando Call (origen Google Ads / página /
  *            directo, resumen, rubro, temperatura) y avisa si está caliente; demo en vivo.
  *   cliente: "ya pagué" (verifica en Mercado Pago), link de pago, link de débito, soporte,
  *            reclamos y pedidos de cambio (tarea en el CRM + aviso).
@@ -92,7 +92,7 @@ async function registrarRef(telefono, ref) {
   return c;
 }
 
-/** La fuente "Google Ads" en el CRM de PymeAtenta (se agrega una vez). */
+/** La fuente "Google Ads" en el CRM de Sando Call (se agrega una vez). */
 async function asegurarFuenteGoogle() {
   const t = currentTenant();
   const crm = crmTenant(t);
@@ -164,7 +164,7 @@ async function leadVentas(telefono, d, { nombreWa, prueba, cfg, data }) {
     // "De dónde vino" en la ficha
     if (o.origen === 'meta_ads') await origen.aplicarPendiente(lead.id, tel).catch(() => {});
     else if (o.origen === 'google_ads') await origen.guardar(lead.id, { canal: 'google_ads', utm_source: 'google', utm_medium: 'cpc', titulo: 'Google Ads', texto: txt(o.texto, 4000) || null }).catch(() => {});
-    else if (o.origen === 'pagina') await origen.guardar(lead.id, { canal: 'web', landing_url: 'https://pymeatenta.vercel.app/', texto: txt(o.texto, 4000) || null }).catch(() => {});
+    else if (o.origen === 'pagina') await origen.guardar(lead.id, { canal: 'web', landing_url: `${require('../../marca').sitioUrl()}/`, texto: txt(o.texto, 4000) || null }).catch(() => {});
     await pool.execute('UPDATE wa_messages SET lead_id = ? WHERE phone = ? AND lead_id IS NULL', [lead.id, tel]);
     data.origen = o.origen;
     acceso.emitLead('lead:created', lead);

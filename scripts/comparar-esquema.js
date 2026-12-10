@@ -3,14 +3,14 @@
  * npm run comparar-esquema -- --clon <mysql://...> [--referencia <slug | mysql://...>] [--salida informe.md]
  *
  * Compara el esquema de la base de otro clon (GoldPlan, Peugeot, Pergamino,
- * ALRA, ...) contra una base de referencia de PymeAtenta, para decidir qué
+ * ALRA, ...) contra una base de referencia de Sando Call, para decidir qué
  * diferencias se convierten en migraciones y cuáles en módulos.
  *
  * SOLO LECTURA: abre las conexiones en modo READ ONLY y solo consulta
  * information_schema y algunos SELECT DISTINCT / COUNT. No escribe nada.
  *
  *   --clon         connection string de la base del clon (usar un usuario de solo lectura si se puede)
- *   --referencia   slug de un tenant de PymeAtenta ya migrado (default: demo-norte) o connection string
+ *   --referencia   slug de un tenant de Sando Call ya migrado (default: demo-norte) o connection string
  *   --salida       archivo .md donde guardar el informe (si no, va a la consola)
  */
 require('../tenancy/env');
@@ -74,7 +74,7 @@ function comparar(ref, clon) {
   L.push(soloClon.length ? '→ funcionalidad propia del clon: ¿módulo nuevo + migración que la cree?' : '_ninguna_', '');
   for (const t of soloClon) L.push(`- \`${t}\` (~${clon.tablas.get(t).filas} filas): ${[...clon.tablas.get(t).cols.keys()].join(', ')}`);
   L.push('', `## Tablas que le faltan al clon (${soloRef.length})`, '');
-  L.push(soloRef.length ? '→ las crean las migraciones de PymeAtenta al registrar el clon (son CREATE TABLE IF NOT EXISTS)' : '_ninguna_', '');
+  L.push(soloRef.length ? '→ las crean las migraciones de Sando Call al registrar el clon (son CREATE TABLE IF NOT EXISTS)' : '_ninguna_', '');
   for (const t of soloRef) L.push(`- \`${t}\``);
 
   const colsClon = [];
@@ -90,7 +90,7 @@ function comparar(ref, clon) {
     for (const [c] of r.cols) if (!info.cols.has(c)) colsRef.push(`- \`${t}.${c}\` ${fmtCol(r.cols.get(c))}`);
   }
   L.push('', `## Columnas que solo tiene el clon (${colsClon.length})`, '');
-  L.push(colsClon.length ? '→ migración aditiva en PymeAtenta (todos los tenants) o módulo si es específica' : '_ninguna_', '', ...colsClon);
+  L.push(colsClon.length ? '→ migración aditiva en Sando Call (todos los tenants) o módulo si es específica' : '_ninguna_', '', ...colsClon);
   L.push('', `## Columnas que le faltan al clon (${colsRef.length})`, '');
   L.push(colsRef.length ? '→ revisar que alguna migración las agregue antes de registrar el clon (si no, el CRM falla en esas rutas)' : '_ninguna_', '', ...colsRef);
   L.push('', `## Columnas con distinto tipo (${tipos.length})`, '');

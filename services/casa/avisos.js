@@ -1,7 +1,7 @@
 /**
- * Avisos del bot de PymeAtenta para el dueño: lead caliente, pedido de una persona, soporte,
+ * Avisos del bot de Sando Call para el dueño: lead caliente, pedido de una persona, soporte,
  * reclamos, pedidos de cambio y "ya pagué" sin confirmar.
- *   - Panel: Avisos (base de control) + campana del CRM de PymeAtenta. Siempre, al momento.
+ *   - Panel: Avisos (base de control) + campana del CRM de Sando Call. Siempre, al momento.
  *   - WhatsApp: al número de "WhatsApp para avisos" del panel o, si está vacío, al chat
  *     "Mensajes para mí" del propio número del bot (nunca al número del bot como si fuera un contacto).
  *     Fuera del horario de atención el WhatsApp queda en cola y sale al abrir (lo que necesita una
@@ -79,7 +79,7 @@ async function avisar(a) {
 
   if (a.prueba) return { ...r, whatsapp: 'prueba' };
 
-  // Panel (Avisos) + campana del CRM de PymeAtenta
+  // Panel (Avisos) + campana del CRM de Sando Call
   try {
     await avisosSrv.crear({ tenantId: t.id, tipo: `bot_${a.tipo}`, nivel: info.nivel, titulo, detalle: { telefono: casa.digitos(a.telefono), nombre: a.nombre || null, cuenta: a.cuenta || null, resumen: a.resumen || null, detalle: a.detalle || null } });
     r.panel = true;

@@ -56,7 +56,7 @@ function iniciarGraph() {
   });
 }
 
-// Bot de WhatsApp de PymeAtenta falso (pymeatenta-bot): anota lo que le pide el CRM
+// Bot de WhatsApp de Sando Call falso (pymeatenta-bot): anota lo que le pide el CRM
 const BOT_SECRETO = 'secreto-bot-pymeatenta-de-prueba-123';
 const botF = { pedidos: [], estado: { registrado: true, estado: 'esperando_qr', telefono: null, qr: 'data:image/png;base64,QRPRUEBA' } };
 function iniciarBotFalso() {
@@ -89,7 +89,7 @@ const BASE = 'pymeatenta.test'; // BASE_DOMAIN del server de prueba
 let A; // tenant con todos los módulos
 let B; // tenant con el módulo metas apagado
 let C; // rubro servicios: formulario web público
-let P; // número de WhatsApp de PymeAtenta (tenant casa)
+let P; // número de WhatsApp de Sando Call (tenant casa)
 const tok = {}; // tokens: tok.A, tok.B, tok.vendA, ...
 
 const api = () => request(srv.base);
@@ -126,7 +126,7 @@ before(async () => {
   A = await E.crearTenant('a');
   B = await E.crearTenant('b', { modulos: { metas: false }, tz: 'America/Montevideo', rubro: 'inmobiliaria' });
   C = await E.crearTenant('c', { rubro: 'servicios' });
-  P = await E.crearTenant('p'); // número de PymeAtenta (COBRANZAS_WA_SLUG): links y avisos por WhatsApp
+  P = await E.crearTenant('p'); // número de Sando Call (COBRANZAS_WA_SLUG): links y avisos por WhatsApp
   await require('../tenancy/provision').actualizarTenant(P.id, { config: { wa_bot_url: null } });
   await E.crearSuperadmin();
   await iniciarGraph();
@@ -1950,9 +1950,9 @@ describe('ranking calculado en el servidor', () => {
   });
 });
 
-describe('Bot de WhatsApp de PymeAtenta (pymeatenta-bot)', () => {
+describe('Bot de WhatsApp de Sando Call (pymeatenta-bot)', () => {
   const mysql = require('mysql2/promise');
-  let W; // tenant sin bot propio: usa el de PymeAtenta
+  let W; // tenant sin bot propio: usa el de Sando Call
   let sa;
   let tokW;
   const comoW = (r) => r.set('X-Tenant', W.slug).set('Authorization', `Bearer ${tokW}`);
@@ -2230,7 +2230,7 @@ describe('accesos: links, bloqueo, sesiones, cambio obligado y vinculación de W
     assert.ok((await auditoria(A)).some((e) => e.accion === 'link_contrasena' && e.detalle?.user_id === U.id));
   });
 
-  it('panel: el link por WhatsApp sale desde el número de PymeAtenta; a teléfonos de prueba se simula', async () => {
+  it('panel: el link por WhatsApp sale desde el número de Sando Call; a teléfonos de prueba se simula', async () => {
     let r = await comoSA(api().post(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/link/whatsapp`));
     assert.equal(r.status, 400, 'sin teléfono cargado');
     assert.equal((await comoSA(api().put(`/api/superadmin/tenants/${A.id}/usuarios/${U.id}/telefono`)).send({ telefono: '12' })).status, 400);

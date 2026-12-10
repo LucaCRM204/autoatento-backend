@@ -206,7 +206,7 @@ async function llamadaPrueba(campaniaId, numero) {
   const t = currentTenant();
   const cuenta = cuentaLl.leer(t);
   const n = tel.numeroLinea(numero);
-  if (!n || !cuenta.numeros_prueba.includes(n)) throw Object.assign(new Error('Solo se puede llamar a un número de prueba de la cuenta (lo carga PymeAtenta)'), { status: 403 });
+  if (!n || !cuenta.numeros_prueba.includes(n)) throw Object.assign(new Error('Solo se puede llamar a un número de prueba de la cuenta (lo carga Sando Call)'), { status: 403 });
   const camp = await campanias.obtener(campaniaId);
   const p = proveedor(camp.proveedor || cuenta.proveedor);
   if (!p.configurado()) throw Object.assign(new Error('El proveedor de voz no está configurado'), { status: 409 });

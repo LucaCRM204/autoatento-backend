@@ -53,7 +53,7 @@ function puedeUsarBotGlobal(t = currentTenant()) {
  * Bot de WhatsApp del tenant, en este orden:
  *   1. bot propio del tenant (config.wa_bot_url / wa_bot_key)          tipo 'propio'
  *   2. bot global viejo (WA_BOT_URL / WA_BOT_KEY, ver puedeUsarBotGlobal) tipo 'propio'
- *   3. bot de PymeAtenta, multi-cliente (PYMEATENTA_BOT_URL + PYMEATENTA_BOT_SECRET):
+ *   3. bot de Sando Call, multi-cliente (PYMEATENTA_BOT_URL + PYMEATENTA_BOT_SECRET):
  *      url = <PYMEATENTA_BOT_URL>/t/<slug>                              tipo 'pymeatenta'
  */
 function waBot(t = currentTenant()) {
@@ -94,9 +94,9 @@ function resolverMarca(m) {
   return marcaDefault();
 }
 
-/** Nombre visible del tenant (branding), con fallback a PymeAtenta. */
+/** Nombre visible del tenant (branding), con fallback a Sando Call. */
 function tenantNombre(tenant = currentTenant()) {
-  return tenant?.branding?.nombre || tenant?.nombre || 'PymeAtenta';
+  return tenant?.branding?.nombre || tenant?.nombre || 'Sando Call';
 }
 
 /**

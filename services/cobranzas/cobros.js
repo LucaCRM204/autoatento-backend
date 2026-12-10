@@ -80,7 +80,7 @@ async function baseAbono(tenant, fact) {
   const plan = await ajustes.plan(tenant.plan);
   // Precio acordado del cliente o, si no tiene, el del plan
   const pr = await require('./precios').efectivos(tenant, fact);
-  const cuentaUsuarios = plan.usuarios_incluidos !== null && plan.usuarios_incluidos !== undefined;
+  const cuentaUsuarios = plan.por_usuario || (plan.usuarios_incluidos !== null && plan.usuarios_incluidos !== undefined);
   const cuentaProfesionales = plan.profesionales_incluidos !== null && plan.profesionales_incluidos !== undefined && plan.precio_profesional_extra > 0;
   return {
     plan, pr, activos: cuentaUsuarios ? await usuariosActivos(tenant) : null,
@@ -92,8 +92,17 @@ async function itemsAbono(conn, tenant, fact, periodo, base = null) {
   const { plan, pr, activos, profesionales = null } = base || await baseAbono(tenant, fact);
   const precio = pr.abono.valor;
   const precioUsuario = pr.usuario_extra.valor;
-  const items = [{ concepto: `Abono ${plan.nombre} ${periodo}`, cantidad: 1, unitario: r2(precio), importe: r2(precio) }];
-  if (plan.usuarios_incluidos !== null && plan.usuarios_incluidos !== undefined) {
+  const items = [];
+  if (plan.por_usuario) {
+    // Abono por usuario: usuarios activos × precio por usuario (con precio por volumen desde N usuarios)
+    if (activos === null) throw Object.assign(new Error(`No se pudieron contar los usuarios activos de ${tenant.slug}`), { reintentar: true });
+    const a = ajustes.abonoPorUsuario(plan, activos, pr.abono.origen === 'acordado' ? pr.abono.valor : null);
+    const detalle = `${a.usuarios} ${a.usuarios === 1 ? 'usuario activo' : 'usuarios activos'} × ${plata(a.unitario).replace(/,00$/, '')}${a.volumen ? ` (precio desde ${plan.usuarios_volumen_desde} usuarios)` : ''}`;
+    items.push({ concepto: `Abono ${plan.nombre} ${periodo}: ${detalle}`, cantidad: a.usuarios, unitario: r2(a.unitario), importe: r2(a.usuarios * a.unitario), por_usuario: true });
+  } else {
+    items.push({ concepto: `Abono ${plan.nombre} ${periodo}`, cantidad: 1, unitario: r2(precio), importe: r2(precio) });
+  }
+  if (!plan.por_usuario && plan.usuarios_incluidos !== null && plan.usuarios_incluidos !== undefined) {
     const extra = activos === null ? 0 : Math.max(0, activos - plan.usuarios_incluidos);
     if (extra > 0 && precioUsuario > 0) {
       items.push({ concepto: `Usuarios extra (${activos} activos, ${plan.usuarios_incluidos} incluidos)`, cantidad: extra, unitario: r2(precioUsuario), importe: r2(extra * precioUsuario) });

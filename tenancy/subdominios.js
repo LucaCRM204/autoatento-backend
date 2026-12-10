@@ -10,7 +10,7 @@
  *
  * Por eso un slug nuevo tiene que servir como subdominio: minúsculas, números
  * y guiones, sin guion al principio ni al final ni dos seguidos, y no puede
- * ser uno de los nombres reservados para PymeAtenta (www, api, app, ...).
+ * ser uno de los nombres reservados para Sando Call (www, api, app, ...).
  */
 const env = require('./env');
 
@@ -20,6 +20,7 @@ const RESERVADOS = Object.freeze([
   'mail', 'email', 'smtp', 'imap', 'pop', 'webmail', 'ftp', 'ns1', 'ns2', 'dns',
   'cdn', 'static', 'assets', 'img', 'media', 'files', 'docs', 'blog',
   'dev', 'staging', 'test', 'beta', 'bot', 'wa', 'webhooks', 'auth', 'login',
+  'sandocall', 'sando-call', // alias de la cuenta de la plataforma: /t/sandocall lleva a /t/pymeatenta
 ]);
 const reservados = new Set(RESERVADOS);
 
@@ -68,7 +69,7 @@ function problemaSlug(slug) {
     return 'Slug inválido: solo minúsculas, números y guiones (máx. 60), sin guion al principio ni al final';
   }
   if (s.includes('--')) return 'Slug inválido: no puede tener dos guiones seguidos';
-  if (reservados.has(s)) return `El slug "${s}" está reservado para PymeAtenta`;
+  if (reservados.has(s)) return `El slug "${s}" está reservado para Sando Call`;
   return null;
 }
 

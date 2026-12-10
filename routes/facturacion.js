@@ -97,7 +97,11 @@ async function vista(tenant) {
   const prox = fact ? await cobros.proximoAbono(tenant, fact).catch(() => null) : null;
   const [tam] = await Promise.all([ajustes.get('bloque_conversaciones')]);
   return {
-    plan: { clave: plan.plan, nombre: plan.nombre, precio_mensual: pr.abono.valor, conversaciones_mes: plan.conversaciones_mes, usuarios_incluidos: plan.usuarios_incluidos, precio_usuario_extra: pr.usuario_extra.valor },
+    plan: {
+      clave: plan.plan, nombre: plan.nombre, precio_mensual: pr.abono.valor, conversaciones_mes: plan.conversaciones_mes, usuarios_incluidos: plan.usuarios_incluidos, precio_usuario_extra: pr.usuario_extra.valor,
+      // Abono por usuario: precio_mensual es por usuario activo; precio por volumen desde N usuarios (si no hay precio acordado)
+      por_usuario: plan.por_usuario, precio_usuario_volumen: pr.abono.origen === 'acordado' ? null : plan.precio_usuario_volumen, usuarios_volumen_desde: pr.abono.origen === 'acordado' ? null : plan.usuarios_volumen_desde,
+    },
     conversaciones: conv,
     asistente: { usadas: ia.usadas, cupo: ia.cupo },
     bloque: { conversaciones: tam, precio: pr.bloque.valor },

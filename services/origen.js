@@ -7,7 +7,7 @@
  *   formulario_meta   formulario de Meta (Lead Ads), por webhook o por Zapier/Make
  *   web               formulario web (con UTM, fbclid, gclid)
  *   whatsapp          WhatsApp directo (sin anuncio)
- *   google_ads        anuncio de Google que abre WhatsApp (el bot de PymeAtenta lo reconoce por el mensaje)
+ *   google_ads        anuncio de Google que abre WhatsApp (el bot de Sando Call lo reconoce por el mensaje)
  *   manual            carga manual en el CRM
  *   importado         planillas (Google Sheets) o importaciones
  *   otro

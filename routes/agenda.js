@@ -336,7 +336,7 @@ router.post('/probar', h(async (req, res) => {
   const texto = String(req.body?.texto || '').trim().slice(0, 1000);
   if (!texto) return res.status(400).json({ ok: false, error: 'Escribí un mensaje' });
   const waVinculo = require('../services/waVinculo');
-  if (!waVinculo.disponible(req.tenant)) return res.status(409).json({ ok: false, error: 'Esta cuenta no usa el bot de PymeAtenta' });
+  if (!waVinculo.disponible(req.tenant)) return res.status(409).json({ ok: false, error: 'Esta cuenta no usa el bot de Sando Call' });
   const { key } = await waVinculo.asegurarKeyBot(req.tenant.id);
   await waBot.llamarBot('post', '/registrar', { crm_key: key }, { timeout: 10000 }).catch(() => {});
   const r = await waBot.llamarBot('post', '/simular', { telefono: telPrueba(req), texto, nombre: req.user.name || 'Prueba' }, { timeout: 90000 });

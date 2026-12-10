@@ -1,6 +1,6 @@
 /**
  * ============================================
- * SERVER.JS — PYMEATENTA (CRM multi-tenant)
+ * SERVER.JS — SANDO CALL (CRM multi-tenant)
  * Con WebSockets en tiempo real, sin módulo de scoring
  * + Agente IA (carpeta agent/): eventos, bandeja de aprobación y MCP
  *
@@ -88,7 +88,7 @@ app.use('/api/public/llamador', require('./routes/llamadorPublico')); // Llamado
 app.use('/api/public', publicTenantRouter);
 app.use('/api/pagos', require('./routes/pagos')); // notificaciones de Mercado Pago (firmadas, sin login)
 
-// Panel superadmin de PymeAtenta (login propio, sin tenant)
+// Panel superadmin de Sando Call (login propio, sin tenant)
 app.use('/api/superadmin', require('./superadmin/routes'));
 
 // De acá en adelante todo /api corre dentro del contexto de un tenant
@@ -189,7 +189,7 @@ app.use(errores.middleware);
 
 // Ruta raíz
 app.get('/', (_req, res) => res.json({
-  message: 'PymeAtenta Backend API',
+  message: 'Sando Call Backend API',
   version: '2.0.0',
   features: ['multi-tenant', 'realtime', 'presence', 'activity-tracking', 'auto-reassignment', 'metas', 'distribucion-ponderada']
 }));
@@ -251,7 +251,7 @@ require('./superadmin/uso').startUsoJob();
 // Cobranzas: abonos del día, vencimientos, mora, IPC y conciliación (COBRANZAS_AUTOMATICAS=1)
 require('./services/cobranzas/job').iniciar();
 
-// Bot de PymeAtenta: avisos al dueño que quedaron en cola (fuera de horario o con el WhatsApp caído)
+// Bot de Sando Call: avisos al dueño que quedaron en cola (fuera de horario o con el WhatsApp caído)
 if (process.env.NODE_ENV !== 'test') require('./services/casa/avisos').iniciar();
 
 // Corta los sockets de tenants suspendidos o de baja (el panel además los
@@ -263,7 +263,7 @@ const PORT = process.env.PORT || 3001;
 require('./bootstrap')()
   .finally(() => agent.start({ pool, io }))
   .finally(() => server.listen(PORT, () => {
-    console.log(`\n🚀 PymeAtenta backend escuchando en puerto ${PORT}`);
+    console.log(`\n🚀 Sando Call backend escuchando en puerto ${PORT}`);
     console.log(`🏢 Multi-tenant: header X-Tenant o /api/t/<slug>/...`);
     console.log(`⚡ WebSockets habilitados (rooms por tenant)`);
     console.log(`⚖️  Distribución ponderada activa`);

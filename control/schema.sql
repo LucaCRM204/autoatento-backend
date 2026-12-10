@@ -1,5 +1,5 @@
 -- ============================================
--- PYMEATENTA — Base de control (autoatento_control)
+-- SANDO CALL — Base de control (autoatento_control)
 -- ============================================
 -- Una sola por instalación. Guarda los tenants (clientes), los usuarios del
 -- panel superadmin, el uso mensual para facturar y el log de auditoría.
@@ -72,7 +72,7 @@ EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
 -- Consumo de IA por tenant y mes (agente IA del CRM y bot de WhatsApp).
--- La key de OpenAI es una sola (de PymeAtenta): esto mide cuánto gasta cada
+-- La key de OpenAI es una sola (de Sando Call): esto mide cuánto gasta cada
 -- cliente y permite cortarlo con un tope (tenants.config.ia_tope_usd).
 -- costo_usd es una estimación con los precios de services/usoIa.js.
 CREATE TABLE IF NOT EXISTS uso_ia (
@@ -242,11 +242,31 @@ EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 UPDATE planes SET producto = 'bot' WHERE plan = 'bot' AND producto = 'crm';
 UPDATE planes SET producto = 'pack' WHERE plan = 'pack' AND producto = 'crm';
--- Planes de Atiendex: precio 0 hasta que PymeAtenta los defina en el panel (Planes)
+-- Planes de Atiendex: precio 0 hasta que Sando Call los defina en el panel (Planes)
 INSERT IGNORE INTO planes (plan, nombre, producto, precio_mensual, ia_respuestas_mes, usuarios_incluidos, precio_usuario_extra, profesionales_incluidos, precio_profesional_extra, prueba_dias) VALUES
   ('atx_solo', 'Atiendex Solo', 'atiendex', 0, 300, 2, 0, 1, 0, 14),
   ('atx_equipo', 'Atiendex Equipo', 'atiendex', 0, 800, 5, 0, 5, 0, 14),
   ('atx_centro', 'Atiendex Centro', 'atiendex', 0, 2000, 15, 0, 15, 0, 14);
+
+-- Abono POR USUARIO (CRM de Sando Call): precio_mensual = precio por usuario activo por mes; desde
+-- usuarios_volumen_desde usuarios activos, todos pasan a precio_usuario_volumen. Editable en Superadmin -> IA -> Planes.
+-- La primera vez el plan "crm" pasa a $30.000 por usuario ($25.000 desde 10 usuarios); el setup no cambia.
+-- Para volver atras: ALTER TABLE planes DROP COLUMN por_usuario, DROP COLUMN precio_usuario_volumen, DROP COLUMN usuarios_volumen_desde;
+--   UPDATE planes SET precio_mensual = 160000, usuarios_incluidos = 5, precio_usuario_extra = 20000 WHERE plan = 'crm';
+SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'planes' AND COLUMN_NAME = 'por_usuario');
+SET @sql := IF(@c = 0,
+  "ALTER TABLE planes ADD COLUMN por_usuario TINYINT(1) NOT NULL DEFAULT 0, ADD COLUMN precio_usuario_volumen DECIMAL(14,2) NULL, ADD COLUMN usuarios_volumen_desde INT NULL",
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+SET @sql := IF(@c = 0,
+  "UPDATE planes SET por_usuario = 1, precio_mensual = 30000, precio_usuario_volumen = 25000, usuarios_volumen_desde = 10, usuarios_incluidos = NULL, precio_usuario_extra = 0 WHERE plan = 'crm'",
+  'SELECT 1');
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- ============================================
 -- Llamador IA: minutos y gasto por cuenta y por mes (para el tope de gasto y el costo real por minuto).

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Migra el CRM de Fiat Auto del Sol (crm5) a tenant de PymeAtenta.
+ * Migra el CRM de Fiat Auto del Sol (crm5) a tenant de Sando Call.
  * Ver MULTITENANT.md 14.4 (Día D) para el contexto completo.
  *
  * La connection string de la base de Fiat se pasa por variable de entorno

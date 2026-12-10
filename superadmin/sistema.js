@@ -121,7 +121,7 @@ async function whatsapp() {
   }));
   const clientes = tenants.filter((x) => x.tipo_cuenta === 'cliente' && x.usa_bot);
   const caidos = clientes.filter((x) => x.color === 'rojo').length;
-  // El número de PymeAtenta (ventas, clientes, avisos de cobro y soporte)
+  // El número de Sando Call (ventas, clientes, avisos de cobro y soporte)
   const casaCfg = require('../services/casa/config');
   const casaAvisos = require('../services/casa/avisos');
   const tc = tenants.find((x) => x.slug === casaCfg.casaSlug());
@@ -136,7 +136,7 @@ async function whatsapp() {
       avisos: casaAvisos.destinoAvisos(tCasa, cfg) ? 'número de avisos' : 'Mensajes para mí', avisos_en_cola: cola,
       cobranzas_whatsapp: flag('COBRANZAS_WHATSAPP'),
     };
-    if (!casa.conectado) notas.push('El número de PymeAtenta no está conectado: no atiende prospectos ni clientes y los avisos de cobro por WhatsApp no salen.');
+    if (!casa.conectado) notas.push('El número de Sando Call no está conectado: no atiende prospectos ni clientes y los avisos de cobro por WhatsApp no salen.');
     if (cola) notas.push(`${cola} aviso(s) para vos esperando el horario de atención o la conexión del número.`);
   }
   return {

@@ -167,7 +167,7 @@ router.post('/cambiar-clave', requireAuth, async (req, res) => {
 // POST /api/auth/olvide  { email }
 // Siempre responde lo mismo (no revela si el email existe). El link (1 hora, un solo uso) va
 // por email (si hay proveedor configurado) y por WhatsApp al teléfono del usuario, desde el
-// número de PymeAtenta.
+// número de Sando Call.
 router.post('/olvide', async (req, res) => {
   const generico = { ok: true, mensaje: 'Si el email está registrado, te mandamos un link para elegir una contraseña nueva por email o por WhatsApp.' };
   try {

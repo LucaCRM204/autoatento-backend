@@ -129,8 +129,8 @@ async function requisitos(c) {
   const cuenta = cuentaLl.leer(t);
   const faltan = [];
   const p = proveedor(cuenta.proveedor);
-  if (!p.configurado()) faltan.push('El proveedor de voz no está configurado (lo hace PymeAtenta)');
-  if (!(c.numero_saliente || cuenta.numeros_salientes[0])) faltan.push('No hay número saliente habilitado (lo carga PymeAtenta)');
+  if (!p.configurado()) faltan.push('El proveedor de voz no está configurado (lo hace Sando Call)');
+  if (!(c.numero_saliente || cuenta.numeros_salientes[0])) faltan.push('No hay número saliente habilitado (lo carga Sando Call)');
   if (!API_PUBLICA()) faltan.push('Falta la URL pública del backend (PUBLIC_API_URL)');
   const gasto = await consumo.puedeGastar(t, { cuenta, proximaSeg: c.max_duracion_seg });
   if (!gasto.ok) faltan.push(gasto.motivo);

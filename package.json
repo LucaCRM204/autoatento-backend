@@ -1,13 +1,13 @@
 {
   "name": "pymeatenta-backend",
   "version": "2.0.0",
-  "description": "PymeAtenta: backend multi-tenant del CRM para PyMEs de cualquier rubro (CRM + bot de WhatsApp con IA + Agente IA)",
+  "description": "Sando Call: backend multi-tenant del CRM para PyMEs de cualquier rubro (CRM + bot de WhatsApp con IA + Agente IA)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "nodemon server.js",
     "setup": "node setup-db.js",
-    "test": "node --test --test-reporter=spec --test-concurrency=1 test/aislamiento.test.js test/cobranzas.test.js test/agenda.test.js test/poolSeguro.test.js test/llamador.test.js",
+    "test": "node --test --test-reporter=spec --test-concurrency=1 test/aislamiento.test.js test/cobranzas.test.js test/agenda.test.js test/poolSeguro.test.js test/llamador.test.js test/marca.test.js",
     "db:test": "docker compose -f docker-compose.test.yml up -d --wait",
     "db:test:down": "docker compose -f docker-compose.test.yml down",
     "build": "echo 'No build step required for Node.js backend'",

@@ -94,7 +94,7 @@ function initSocketServer(httpServer, pool) {
 
       const tenant = await findTenant(slug);
       if (!tenant || tenant.estado === 'baja') return next(new Error('Tenant inexistente'));
-      if (tenant.estado === 'suspendido') return next(new Error('Cuenta suspendida, contactá a PymeAtenta'));
+      if (tenant.estado === 'suspendido') return next(new Error('Cuenta suspendida, contactá a Sando Call'));
 
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
       if (Number(decoded.tid) !== Number(tenant.id)) {

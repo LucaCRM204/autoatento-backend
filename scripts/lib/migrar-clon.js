@@ -1,6 +1,6 @@
 /**
  * Migración de un CRM clon (una base MySQL propia, como la de Fiat Auto del
- * Sol / crm5) a tenant de PymeAtenta, en tres pasos separados:
+ * Sol / crm5) a tenant de Sando Call, en tres pasos separados:
  *
  *   1. inspeccionar(dbUrl)  SOLO LECTURA: tablas, filas, estados y fuentes en
  *                           uso, migraciones pendientes. No crea nada (ni la

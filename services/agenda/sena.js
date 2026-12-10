@@ -1,7 +1,7 @@
 /**
- * Seña con Mercado Pago, a la cuenta del NEGOCIO (no a la de PymeAtenta).
+ * Seña con Mercado Pago, a la cuenta del NEGOCIO (no a la de Sando Call).
  * El negocio vincula su cuenta con OAuth de Mercado Pago (botón "Conectar Mercado Pago"):
- * nunca se le piden claves. Variables (las carga PymeAtenta una sola vez, de su aplicación de MP):
+ * nunca se le piden claves. Variables (las carga Sando Call una sola vez, de su aplicación de MP):
  *   MP_OAUTH_CLIENT_ID, MP_OAUTH_CLIENT_SECRET   (aplicación de Mercado Pago con OAuth)
  *   MP_AUTH_URL (default https://auth.mercadopago.com.ar), MP_API_URL (default https://api.mercadopago.com)
  * Flujo: el turno queda "pendiente de seña" X minutos con un link de pago (preferencia de Checkout
@@ -22,7 +22,7 @@ const redirectUri = () => `${oauth.apiPublica()}/public/agenda/mp/callback`;
 const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
 function urlConexion({ userId }) {
-  if (!disponible()) throw fail('La vinculación con Mercado Pago todavía no está habilitada en PymeAtenta', 503);
+  if (!disponible()) throw fail('La vinculación con Mercado Pago todavía no está habilitada en Sando Call', 503);
   const state = oauth.firmar({ t: currentTenant().slug, u: userId, i: 'mp' });
   const q = new URLSearchParams({ client_id: process.env.MP_OAUTH_CLIENT_ID, response_type: 'code', platform_id: 'mp', state, redirect_uri: redirectUri() });
   return `${auth()}/authorization?${q}`;

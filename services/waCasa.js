@@ -1,5 +1,5 @@
 /**
- * Mensajes de sistema por el número de WhatsApp de PymeAtenta (tenant "casa", COBRANZAS_WA_SLUG):
+ * Mensajes de sistema por el número de WhatsApp de Sando Call (tenant "casa", COBRANZAS_WA_SLUG):
  * links para elegir contraseña, link para vincular el WhatsApp de una cuenta, avisos de caída.
  *
  * - El texto puede llevar un link de un solo uso: NO se guarda en el chat (wa_messages) ni se loguea.
@@ -26,7 +26,7 @@ async function tenantCasa() {
   return registry.getBySlug(casa.casaSlug());
 }
 
-/** Manda un texto a un teléfono desde el número de PymeAtenta. */
+/** Manda un texto a un teléfono desde el número de Sando Call. */
 async function enviar(telefono, texto) {
   const tel = normalizar(telefono);
   if (!tel) return { ok: false, motivo: 'telefono_invalido' };
@@ -45,7 +45,7 @@ async function enviar(telefono, texto) {
   }
 }
 
-/** Aviso al dueño de PymeAtenta (número configurado en Panel → Bot de WhatsApp, o "Mensajes para mí"). */
+/** Aviso al dueño de Sando Call (número configurado en Panel → Bot de WhatsApp, o "Mensajes para mí"). */
 async function avisarAlDueno(texto) {
   const t = await tenantCasa().catch(() => null);
   if (!t || !process.env.PYMEATENTA_BOT_URL) return { ok: false, motivo: 'bot_sin_configurar' };
@@ -64,9 +64,9 @@ async function avisarAlDueno(texto) {
 
 const MOTIVOS = {
   telefono_invalido: 'El teléfono no es válido (cargalo con código de área, ej. 11 2345 6789)',
-  bot_sin_configurar: 'El número de WhatsApp de PymeAtenta no está configurado',
-  sin_numero_pymeatenta: 'No se encontró el número de WhatsApp de PymeAtenta',
-  numero_desconectado: 'El WhatsApp de PymeAtenta está desconectado: copiá el link y mandalo a mano',
+  bot_sin_configurar: 'El número de WhatsApp de Sando Call no está configurado',
+  sin_numero_pymeatenta: 'No se encontró el número de WhatsApp de Sando Call',
+  numero_desconectado: 'El WhatsApp de Sando Call está desconectado: copiá el link y mandalo a mano',
   error_bot: 'El WhatsApp no salió: copiá el link y mandalo a mano',
 };
 

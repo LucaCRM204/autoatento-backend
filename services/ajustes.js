@@ -1,11 +1,11 @@
 /**
- * Ajustes globales de PymeAtenta (tabla `ajustes` de la base de control) y
+ * Ajustes globales de Sando Call (tabla `ajustes` de la base de control) y
  * planes (tabla `planes`). Los edita el superadmin desde el panel.
  *
  *   ia_tope_global_usd     tope de gasto de IA por mes sumando todos los tenants (vacío = sin tope)
  *   ia_mensaje_derivacion  lo que manda el bot cuando la IA no puede responder
  *   ia_paquetes            catálogo de paquetes extra [{ respuestas, precio }]
- *   moneda                 moneda en la que cobra PymeAtenta (para el reporte)
+ *   moneda                 moneda en la que cobra Sando Call (para el reporte)
  *   cotizacion_usd         cuántas unidades de esa moneda vale 1 USD (para comparar costo y precio)
  */
 const { getControlPool } = require('../tenancy/control');
@@ -164,7 +164,7 @@ async function planes(conn = null) {
   if (planesCache && Date.now() - planesAt < TTL) return planesCache;
   const [rows] = await (conn || getControlPool()).query(
     `SELECT plan, nombre, producto, precio_mensual, ia_respuestas_mes, conversaciones_mes, usuarios_incluidos, precio_usuario_extra,
-            profesionales_incluidos, precio_profesional_extra, prueba_dias
+            profesionales_incluidos, precio_profesional_extra, prueba_dias, por_usuario, precio_usuario_volumen, usuarios_volumen_desde
        FROM planes ORDER BY FIELD(plan, 'bot', 'crm', 'pack', 'atx_solo', 'atx_equipo', 'atx_centro', 'esencial', 'pro', 'arm'), plan`);
   planesCache = rows.map((r) => ({
     ...r, precio_mensual: Number(r.precio_mensual), ia_respuestas_mes: Number(r.ia_respuestas_mes),
@@ -174,6 +174,10 @@ async function planes(conn = null) {
     profesionales_incluidos: r.profesionales_incluidos === null || r.profesionales_incluidos === undefined ? null : Number(r.profesionales_incluidos),
     precio_profesional_extra: Number(r.precio_profesional_extra || 0),
     prueba_dias: Number(r.prueba_dias || 0),
+    // Abono por usuario: precio_mensual es el precio por usuario activo; desde usuarios_volumen_desde, todos a precio_usuario_volumen
+    por_usuario: !!Number(r.por_usuario || 0),
+    precio_usuario_volumen: r.precio_usuario_volumen === null || r.precio_usuario_volumen === undefined ? null : Number(r.precio_usuario_volumen),
+    usuarios_volumen_desde: r.usuarios_volumen_desde === null || r.usuarios_volumen_desde === undefined ? null : Number(r.usuarios_volumen_desde),
   }));
   planesAt = Date.now();
   return planesCache;
@@ -183,6 +187,7 @@ async function plan(clave) {
   return (await planes()).find((p) => p.plan === clave) || {
     plan: clave, nombre: clave, producto: 'crm', precio_mensual: 0, ia_respuestas_mes: RESPUESTAS_DEFAULT, conversaciones_mes: null, usuarios_incluidos: null,
     precio_usuario_extra: 0, profesionales_incluidos: null, precio_profesional_extra: 0, prueba_dias: 0,
+    por_usuario: false, precio_usuario_volumen: null, usuarios_volumen_desde: null,
   };
 }
 
@@ -214,10 +219,20 @@ async function guardarPlan(clave, cambios) {
   if (!Number.isFinite(profExtra) || profExtra < 0 || profExtra > 1e9) throw err('Precio por profesional extra inválido');
   const prueba = cambios.prueba_dias === undefined ? actual.prueba_dias : Number(cambios.prueba_dias || 0);
   if (!Number.isInteger(prueba) || prueba < 0 || prueba > 365) throw err('Días de prueba gratis: un número entero entre 0 y 365');
+  const porUsuario = cambios.por_usuario === undefined ? actual.por_usuario : !!cambios.por_usuario;
+  const vacio = (v) => v === null || v === '';
+  const vol = cambios.precio_usuario_volumen === undefined ? actual.precio_usuario_volumen
+    : (vacio(cambios.precio_usuario_volumen) ? null : Number(cambios.precio_usuario_volumen));
+  if (vol !== null && (!Number.isFinite(vol) || vol < 0 || vol > 1e9)) throw err('Precio por usuario por volumen inválido (vacío = sin precio por volumen)');
+  const desde = cambios.usuarios_volumen_desde === undefined ? actual.usuarios_volumen_desde
+    : (vacio(cambios.usuarios_volumen_desde) ? null : Number(cambios.usuarios_volumen_desde));
+  if (desde !== null && (!Number.isInteger(desde) || desde < 2 || desde > 10000)) throw err('Precio por volumen desde: un número entero de usuarios (2 o más)');
+  if (porUsuario && (vol === null) !== (desde === null)) throw err('Para el precio por volumen cargá el precio y desde cuántos usuarios (o dejá los dos vacíos)');
   await getControlPool().execute(
     `UPDATE planes SET nombre = ?, precio_mensual = ?, ia_respuestas_mes = ?, conversaciones_mes = ?, usuarios_incluidos = ?, precio_usuario_extra = ?,
-            profesionales_incluidos = ?, precio_profesional_extra = ?, prueba_dias = ? WHERE plan = ?`,
-    [nombre, precio, cupo, conv, incl, extra, prof, profExtra, prueba, clave]);
+            profesionales_incluidos = ?, precio_profesional_extra = ?, prueba_dias = ?, por_usuario = ?, precio_usuario_volumen = ?, usuarios_volumen_desde = ?
+      WHERE plan = ?`,
+    [nombre, precio, cupo, conv, porUsuario ? null : incl, porUsuario ? 0 : extra, prof, profExtra, prueba, porUsuario ? 1 : 0, vol, desde, clave]);
   invalidar();
   return plan(clave);
 }
@@ -227,4 +242,16 @@ function invalidar() {
   planesCache = null;
 }
 
-module.exports = { todos, get, guardar, planes, plan, guardarPlan, invalidar, DEFAULTS, RESPUESTAS_DEFAULT };
+/**
+ * Abono de un plan por usuario: cuánto paga cada usuario activo este mes.
+ *   precioAcordado: el abono acordado con el cliente (si tiene), que pisa el precio por usuario (y el de volumen).
+ * -> { usuarios, unitario, volumen } (usuarios mínimo 1: la cuenta siempre tiene al dueño)
+ */
+function abonoPorUsuario(plan, activos, precioAcordado = null) {
+  const usuarios = Math.max(1, Number(activos) || 0);
+  if (precioAcordado !== null && precioAcordado !== undefined) return { usuarios, unitario: Number(precioAcordado), volumen: false };
+  const volumen = plan.precio_usuario_volumen !== null && plan.usuarios_volumen_desde !== null && usuarios >= plan.usuarios_volumen_desde;
+  return { usuarios, unitario: volumen ? Number(plan.precio_usuario_volumen) : Number(plan.precio_mensual), volumen };
+}
+
+module.exports = { todos, get, guardar, planes, plan, guardarPlan, invalidar, abonoPorUsuario, DEFAULTS, RESPUESTAS_DEFAULT };

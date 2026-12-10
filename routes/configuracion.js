@@ -70,11 +70,11 @@ router.put('/crm', authenticateToken, soloAdmin, async (req, res) => {
     const cambios = req.body || {};
     const secciones = Object.keys(cambios);
     if (!secciones.length) return res.status(400).json({ ok: false, error: 'Nada para guardar' });
-    // Los prompts del bot y del agente los configura PymeAtenta (panel superadmin).
+    // Los prompts del bot y del agente los configura Sando Call (panel superadmin).
     // El dueño carga la información de su negocio en /api/ia/negocio.
     const privadas = secciones.filter((s) => rubros.SECCIONES_PRIVADAS.includes(s));
     if (privadas.length) {
-      return res.status(403).json({ ok: false, error: 'Los prompts de la IA los configura PymeAtenta. Cargá precios, horarios y productos en Información del negocio.' });
+      return res.status(403).json({ ok: false, error: 'Los prompts de la IA los configura Sando Call. Cargá precios, horarios y productos en Información del negocio.' });
     }
     await actualizarTenant(req.tenant.id, { config: { crm: cambios } });
     await auditarUsuario(req, 'config_crm', {

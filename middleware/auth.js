@@ -42,7 +42,7 @@ const authenticateToken = async (req, res, next) => {
           // Bloqueado o con las sesiones cerradas (desde el panel o por el dueño): 401, vuelve al login
           const problema = require('../services/accesos').problemaSesion(user, decoded);
           if (problema) return res.status(401).json({ ok: false, ...problema });
-          // Tiene que elegir otra contraseña antes de usar el CRM (salvo soporte de PymeAtenta)
+          // Tiene que elegir otra contraseña antes de usar el CRM (salvo soporte de Sando Call)
           if (Number(user.debe_cambiar_clave) === 1 && !decoded.imp) {
             return res.status(403).json({ ok: false, codigo: 'debe_cambiar_clave', error: 'Tenés que elegir una contraseña nueva para seguir.' });
           }

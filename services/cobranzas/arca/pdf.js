@@ -34,7 +34,7 @@ async function generar(f, { items = [], receptor = {} } = {}) {
   doc.rect(40 + W / 2 - 25, 40, 50, 45).stroke();
   doc.fontSize(28).font('Helvetica-Bold').text('C', 40 + W / 2 - 25, 48, { width: 50, align: 'center' });
   doc.fontSize(7).font('Helvetica').text(`Cod. ${String(f.cbte_tipo).padStart(3, '0')}`, 40 + W / 2 - 25, 76, { width: 50, align: 'center' });
-  doc.fontSize(13).font('Helvetica-Bold').text(process.env.ARCA_RAZON_SOCIAL || 'PymeAtenta', 50, 52, { width: W / 2 - 40 });
+  doc.fontSize(13).font('Helvetica-Bold').text(process.env.ARCA_RAZON_SOCIAL || 'Sando Call', 50, 52, { width: W / 2 - 40 });
   doc.fontSize(8).font('Helvetica')
     .text(process.env.ARCA_DOMICILIO || '', 50, 72, { width: W / 2 - 40 })
     .text('Responsable Monotributo', 50, 96);
@@ -73,6 +73,10 @@ async function generar(f, { items = [], receptor = {} } = {}) {
   doc.image(qr, 40, yq, { width: 110 });
   doc.font('Helvetica-Bold').fontSize(10).text(`CAE N°: ${f.cae}`, 170, yq + 20).text(`Vencimiento del CAE: ${dmy(f.cae_vto)}`, 170, yq + 38);
   doc.font('Helvetica').fontSize(8).text('Comprobante autorizado por ARCA. Esta Administración Federal no se responsabiliza por los datos ingresados en el detalle de la operación.', 170, yq + 60, { width: W - 140 });
+  // Marca comercial (la razón social del emisor es ARCA_RAZON_SOCIAL)
+  const marca = require('../../../marca');
+  doc.fillColor(marca.COLOR).font('Helvetica-Bold').fontSize(9).text(marca.NOMBRE, 40, doc.page.height - 75, { lineBreak: false, continued: true })
+    .fillColor('#4C5466').font('Helvetica').text(` · ${marca.FRASE}`, { lineBreak: false }).fillColor('black');
   doc.end();
   await fin;
   return Buffer.concat(partes);

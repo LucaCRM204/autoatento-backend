@@ -65,7 +65,7 @@ function rechazarPorEstado(res, tenant) {
     return true;
   }
   if (tenant.estado === 'suspendido') {
-    res.status(402).json({ ok: false, error: 'Cuenta suspendida, contactá a PymeAtenta' });
+    res.status(402).json({ ok: false, error: 'Cuenta suspendida, contactá a Sando Call' });
     return true;
   }
   return false;
@@ -119,6 +119,11 @@ function rebindTenant(req, _res, next) {
 }
 
 const publicTenantRouter = express.Router();
+// Marca de la plataforma y link al sitio público (SITIO_URL): para el panel y las pantallas sin tenant
+publicTenantRouter.get('/marca', (_req, res) => {
+  res.set('Cache-Control', 'public, max-age=300');
+  res.json({ ok: true, ...require('../marca').publica() });
+});
 publicTenantRouter.get('/tenant', async (req, res) => {
   try {
     const host = String(req.query.host || '').trim();

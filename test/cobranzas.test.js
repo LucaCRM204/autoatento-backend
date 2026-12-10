@@ -127,14 +127,14 @@ const certs = certificadoDePrueba();
 const ENV = {
   MP_HABILITADO: '1', MP_SANDBOX: '1', MP_ACCESS_TOKEN: MP.token, MP_WEBHOOK_SECRET: MP.secreto, MP_CONCILIAR_TRANSFERENCIAS: '1',
   ARCA_HABILITADO: '1', ARCA_CUIT: '20123456786', ARCA_PUNTO_VENTA: '3', ARCA_CERT: certs.cert, ARCA_KEY: certs.key,
-  ARCA_RAZON_SOCIAL: 'PymeAtenta de prueba', ARCA_DOMICILIO: 'Calle Falsa 123', ARCA_INICIO_ACTIVIDADES: '01/01/2025',
+  ARCA_RAZON_SOCIAL: 'Sando Call de prueba', ARCA_DOMICILIO: 'Calle Falsa 123', ARCA_INICIO_ACTIVIDADES: '01/01/2025',
   COBRANZAS_AUTOMATICAS: '0', MP_VERIFICAR_MS: '0', COBRANZA_CACHE_MS: '300', PUBLIC_API_URL: 'https://api.pymeatenta.test/api',
   MAIL_TRANSPORT: 'archivo', MAIL_ARCHIVO: MAILS,
 };
 Object.assign(process.env, ENV);
 
 const E = require('../testing/entorno');
-// El número de PymeAtenta (services/casa) es el tenant de prueba "casa"
+// El número de Sando Call (services/casa) es el tenant de prueba "casa"
 ENV.COBRANZAS_WA_SLUG = `${E.PREFIJO}casa`;
 process.env.COBRANZAS_WA_SLUG = ENV.COBRANZAS_WA_SLUG;
 const { levantarServer } = require('../scripts/lib/test-server');
@@ -328,7 +328,7 @@ describe('cobros, precios acordados y mora (con fechas simuladas)', () => {
     assert.equal(items[1].cantidad, 2, '4 usuarios activos, 2 incluidos en el plan Bot');
     assert.equal(items[1].unitario, 15000, 'precio acordado del usuario extra');
     assert.equal(Number(enero.total), 130000);
-    // Precios finales (PymeAtenta factura como monotributo): el total es la suma de los precios, sin IVA ni impuestos
+    // Precios finales (Sando Call factura como monotributo): el total es la suma de los precios, sin IVA ni impuestos
     assert.equal(Number(enero.subtotal), items.reduce((a, i) => a + Number(i.importe), 0));
     assert.equal(Number(enero.total), Number(enero.subtotal));
     assert.ok(!items.some((i) => /\biva\b|impuesto/i.test(`${i.concepto || ''} ${i.descripcion || ''}`)), 'ningún ítem de IVA');
@@ -950,7 +950,7 @@ describe('salida a producción: tipo de cuenta, simulacro, estado del sistema y 
 
 
 // =====================================================================
-describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () => {
+describe('bot del número de Sando Call: ventas, clientes, pausa y avisos', () => {
   let CASA;
   let CLI;
   let DEMO;
@@ -983,10 +983,15 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
   });
   after(async () => { await q("DELETE FROM ajustes WHERE clave = 'estado_casa_avisos'"); });
 
-  it('bot-config: solo el número de PymeAtenta trae el modo casa (entrenamiento de la página, demos por rubro y horario)', async () => {
+  it('bot-config: solo el número de Sando Call trae el modo casa (entrenamiento de la página, demos por rubro y horario)', async () => {
     const r = await api().get(`/api/t/${CASA.slug}/webhooks/bot-config`).set('x-api-key', CASA.keys['whatsapp-bot']);
     assert.equal(r.status, 200, txt(r));
     assert.match(r.body.casa.entrenamiento.precios, /desde \$290\.000/);
+    // Abono del CRM por usuario, tal cual Superadmin → Planes: el bot dice ese precio y no otro
+    assert.deepEqual(r.body.casa.crm_plan, { nombre: 'CRM', precio_usuario: 30000, precio_usuario_volumen: 25000, usuarios_volumen_desde: 10 });
+    assert.match(r.body.casa.entrenamiento.precios, /\$30\.000 por usuario activo por mes\. Desde 10 usuarios activos, \$25\.000 por usuario por mes/);
+    assert.equal(r.body.casa.marca.nombre, 'Sando Call');
+    assert.equal(r.body.casa.marca.sitio_url, 'https://sando-call.vercel.app', 'SITIO_URL (por defecto, el sitio actual)');
     assert.ok(r.body.casa.demos.some((d) => d.key === 'inmobiliaria' && /Inmobiliaria del Centro/.test(d.prompt)));
     // Atiendex: el bot de la casa lo conoce, tiene su demo y no inventa precios si no están cargados
     assert.match(r.body.casa.entrenamiento.atiendex, /recepcionista 24\/7/);
@@ -999,7 +1004,7 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     try {
       const r2 = await api().get(`/api/t/${CASA.slug}/webhooks/bot-config`).set('x-api-key', CASA.keys['whatsapp-bot']);
       assert.match(r2.body.casa.entrenamiento.atiendex, /Atiendex Solo \(1 profesional\): \$45\.000 por mes\./);
-      assert.doesNotMatch(r2.body.casa.entrenamiento.atiendex, /\bIVA\b/, 'precios finales: PymeAtenta factura como monotributo');
+      assert.doesNotMatch(r2.body.casa.entrenamiento.atiendex, /\bIVA\b/, 'precios finales: Sando Call factura como monotributo');
       assert.match(r2.body.casa.entrenamiento.atiendex, /Sin costo de setup y con 14 días gratis/);
       // Y en datos, para que el bot arme la respuesta de precio si la IA no la da
       assert.deepEqual(r2.body.casa.atiendex_planes.find((p) => p.nombre === 'Atiendex Solo'), { nombre: 'Atiendex Solo', precio_mensual: 45000, profesionales_incluidos: 1, precio_profesional_extra: 0, prueba_dias: 14 });
@@ -1023,7 +1028,7 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.ok(c.body.contacto.cuentas[0].deuda > 0);
     assert.match(c.body.contacto.texto, /Debe \$/);
     assert.equal((await entra(TEL_DEMO, 'Hola')).body.contacto.modo, 'ventas', 'una cuenta demo no es cliente');
-    const p = await entra(TEL_PAG, 'Hola, quiero info de PymeAtenta');
+    const p = await entra(TEL_PAG, 'Hola, quiero info de Sando Call');
     assert.equal(p.body.contacto.modo, 'ventas');
     assert.equal(p.body.contacto.cuentas, undefined, 'a un prospecto no le llega ningún dato de cuentas');
     const otro = await api().post(`/api/t/${CLI.slug}/webhooks/wa-mensaje`).set('x-api-key', CLI.keys['whatsapp-bot']).send({ telefono: TEL_PAG, direccion: 'in', texto: 'hola', wa_id: `W${crypto.randomUUID()}` });
@@ -1052,11 +1057,11 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.equal(l2.etiqueta, 'caliente');
     assert.equal((l2.notas.match(/\[Resumen del bot\]/g) || []).length, 1, 'el resumen se reemplaza, no se acumula');
     const alertas = await E.enBase(CASA, "SELECT message FROM alertas WHERE type = 'bot_lead_caliente'");
-    assert.ok(alertas.length >= 1, 'también en la campana del CRM de PymeAtenta');
+    assert.ok(alertas.length >= 1, 'también en la campana del CRM de Sando Call');
   });
 
   it('prospecto de Google Ads: fuente "Google Ads" (se agrega sola al CRM) y "De dónde vino"', async () => {
-    await entra(TEL_GOO, 'Hola, vi el anuncio de PymeAtenta en Google');
+    await entra(TEL_GOO, 'Hola, vi el anuncio de Sando Call en Google');
     const r = await turno(TEL_GOO, { rubro: 'consultorio', necesidad: 'turnos por WhatsApp' });
     const [lead] = await E.enBase(CASA, 'SELECT fuente FROM leads WHERE id = ?', [r.body.lead_id]);
     assert.equal(lead.fuente, 'google_ads');
@@ -1085,7 +1090,7 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     const TEL_REF_G = `54911770${sufijo}`;
     const TEL_REF_IG = `54911780${sufijo}`;
     // El bot ya sacó el "(ref: ...)" del texto y lo manda aparte
-    const e1 = await entra(TEL_REF_G, 'Hola, quiero info de PymeAtenta', { ref_canal: 'google-ads' });
+    const e1 = await entra(TEL_REF_G, 'Hola, quiero info de Sando Call', { ref_canal: 'google-ads' });
     assert.equal(e1.status, 200, txt(e1));
     const g = await turno(TEL_REF_G, { rubro: 'gimnasio', necesidad: 'bot' });
     const [lg] = await E.enBase(CASA, 'SELECT fuente, canal_ref, notas FROM leads WHERE id = ?', [g.body.lead_id]);
@@ -1132,7 +1137,7 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.deepEqual(intruso.body.mensajes, []);
   });
 
-  it('cliente: soporte, cambios y reclamos son tareas en el CRM de PymeAtenta + aviso (sin repetir en 12 h)', async () => {
+  it('cliente: soporte, cambios y reclamos son tareas en el CRM de Sando Call + aviso (sin repetir en 12 h)', async () => {
     const r = await turno(TEL_CLI, { accion: 'soporte', detalle: 'El bot no responde desde ayer' });
     assert.ok(r.body.lead_id);
     await turno(TEL_CLI, { accion: 'soporte', detalle: 'Ya reinicié el teléfono' });
@@ -1230,7 +1235,7 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.equal((await comoSA(api().put('/api/superadmin/bot/config')).send({ reanudar_horas: -2 })).status, 400);
 
     const antes = (await q("SELECT COUNT(*) AS n FROM avisos WHERE tipo LIKE 'bot\\_%'"))[0].n;
-    await entra(TEL_PRUEBA, 'Hola, quiero info de PymeAtenta');
+    await entra(TEL_PRUEBA, 'Hola, quiero info de Sando Call');
     const pr = await turno(TEL_PRUEBA, { nombre: 'Prueba', rubro: 'gimnasio', temperatura: 'caliente', accion: 'llamada' });
     assert.equal(pr.body.avisos[0].whatsapp, 'prueba');
     assert.equal((await q("SELECT COUNT(*) AS n FROM avisos WHERE tipo LIKE 'bot\\_%'"))[0].n, antes, 'una prueba no crea avisos reales');
@@ -1268,7 +1273,7 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     // El bot crea el lead de prueba ya marcado (y uno real para comparar)
     const TEL_P = '5491100009077';
     const TEL_REAL = `54911790${sufijo}`;
-    await entra(TEL_P, 'Hola, quiero info de PymeAtenta');
+    await entra(TEL_P, 'Hola, quiero info de Sando Call');
     const pr = await turno(TEL_P, { nombre: 'Tester', rubro: 'gimnasio', temperatura: 'caliente', accion: 'llamada' });
     assert.equal(pr.status, 200, txt(pr));
     assert.ok(pr.body.avisos.every((a) => a.whatsapp === 'prueba'), 'sin avisos reales');
@@ -1392,5 +1397,85 @@ describe('bot del número de PymeAtenta: ventas, clientes, pausa y avisos', () =
     assert.match(c.body.contacto.ultimo_aviso_cobro.texto, /Abono de enero/);
     assert.ok(c.body.historial.some((m) => m.rol === 'aviso'), 'en el historial de la IA figura como aviso de cobro');
     assert.equal(c.body.pausado, false, 'el aviso de cobro no pausa el bot');
+  });
+});
+
+// =====================================================================
+describe('CRM: abono por usuario activo ($30.000; $25.000 por usuario desde 10 usuarios), editable en superadmin', () => {
+  let U;
+  before(async () => {
+    U = await E.crearTenant('xusr');
+    await provision.actualizarTenant(U.id, { plan: 'crm' });
+    registry.invalidate();
+    await espera();
+    const r = await comoSA(api().put(`/api/superadmin/tenants/${U.id}/facturacion`)).send({
+      razon_social: 'Usuarios SRL', doc_tipo: 'CUIT', doc_numero: '30-71234567-1', condicion_iva: 'responsable_inscripto',
+      email_facturacion: 'pagos@usuarios.test', domicilio: 'Av. Siempre Viva 742', fecha_alta: '2027-03-05',
+    });
+    assert.equal(r.status, 200, txt(r));
+  });
+
+  it('el plan CRM es por usuario y se edita desde superadmin (con validación)', async () => {
+    const pl = await comoSA(api().get('/api/superadmin/ia'));
+    const crm = pl.body.planes.find((p) => p.plan === 'crm');
+    assert.equal(crm.por_usuario, true);
+    assert.equal(crm.precio_mensual, 30000, 'precio por usuario activo');
+    assert.equal(crm.precio_usuario_volumen, 25000);
+    assert.equal(crm.usuarios_volumen_desde, 10);
+    const mal = await comoSA(api().put('/api/superadmin/ia/planes/crm')).send({ precio_usuario_volumen: 20000, usuarios_volumen_desde: null });
+    assert.equal(mal.status, 400, 'precio por volumen sin desde cuántos usuarios');
+    const ok = await comoSA(api().put('/api/superadmin/ia/planes/crm')).send({ precio_mensual: 31000 });
+    assert.equal(ok.status, 200, txt(ok));
+    assert.equal(ok.body.plan.precio_mensual, 31000);
+    const aud = await q("SELECT COUNT(*) AS n FROM audit_log WHERE accion = 'ia_plan'");
+    assert.ok(aud[0].n >= 1, 'el cambio queda en Auditoría');
+    assert.equal((await comoSA(api().put('/api/superadmin/ia/planes/crm')).send({ precio_mensual: 30000 })).status, 200);
+  });
+
+  it('el cobro mensual es usuarios activos × precio, con el detalle en el cobro, en Mi cuenta y en la factura', async () => {
+    const tok = await loginDe(U);
+    const mia = await como(U, tok)(api().get('/api/facturacion'));
+    assert.equal(mia.status, 200, txt(mia));
+    assert.equal(mia.body.plan.por_usuario, true);
+    assert.equal(mia.body.plan.precio_mensual, 30000);
+    assert.equal(mia.body.proximo_cobro.total, 120000, 'Mi cuenta: próximo cobro con 4 usuarios activos');
+    const r = await correr('2027-03-05');
+    assert.equal(r.status, 200, txt(r));
+    const [c] = await q("SELECT * FROM cobros WHERE tenant_id = ? AND tipo = 'abono'", [U.id]);
+    const items = typeof c.items === 'string' ? JSON.parse(c.items) : c.items;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].cantidad, 4, 'dueño, supervisor y 2 vendedores activos');
+    assert.equal(items[0].unitario, 30000);
+    assert.equal(items[0].importe, 120000);
+    assert.match(items[0].concepto, /^Abono CRM 2027-03: 4 usuarios activos × \$ 30\.000/);
+    assert.equal(Number(c.total), 120000);
+    // Un usuario dado de baja no se cobra
+    await E.enBase(U, "UPDATE users SET active = 0 WHERE email = 'vend2@test.local'");
+    const prox = (await como(U, tok)(api().get('/api/facturacion'))).body.proximo_cobro;
+    assert.equal(prox.total, 90000, '3 activos × $30.000');
+  });
+
+  it('desde 10 usuarios activos, todos pasan a $25.000', async () => {
+    for (let i = 0; i < 7; i++) {
+      await E.enBase(U, "INSERT INTO users (name, email, password, role, active) VALUES (?, ?, 'x', 'vendedor', 1)", [`Extra ${i}`, `extra${i}@test.local`]);
+    }
+    const r = await correr('2027-04-05');
+    assert.equal(r.status, 200, txt(r));
+    const [c] = await q("SELECT * FROM cobros WHERE tenant_id = ? AND tipo = 'abono' AND periodo = '2027-04'", [U.id]);
+    const items = typeof c.items === 'string' ? JSON.parse(c.items) : c.items;
+    assert.equal(items[0].cantidad, 10);
+    assert.equal(items[0].unitario, 25000);
+    assert.equal(Number(c.total), 250000);
+    assert.match(items[0].concepto, /10 usuarios activos × \$ 25\.000 \(precio desde 10 usuarios\)/);
+  });
+
+  it('un precio acordado con el cliente pisa el precio por usuario (y sigue multiplicando por usuarios activos)', async () => {
+    const p = await comoSA(api().put(`/api/superadmin/tenants/${U.id}/precios`)).send({ abono: 20000, motivo: 'Acuerdo' });
+    assert.equal(p.status, 200, txt(p));
+    const tok = await loginDe(U);
+    const prox = (await como(U, tok)(api().get('/api/facturacion'))).body.proximo_cobro;
+    assert.equal(prox.items[0].cantidad, 10);
+    assert.equal(prox.items[0].unitario, 20000);
+    assert.equal(prox.total, 200000);
   });
 });

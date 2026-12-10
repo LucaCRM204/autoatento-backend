@@ -1,5 +1,5 @@
 /**
- * ¿Quién le escribe al número de PymeAtenta?
+ * ¿Quién le escribe al número de Sando Call?
  *   'admin'   el número de avisos o el propio número del bot: no se le responde
  *   'cliente' el teléfono es el WhatsApp de facturación de un tenant tipo "cliente" (no dado de baja)
  *   'ventas'  cualquier otro (prospecto)

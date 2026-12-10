@@ -419,7 +419,7 @@ router.get('/bot-config', intakeAuth, async (req, res) => {
     entrenamiento: tenantConfig('info_negocio', null, null) || {},
     horario: tenant.config?.bot_horario || (casa.esCasa(tenant) ? casa.HORARIO_DEFAULT : null),
     zona_horaria: tenant.config?.timezone || 'America/Argentina/Buenos_Aires',
-    // Solo el número de PymeAtenta: modo ventas / cliente (ver services/casa)
+    // Solo el número de Sando Call: modo ventas / cliente (ver services/casa)
     ...(cfgCasa ? { casa: cfgCasa } : {}),
     // Atiendex: el bot es recepcionista de turnos (pide el contexto de la agenda en cada mensaje)
     ...(tenant.modulos?.agenda && !casa.esCasa(tenant) ? { atiendex: { activo: true } } : {}),
@@ -443,7 +443,23 @@ async function preciosAtiendex() {
     return `- ${p.nombre}${prof}: ${fmt(p.precio_mensual)} por mes.${extra}`;
   });
   filas.push(`- Sin costo de setup${prueba ? ` y con ${prueba} días gratis` : ''}.`);
-  return `Precios vigentes de Atiendex (Superadmin → Planes; abono mensual, precio final: PymeAtenta factura como monotributo, con Factura C, y no se suma nada; si otro texto no coincide, valen estos):\n${filas.join('\n')}`;
+  return `Precios vigentes de Atiendex (Superadmin → Planes; abono mensual, precio final: Sando Call factura como monotributo, con Factura C, y no se suma nada; si otro texto no coincide, valen estos):\n${filas.join('\n')}`;
+}
+
+/** Abono del CRM por usuario (Superadmin → IA → Planes, plan "crm"), en datos. null si el plan no es por usuario o no tiene precio. */
+async function planCrm() {
+  const p = await ajustes.plan('crm');
+  if (!p.por_usuario || !(Number(p.precio_mensual) > 0)) return null;
+  const vol = p.precio_usuario_volumen !== null && p.usuarios_volumen_desde ? { precio_usuario_volumen: Math.round(Number(p.precio_usuario_volumen)), usuarios_volumen_desde: Number(p.usuarios_volumen_desde) } : {};
+  return { nombre: p.nombre, precio_usuario: Math.round(Number(p.precio_mensual)), ...vol };
+}
+
+/** El abono del CRM en texto para el entrenamiento: así el bot dice este precio y no otro. */
+function textoPlanCrm(p) {
+  if (!p) return '';
+  const fmt = (n) => `$${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
+  const vol = p.precio_usuario_volumen ? ` Desde ${p.usuarios_volumen_desde} usuarios activos, ${fmt(p.precio_usuario_volumen)} por usuario por mes (para todos los usuarios).` : '';
+  return `Abono vigente del CRM (Superadmin → Planes; manda sobre cualquier otro texto): ${fmt(p.precio_usuario)} por usuario activo por mes.${vol} El setup del CRM no cambia. Precio final: Sando Call factura como monotributo, con Factura C, y no se suma nada.`;
 }
 
 /** Los planes de Atiendex con precio, en datos: con esto el bot arma la respuesta de precio si la IA no la da. */
@@ -457,7 +473,7 @@ async function planesAtiendex() {
     .sort((a, b) => a.precio_mensual - b.precio_mensual);
 }
 
-/** Lo que el bot de PymeAtenta necesita para atender: entrenamiento y rubros para la demo en vivo. */
+/** Lo que el bot de Sando Call necesita para atender: entrenamiento y rubros para la demo en vivo. */
 async function casaBotConfig(tenant) {
   const cfg = casa.leer(tenant);
   const rubros = require('../rubros');
@@ -473,9 +489,16 @@ async function casaBotConfig(tenant) {
     key: 'turnos', nombre: 'Atiendex (negocio con turnos)', descripcion: 'Recepcionista de turnos 24/7', empresa: 'Barbería Don Nico',
     prompt: `Sos ${barb.bot}, el recepcionista de WhatsApp de "Barbería Don Nico". Das turnos: preguntás qué servicio quiere (${barb.servicios.map((s) => `${s.nombre} ${s.duracion_min} min`).join(', ')}), con quién (Nico o Fede, o el primero libre) y para cuándo; y ofrecés 2 o 3 horarios concretos libres (día y hora) para que elija uno. Cuando elige, confirmás el turno con día, hora, servicio y profesional, y avisás que el día anterior le llega un recordatorio para confirmar con 1, cambiar con 2 o cancelar con 3. También reprogramás, cancelás y anotás en lista de espera si no hay lugar. Horario: martes a viernes de 10 a 20 y sábados de 10 a 18. Mensajes cortos, de vos.`,
   });
-  const entrenamiento = { ...cfg.entrenamiento };
+  const marca = require('../marca');
+  // El nombre anterior nunca llega al bot, aunque quede en algún texto guardado
+  const entrenamiento = Object.fromEntries(Object.entries(cfg.entrenamiento || {}).map(([k, v]) => [k, marca.sinMarcaVieja(v)]));
   entrenamiento.atiendex = [entrenamiento.atiendex, await preciosAtiendex().catch(() => '')].filter(Boolean).join('\n');
-  return { activo: true, entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos, atiendex_planes: await planesAtiendex().catch(() => []) };
+  const crm = await planCrm().catch(() => null);
+  entrenamiento.precios = [entrenamiento.precios, textoPlanCrm(crm)].filter(Boolean).join('\n');
+  return {
+    activo: true, entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos,
+    atiendex_planes: await planesAtiendex().catch(() => []), crm_plan: crm, marca: marca.publica(),
+  };
 }
 
 // ========================================
@@ -495,7 +518,7 @@ async function casaBotConfig(tenant) {
 async function estadoBot(tenant, telefono = null) {
   const e = await usoIa.estado(tenant);
   let motivo = e.motivo;
-  // El número de PymeAtenta no tiene cupo propio: solo lo cortan la IA apagada o el tope de la plataforma
+  // El número de Sando Call no tiene cupo propio: solo lo cortan la IA apagada o el tope de la plataforma
   if (casa.esCasa(tenant)) {
     motivo = ['apagada', 'tope_global'].includes(motivo) ? motivo : null;
     telefono = null;
@@ -599,7 +622,7 @@ router.post('/whatsapp-anuncio', requireModulo('whatsapp_bot'), intakeAuth, asyn
 });
 
 // ========================================
-// Bot de WhatsApp de PymeAtenta (pymeatenta-bot): el bot no toca la base,
+// Bot de WhatsApp de Sando Call (pymeatenta-bot): el bot no toca la base,
 // guarda todo por acá. Ver services/waBot.js.
 //   POST /wa-mensaje { telefono, direccion: 'in'|'out', enviado_por, texto, media?, wa_id, timestamp, nombre, ref_canal? }
 //        ref_canal: el "(ref: canal)" que agrega la página al mensaje (el bot ya lo sacó del texto)
@@ -623,7 +646,7 @@ router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req
     // Un vendedor contestó desde el teléfono (no desde el bot): el bot se calla en esa charla
     if (!g.duplicado && direccion === 'out' && enviadoPor === 'vendedor') await waBot.pausar(b.telefono, 'vendedor');
     const esCasa = casa.esCasa(req.tenant);
-    // Canal de marketing que mandó la página: al chat (número de PymeAtenta) y al lead si ya existe sin canal
+    // Canal de marketing que mandó la página: al chat (número de Sando Call) y al lead si ya existe sin canal
     const refCanal = direccion === 'in' && !g.duplicado ? origen.normalizarCanal(b.ref_canal) : null;
     if (refCanal) {
       await (esCasa ? require('../services/casa/turno').registrarRef(b.telefono, refCanal) : origen.ponerCanalRef(g.lead_id, refCanal))
@@ -642,7 +665,7 @@ router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req
     }
     const estado = await waBot.estadoCharla(b.telefono, { reanudarHoras });
     if (estado.reanudado) console.log(`[wa-mensaje] ${req.tenant.slug}: el bot volvió a atender un chat pausado (pasaron ${cfgCasa.reanudar_horas} h sin respuesta)`);
-    // Número de PymeAtenta: quién escribe (cliente con sus cuentas, prospecto o el dueño)
+    // Número de Sando Call: quién escribe (cliente con sus cuentas, prospecto o el dueño)
     const contacto = esCasa && direccion === 'in' && !g.duplicado
       ? await require('../services/casa/contacto').identificar(b.telefono, { pool, cfg: cfgCasa, telefonoBot: req.tenant.config?.wa_estado?.telefono })
         .catch((e) => { console.error('[wa-mensaje] identificar contacto:', e.message); return { modo: 'ventas' }; })
@@ -688,12 +711,12 @@ router.post('/wa-lead', requireModulo('whatsapp_bot'), intakeAuth, async (req, r
   }
 });
 
-// POST /casa-turno { telefono, datos, nombre_wa?, ultimo? }  solo el número de PymeAtenta (services/casa/turno.js):
+// POST /casa-turno { telefono, datos, nombre_wa?, ultimo? }  solo el número de Sando Call (services/casa/turno.js):
 // lead del prospecto, verificación de pagos, links, tareas de soporte, pausa y avisos al dueño.
 // Devuelve { mensajes } para que el bot los mande después de su respuesta.
 router.post('/casa-turno', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
   try {
-    if (!casa.esCasa(req.tenant)) return res.status(404).json({ ok: false, error: 'Solo para el número de PymeAtenta' });
+    if (!casa.esCasa(req.tenant)) return res.status(404).json({ ok: false, error: 'Solo para el número de Sando Call' });
     const b = req.body || {};
     if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
     const r = await require('../services/casa/turno').procesar(b);
@@ -768,7 +791,7 @@ router.post('/wa-estado', intakeAuth, async (req, res) => {
     if (antes.estado !== b.estado || antes.telefono !== telefono) {
       await provision.actualizarTenant(t.id, { config: { wa_estado: { estado: b.estado, telefono, desde: new Date().toISOString() } } });
     }
-    // manual = lo desconectó PymeAtenta desde el panel: no es una caída, no se avisa
+    // manual = lo desconectó Sando Call desde el panel: no es una caída, no se avisa
     const seCayo = !b.manual && antes.estado === 'conectado' && ['desconectado', 'cerrada'].includes(b.estado);
     if (seCayo) {
       const cerrada = b.estado === 'cerrada';
@@ -777,7 +800,7 @@ router.post('/wa-estado', intakeAuth, async (req, res) => {
         : 'El WhatsApp del bot se desconectó. Estamos reintentando solos; si en unos minutos sigue así, revisá que el teléfono tenga internet.';
       await avisos.avisarDuenos(t, { tipo: 'whatsapp_desconectado', titulo: 'WhatsApp desconectado', mensaje }).catch((e) => console.error('[wa-estado] aviso dueños:', e.message));
       await avisos.crear({ tenantId: t.id, tipo: 'whatsapp_desconectado', nivel: cerrada ? 'alerta' : 'info', titulo: `${t.nombre} (${t.slug}): WhatsApp ${cerrada ? 'desvinculado' : 'desconectado'}`, detalle: { telefono, estado: b.estado } }).catch(() => {});
-      // WhatsApp al dueño de PymeAtenta desde su número (si el que se cayó es ese mismo, no hay por dónde)
+      // WhatsApp al dueño de Sando Call desde su número (si el que se cayó es ese mismo, no hay por dónde)
       if (!casa.esCasa(t) && avisoWaPermitido(t.id, b.estado)) {
         const r = await require('../services/waCasa').avisarAlDueno(
           `⚠️ ${t.nombre} (${t.slug}): el WhatsApp del bot ${cerrada ? 'se desvinculó (hay que volver a escanear el QR)' : 'se desconectó'}${telefono ? ` · número ${telefono}` : ''}.\nPanel → Tenants → ${t.nombre} → WhatsApp.`,

@@ -2,14 +2,14 @@
  * ============================================
  * WHATSAPP DE LA CUENTA DESDE EL CRM  (/api/whatsapp-conexion)
  * ============================================
- * Para las cuentas con el bot de PymeAtenta (un número por cuenta). Sin contraseña aparte:
+ * Para las cuentas con el bot de Sando Call (un número por cuenta). Sin contraseña aparte:
  * entra quien tiene el rol (dueño, admin o gerente). Todo queda en Auditoría.
  *
  *   GET  /              estado del número (conectado, esperando_qr con el QR, desconectado)
  *   POST /conectar      pide el QR para escanear (si ya está conectado no toca nada)
  *   POST /desconectar   cierra la sesión de WhatsApp (solo dueño o admin)
  *   POST /vinculo       { telefono? } link de un solo uso (1 h) para que otra persona escanee el QR;
- *                       con teléfono se lo manda por WhatsApp desde el número de PymeAtenta
+ *                       con teléfono se lo manda por WhatsApp desde el número de Sando Call
  */
 const express = require('express');
 const waVinculo = require('../services/waVinculo');

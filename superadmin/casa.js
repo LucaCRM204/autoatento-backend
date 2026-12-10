@@ -1,5 +1,5 @@
 /**
- * Panel → Bot de WhatsApp: el número de PymeAtenta (tenant COBRANZAS_WA_SLUG, default "pymeatenta").
+ * Panel → Bot de WhatsApp: el número de Sando Call (tenant COBRANZAS_WA_SLUG, default "pymeatenta").
  *
  *   GET    /bot                              conexión, ajustes, entrenamiento, avisos en cola
  *   PUT    /bot/config                       { aviso_whatsapp, reanudar_horas, horario, entrenamiento, origenes }
@@ -218,9 +218,9 @@ router.post('/bot/aviso-prueba', h(async (req, res) => {
   const t = await tenantCasa();
   const destino = casaAvisos.destinoAvisos(t);
   try {
-    await runWithTenant(t, () => waBot.llamarBot('post', '/avisar', { telefono: destino, texto: '✅ Aviso de prueba del bot de PymeAtenta: acá te van a llegar los leads calientes, los pedidos de una persona, el soporte y los reclamos.' }, { tenant: t, timeout: 30000 }));
+    await runWithTenant(t, () => waBot.llamarBot('post', '/avisar', { telefono: destino, texto: '✅ Aviso de prueba del bot de Sando Call: acá te van a llegar los leads calientes, los pedidos de una persona, el soporte y los reclamos.' }, { tenant: t, timeout: 30000 }));
   } catch (e) {
-    return res.status(e.status === 409 ? 409 : 502).json({ ok: false, error: e.status === 409 ? 'El WhatsApp de PymeAtenta no está conectado' : e.message });
+    return res.status(e.status === 409 ? 409 : 502).json({ ok: false, error: e.status === 409 ? 'El WhatsApp de Sando Call no está conectado' : e.message });
   }
   await auditar(req, 'bot_casa_aviso_prueba', t.id, null);
   res.json({ ok: true, destino: destino ? `WhatsApp ${casaAvisos.telLegible(destino)}` : 'Mensajes para mí' });

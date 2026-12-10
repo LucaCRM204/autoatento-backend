@@ -1,6 +1,6 @@
 /**
  * ============================================
- * ROUTES/LEADS.JS - PYMEATENTA (multi-rubro)
+ * ROUTES/LEADS.JS - SANDO CALL (multi-rubro)
  * ============================================
  * FEATURES:
  * - Asignación directa por round-robin / distribución ponderada
@@ -159,7 +159,7 @@ router.get('/exportar', authenticateToken, async (req, res) => {
 
   const ExcelJS = require('exceljs');
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'PymeAtenta';
+  wb.creator = 'Sando Call';
   const ws = wb.addWorksheet(crm.vocabulario?.leads || 'Leads');
   ws.columns = [
     { header: 'ID', key: 'id', width: 8 },

@@ -1,5 +1,5 @@
 -- ============================================
--- PYMEATENTA — Cobranzas (base de control)
+-- SANDO CALL — Cobranzas (base de control)
 -- ============================================
 -- Conversaciones del bot, bloques de excedente, cobros, pagos (Mercado Pago y
 -- transferencias), mora, facturas (ARCA) e IPC. Idempotente: lo corre
@@ -89,7 +89,7 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
--- Tipo de cuenta: solo 'cliente' es plata real. demo (de ventas), interno (PymeAtenta) y prueba
+-- Tipo de cuenta: solo 'cliente' es plata real. demo (de ventas), interno (Sando Call) y prueba
 -- quedan fuera de cobranzas, mora, métricas y topes de monotributo (siempre con no_facturar = 1).
 SET @c := (SELECT COUNT(*) FROM information_schema.COLUMNS
             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'facturacion_clientes' AND COLUMN_NAME = 'tipo_cuenta');

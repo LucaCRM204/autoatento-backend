@@ -91,7 +91,7 @@ router.post('/pedir-mas', responder(async (req, res) => {
     detalle: { respuestas, mensaje, pedido_por: req.user.email, mes: e.mes, usadas: e.usadas, cupo: e.cupo },
   });
   await auditarUsuario(req, 'ia_pedir_mas', { respuestas, aviso_id: r.id });
-  res.status(201).json({ ok: true, mensaje: 'Listo: le avisamos a PymeAtenta. Te contactamos para habilitarte el paquete.' });
+  res.status(201).json({ ok: true, mensaje: 'Listo: le avisamos a Sando Call. Te contactamos para habilitarte el paquete.' });
 }));
 
 router.get('/negocio', responder(async (req, res) => {

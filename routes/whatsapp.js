@@ -80,7 +80,7 @@ async function charlaDelLead(lead) {
 router.get('/estado', authenticateToken, async (req, res) => {
   try {
     if (wa.usaBotPymeatenta()) {
-      // Bot de PymeAtenta: un número por tenant, el estado lo da el bot
+      // Bot de Sando Call: un número por tenant, el estado lo da el bot
       const e = await wa.estadoConexion();
       const resumen = !e.alcanzable ? 'sin_respuesta'
         : e.estado === 'conectado' ? 'conectado'
@@ -206,7 +206,7 @@ async function enviarPorBot(req, res, extra) {
 }
 
 /**
- * Vendedor que escribe desde la ficha, por el bot de PymeAtenta (el número del negocio).
+ * Vendedor que escribe desde la ficha, por el bot de Sando Call (el número del negocio).
  * Para cuidar el número: solo a clientes que ya escribieron y que no pidieron la baja.
  * Al escribir el vendedor, el bot se calla en esa charla.
  */
@@ -226,7 +226,7 @@ async function enviarPorBotPymeatenta(req, res, lead, extra) {
     await wa.pausar(destino, 'vendedor');
     res.json({ ok: true });
   } catch (e) {
-    console.error('[whatsapp] enviar (bot PymeAtenta):', e.message);
+    console.error('[whatsapp] enviar (bot Sando Call):', e.message);
     res.status(e.status === 409 ? 409 : 502).json({ ok: false, error: e.message });
   }
 }

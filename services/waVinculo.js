@@ -1,5 +1,5 @@
 /**
- * Vincular el WhatsApp de una cuenta (bot de PymeAtenta, un número por cuenta) sin contraseñas:
+ * Vincular el WhatsApp de una cuenta (bot de Sando Call, un número por cuenta) sin contraseñas:
  *
  *   - Superadmin: desde el panel (Tenants → cuenta → WhatsApp).
  *   - Dueño (y director/gerente): desde su CRM (sección WhatsApp).
@@ -22,7 +22,7 @@ const HORAS = 1;
 const hash = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 const err = (status, msg) => Object.assign(new Error(msg), { status });
 
-/** ¿Esta cuenta usa el bot de PymeAtenta? (las que tienen bot propio se manejan aparte) */
+/** ¿Esta cuenta usa el bot de Sando Call? (las que tienen bot propio se manejan aparte) */
 function disponible(t = currentTenant()) {
   return !t?.config?.wa_bot_url && !!(process.env.PYMEATENTA_BOT_URL && process.env.PYMEATENTA_BOT_SECRET);
 }
@@ -50,7 +50,7 @@ async function estado(t = currentTenant()) {
  * Devuelve el estado del bot después del pedido.
  */
 async function conectar(t = currentTenant()) {
-  if (!disponible(t)) throw err(409, 'Esta cuenta no usa el WhatsApp de PymeAtenta');
+  if (!disponible(t)) throw err(409, 'Esta cuenta no usa el WhatsApp de Sando Call');
   if (t.estado && t.estado !== 'activo') throw err(409, 'La cuenta no está activa');
   const actual = await estado(t);
   if (actual.estado === 'conectado') return { ...actual, ya_conectado: true };
@@ -61,7 +61,7 @@ async function conectar(t = currentTenant()) {
 
 /** Cierra la sesión de WhatsApp (hay que volver a escanear). Solo superadmin y dueño, nunca el link. */
 async function desconectar(t = currentTenant()) {
-  if (!disponible(t)) throw err(409, 'Esta cuenta no usa el WhatsApp de PymeAtenta');
+  if (!disponible(t)) throw err(409, 'Esta cuenta no usa el WhatsApp de Sando Call');
   const r = await waBot.llamarBot('post', '/desconectar', {}, { tenant: t, timeout: 20000 });
   await provision.actualizarTenant(t.id, { config: { wa_estado: { estado: 'desconectado', telefono: null, desde: new Date().toISOString() } } });
   registry.invalidate();
@@ -70,7 +70,7 @@ async function desconectar(t = currentTenant()) {
 
 /** Link de vinculación (1 h, un solo uso). Uno nuevo invalida los anteriores. */
 async function crearLink(t = currentTenant(), { creadoPor = null } = {}) {
-  if (!disponible(t)) throw err(409, 'Esta cuenta no usa el WhatsApp de PymeAtenta');
+  if (!disponible(t)) throw err(409, 'Esta cuenta no usa el WhatsApp de Sando Call');
   const token = crypto.randomBytes(24).toString('base64url');
   await pool.execute('UPDATE wa_vinculos SET used_at = NOW() WHERE used_at IS NULL');
   await pool.execute(
@@ -102,7 +102,7 @@ async function usarLink(token, { accion = 'estado' } = {}) {
   const t = currentTenant();
   const v = await vinculoValido(token);
   if (!v) throw err(410, INVALIDO);
-  if (!disponible(t)) throw err(409, 'Esta cuenta no usa el WhatsApp de PymeAtenta');
+  if (!disponible(t)) throw err(409, 'Esta cuenta no usa el WhatsApp de Sando Call');
   const e = accion === 'conectar' ? await conectar(t) : await estado(t);
   const conectado = e.estado === 'conectado';
   if (conectado) await pool.execute('UPDATE wa_vinculos SET used_at = NOW() WHERE id = ?', [v.id]);

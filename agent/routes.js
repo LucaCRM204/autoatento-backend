@@ -241,7 +241,7 @@ router.put('/config', requireRole(ADMIN), async (req, res) => {
     // Prender o apagar la IA lo decide el superadmin (panel > tenant > IA). El dueño elige
     // cómo trabaja el agente: modo sombra (todo con aprobación) o automático.
     if (req.body?.mode === 'off') {
-      return res.status(403).json({ ok: false, error: 'Prender o apagar la IA lo decide PymeAtenta. Podés elegir modo sombra (todo pasa por aprobación) o automático.' });
+      return res.status(403).json({ ok: false, error: 'Prender o apagar la IA lo decide Sando Call. Podés elegir modo sombra (todo pasa por aprobación) o automático.' });
     }
     const r = await config.set(req.body, req.user.id);
     if (r.ok) console.log(`🤖 Config del agente actualizada por ${req.user.name}:`, JSON.stringify(req.body));

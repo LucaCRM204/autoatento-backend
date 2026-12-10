@@ -39,7 +39,7 @@ async function volcarBase(c, db, archivo) {
   gz.pipe(salida);
   const w = (s) => new Promise((r) => (gz.write(s) ? r() : gz.once('drain', r)));
   const [[{ v }]] = await c.query('SELECT VERSION() v');
-  await w(`-- PymeAtenta backup ${new Date().toISOString()} · MySQL ${v}\n-- Base: ${db}\nSET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n\n`);
+  await w(`-- Sando Call backup ${new Date().toISOString()} · MySQL ${v}\n-- Base: ${db}\nSET NAMES utf8mb4;\nSET FOREIGN_KEY_CHECKS=0;\nSET UNIQUE_CHECKS=0;\nSET SQL_MODE='NO_AUTO_VALUE_ON_ZERO';\n\n`);
   const [tabs] = await c.query('SELECT TABLE_NAME n, TABLE_TYPE t FROM information_schema.TABLES WHERE TABLE_SCHEMA=? ORDER BY TABLE_TYPE, TABLE_NAME', [db]);
   const detalle = {};
   let filasTot = 0;

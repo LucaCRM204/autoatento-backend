@@ -40,14 +40,14 @@ async function llamar(metodo, ruta, data, { idem = null } = {}) {
 async function crearPreferencia({ cobro, tenant, fact }) {
   const app = require('./cobros').linkFacturacion(tenant) || undefined;
   const body = {
-    items: [{ id: `cobro-${cobro.id}`, title: `PymeAtenta · ${cobro.descripcion}`.slice(0, 250), quantity: 1, unit_price: r2(cobro.total), currency_id: 'ARS' }],
+    items: [{ id: `cobro-${cobro.id}`, title: `Sando Call · ${cobro.descripcion}`.slice(0, 250), quantity: 1, unit_price: r2(cobro.total), currency_id: 'ARS' }],
     external_reference: `cobro:${cobro.id}`,
     ...(fact?.email_facturacion ? { payer: { email: fact.email_facturacion } } : {}),
     ...(urlWebhook() ? { notification_url: urlWebhook() } : {}),
     ...(app ? { back_urls: { success: `${app}?pago=ok`, failure: `${app}?pago=error`, pending: `${app}?pago=pendiente` }, auto_return: 'approved' } : {}),
     // Todos los medios: tarjeta de crédito (hasta 12 cuotas) o débito, dinero en cuenta, Rapipago y Pago Fácil
     payment_methods: { installments: 12, excluded_payment_types: [], excluded_payment_methods: [] },
-    statement_descriptor: 'PYMEATENTA',
+    statement_descriptor: 'SANDOCALL',
     metadata: { cobro_id: cobro.id, tenant_id: tenant.id },
   };
   // La clave cambia si cambia la URL de aviso: así un link regenerado no devuelve la preferencia vieja
@@ -62,7 +62,7 @@ async function crearSuscripcion({ tenant, fact, monto }) {
   if (!fact?.email_facturacion) return { ok: false, error: 'Falta el email de facturación del cliente (Mercado Pago lo pide para la suscripción)' };
   const app = require('./cobros').linkFacturacion(tenant);
   const body = {
-    reason: `PymeAtenta · abono ${tenant.nombre}`.slice(0, 250),
+    reason: `Sando Call · abono ${tenant.nombre}`.slice(0, 250),
     external_reference: `tenant:${tenant.id}`,
     payer_email: fact.email_facturacion,
     auto_recurring: { frequency: 1, frequency_type: 'months', transaction_amount: r2(monto), currency_id: 'ARS' },

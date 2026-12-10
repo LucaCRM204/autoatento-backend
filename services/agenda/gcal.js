@@ -3,7 +3,7 @@
  * Google (botón en Configuración > Equipo); los tokens se guardan cifrados.
  *   - Los turnos se copian a su calendario (alta, cambio de horario y cancelación).
  *   - Lo que tenga ocupado en su calendario (eventos que no vienen de la agenda) bloquea esos horarios.
- * Variables (las carga PymeAtenta una vez, de su proyecto de Google Cloud):
+ * Variables (las carga Sando Call una vez, de su proyecto de Google Cloud):
  *   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
  *   (para pruebas: GOOGLE_OAUTH_URL, GOOGLE_TOKEN_URL, GOOGLE_API_URL)
  * Si Google falla, la agenda sigue andando: se anota el error en la integración y listo.
@@ -25,7 +25,7 @@ const redirectUri = () => `${oauth.apiPublica()}/public/agenda/google/callback`;
 const fail = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
 function urlConexion({ profesionalId, userId }) {
-  if (!disponible()) throw fail('La conexión con Google Calendar todavía no está habilitada en PymeAtenta', 503);
+  if (!disponible()) throw fail('La conexión con Google Calendar todavía no está habilitada en Sando Call', 503);
   const state = oauth.firmar({ t: currentTenant().slug, u: userId, p: Number(profesionalId), i: 'google' });
   const q = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID, redirect_uri: redirectUri(), response_type: 'code', scope: ALCANCE,

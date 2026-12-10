@@ -16,7 +16,7 @@
  *
  * Accesos (mismo alcance que editar; las contraseñas no se ven nunca, se manda un link):
  *   POST    /:id/link              link para elegir contraseña (un solo uso, 24 h)
- *   POST    /:id/link/whatsapp     { telefono? } el link por WhatsApp desde el número de PymeAtenta
+ *   POST    /:id/link/whatsapp     { telefono? } el link por WhatsApp desde el número de Sando Call
  *   POST    /:id/forzar-cambio     { activo } elegir otra contraseña en el próximo ingreso
  *   POST    /:id/bloquear          { activo } bloquear / desbloquear (corta sus sesiones)
  *   POST    /:id/cerrar-sesiones   invalida todos sus ingresos

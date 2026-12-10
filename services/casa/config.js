@@ -1,6 +1,6 @@
 /**
- * Bot de WhatsApp de PymeAtenta ("la casa"): un solo número que atiende la página, Google Ads,
- * avisos de cobro y soporte. Vive en el tenant interno de PymeAtenta (COBRANZAS_WA_SLUG,
+ * Bot de WhatsApp de Sando Call ("la casa"): un solo número que atiende la página, Google Ads,
+ * avisos de cobro y soporte. Vive en el tenant interno de Sando Call (COBRANZAS_WA_SLUG,
  * default "pymeatenta") y usa el mismo servicio pymeatenta-bot que los clientes.
  *
  * Su configuración va en tenants.config.casa_bot (se edita en Panel → Bot de WhatsApp):
@@ -85,7 +85,7 @@ const ENTRENAMIENTO_DEFAULT = {
 - Para que el bot vuelva a atender un chat que tomó una persona: en la ficha del lead, "Volver a activar bot".
 - Para cambiar precios, horarios o lo que responde el bot: en el CRM, Configuración → Entrenamiento del bot.
 - Pagos y facturas: en el CRM, Mi cuenta → Facturación (ahí está el link de pago, el débito automático y las facturas).`,
-  tono: 'Cálido, directo y concreto, como una persona del equipo de PymeAtenta. Español rioplatense, de vos.',
+  tono: 'Cálido, directo y concreto, como una persona del equipo de Sando Call. Español rioplatense, de vos.',
   extra: '',
 };
 
@@ -93,8 +93,8 @@ const ORIGENES_DEFAULT = {
   // Textos que trae el mensaje cuando el prospecto viene de un anuncio de Google (los de un recurso
   // de mensaje o de un link con texto propio). La página no distingue a quien llegó por Google Ads.
   google_ads: ['google'],
-  // Mensajes que arma pymeatenta.vercel.app en sus botones y formulario
-  pagina: ['quiero info de pymeatenta', 'diagnóstico gratis', 'diagnostico gratis', 'quiero consultar por', 'quiero ver una demo del crm',
+  // Mensajes que arman los botones y el formulario del sitio público (SITIO_URL; también los del sitio anterior)
+  pagina: ['quiero info de sando call', 'quiero info de pymeatenta', 'diagnóstico gratis', 'diagnostico gratis', 'quiero consultar por', 'quiero ver una demo del crm',
     'me interesa el pack', 'atiendex', 'quiero cotizar un software a medida', 'quiero aprovechar el', 'quiero más información', 'mandame esta cuenta'],
 };
 
