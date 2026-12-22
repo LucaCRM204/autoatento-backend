@@ -87,7 +87,7 @@ describe('Llamador IA', () => {
 
   before(async () => {
     await iniciarRetell();
-    Object.assign(process.env, { RETELL_API_KEY: KEY, RETELL_API_URL: R.url, PUBLIC_API_URL: 'https://api.pymeatenta.test/api', LLAMADOR_TELEFONIA_USD_MIN: '0.3488', LLAMADOR_PLATAFORMA_USD_MIN: '0.08' });
+    Object.assign(process.env, { LLAMADOR_HABILITADO: '1', RETELL_API_KEY: KEY, RETELL_API_URL: R.url, PUBLIC_API_URL: 'https://api.pymeatenta.test/api', LLAMADOR_TELEFONIA_USD_MIN: '0.3488', LLAMADOR_PLATAFORMA_USD_MIN: '0.08' });
     E = require('../testing/entorno');
     motor = require('../services/llamador/motor');
     horario = require('../services/llamador/horario');
@@ -100,7 +100,7 @@ describe('Llamador IA', () => {
     await E.crearSuperadmin();
     const { levantarServer } = require('../scripts/lib/test-server');
     srv = await levantarServer({
-      TENANTS_SOLO_PREFIJO: E.PREFIJO, TENANT_CACHE_TTL_MS: '500', AGENT_DISABLED: '1', RESEND_API_KEY: '', AGENDA_JOBS: '0', LLAMADOR_JOBS: '0',
+      TENANTS_SOLO_PREFIJO: E.PREFIJO, TENANT_CACHE_TTL_MS: '500', AGENT_DISABLED: '1', RESEND_API_KEY: '', AGENDA_JOBS: '0', LLAMADOR_JOBS: '0', LLAMADOR_HABILITADO: '1',
       RETELL_API_KEY: KEY, RETELL_API_URL: R.url, PUBLIC_API_URL: 'https://api.pymeatenta.test/api', OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '',
     });
     saTok = (await api().post('/api/superadmin/login').send({ email: E.SA_EMAIL, password: E.SA_PASSWORD })).body.token;

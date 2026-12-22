@@ -87,7 +87,7 @@ app.use('/api/public/agenda', require('./routes/agendaPublica')); // Atiendex: O
 app.use('/api/public/llamador', require('./routes/llamadorPublico')); // Llamador IA: avisos firmados del proveedor de voz
 app.use('/api/public', publicTenantRouter);
 
-// Panel superadmin de Sando Call (login propio, sin tenant)
+// Panel superadmin de Alluma CRM (login propio, sin tenant)
 app.use('/api/superadmin', require('./superadmin/routes'));
 
 // De acá en adelante todo /api corre dentro del contexto de un tenant
@@ -175,7 +175,7 @@ app.use(errores.middleware);
 
 // Ruta raíz
 app.get('/', (_req, res) => res.json({
-  message: 'Sando Call Backend API',
+  message: 'Alluma CRM Backend API',
   version: '2.0.0',
   features: ['multi-tenant', 'realtime', 'presence', 'activity-tracking', 'auto-reassignment', 'metas', 'distribucion-ponderada']
 }));
@@ -234,7 +234,7 @@ if (process.env.NODE_ENV !== 'test' && process.env.LLAMADOR_JOBS !== '0') {
 // Uso mensual por CRM (usuarios activos y leads, para el panel): cada hora
 require('./superadmin/uso').startUsoJob();
 
-// Bot de Sando Call: avisos al dueño que quedaron en cola (fuera de horario o con el WhatsApp caído)
+// Bot de la plataforma: avisos al dueño que quedaron en cola (fuera de horario o con el WhatsApp caído)
 if (process.env.NODE_ENV !== 'test') require('./services/casa/avisos').iniciar();
 
 // Corta los sockets de tenants suspendidos o de baja (el panel además los
@@ -246,7 +246,7 @@ const PORT = process.env.PORT || 3001;
 require('./bootstrap')()
   .finally(() => agent.start({ pool, io }))
   .finally(() => server.listen(PORT, () => {
-    console.log(`\n🚀 Sando Call backend escuchando en puerto ${PORT}`);
+    console.log(`\n🚀 Alluma CRM backend escuchando en puerto ${PORT}`);
     console.log(`🏢 Multi-tenant: header X-Tenant o /api/t/<slug>/...`);
     console.log(`⚡ WebSockets habilitados (rooms por tenant)`);
     console.log(`⚖️  Distribución ponderada activa`);

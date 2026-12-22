@@ -1,7 +1,7 @@
 {
   "name": "pymeatenta-backend",
   "version": "2.0.0",
-  "description": "Sando Call: backend multi-tenant del CRM para PyMEs de cualquier rubro (CRM + bot de WhatsApp con IA + Agente IA)",
+  "description": "Alluma CRM: backend multi-tenant del CRM para concesionarias (CRM + bot de WhatsApp con IA + Agente IA)",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

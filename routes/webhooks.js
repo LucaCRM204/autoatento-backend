@@ -419,14 +419,14 @@ router.get('/bot-config', intakeAuth, async (req, res) => {
     entrenamiento: tenantConfig('info_negocio', null, null) || {},
     horario: tenant.config?.bot_horario || (casa.esCasa(tenant) ? casa.HORARIO_DEFAULT : null),
     zona_horaria: tenant.config?.timezone || 'America/Argentina/Buenos_Aires',
-    // Solo el número de Sando Call: modo ventas / cliente (ver services/casa)
+    // Solo el número de la plataforma: modo ventas / cliente (ver services/casa)
     ...(cfgCasa ? { casa: cfgCasa } : {}),
     // Atiendex: el bot es recepcionista de turnos (pide el contexto de la agenda en cada mensaje)
     ...(tenant.modulos?.agenda && !casa.esCasa(tenant) ? { atiendex: { activo: true } } : {}),
   });
 });
 
-/** Lo que el bot de Sando Call necesita para atender: entrenamiento y rubros para la demo en vivo. */
+/** Lo que el bot de la plataforma necesita para atender: entrenamiento y rubros para la demo en vivo. */
 async function casaBotConfig(tenant) {
   const cfg = casa.leer(tenant);
   const rubros = require('../rubros');
@@ -447,7 +447,7 @@ async function casaBotConfig(tenant) {
   const entrenamiento = Object.fromEntries(Object.entries(cfg.entrenamiento || {}).map(([k, v]) => [k, marca.sinMarcaVieja(v)]));
   return {
     activo: true, entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos,
-    marca: marca.publica(),
+    marca: marca.casaPublica(),
   };
 }
 
@@ -467,7 +467,7 @@ async function casaBotConfig(tenant) {
 async function estadoBot(tenant, telefono = null) {
   const e = await usoIa.estado(tenant);
   let motivo = e.motivo;
-  // El número de Sando Call no tiene cupo propio: solo lo cortan la IA apagada o el tope de la plataforma
+  // El número de la plataforma no tiene cupo propio: solo lo cortan la IA apagada o el tope de la plataforma
   if (casa.esCasa(tenant)) {
     motivo = ['apagada', 'tope_global'].includes(motivo) ? motivo : null;
     telefono = null;
@@ -571,7 +571,7 @@ router.post('/whatsapp-anuncio', requireModulo('whatsapp_bot'), intakeAuth, asyn
 });
 
 // ========================================
-// Bot de WhatsApp de Sando Call (pymeatenta-bot): el bot no toca la base,
+// Bot de WhatsApp de Alluma CRM (pymeatenta-bot): el bot no toca la base,
 // guarda todo por acá. Ver services/waBot.js.
 //   POST /wa-mensaje { telefono, direccion: 'in'|'out', enviado_por, texto, media?, wa_id, timestamp, nombre, ref_canal? }
 //        ref_canal: el "(ref: canal)" que agrega la página al mensaje (el bot ya lo sacó del texto)
@@ -595,7 +595,7 @@ router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req
     // Un vendedor contestó desde el teléfono (no desde el bot): el bot se calla en esa charla
     if (!g.duplicado && direccion === 'out' && enviadoPor === 'vendedor') await waBot.pausar(b.telefono, 'vendedor');
     const esCasa = casa.esCasa(req.tenant);
-    // Canal de marketing que mandó la página: al chat (número de Sando Call) y al lead si ya existe sin canal
+    // Canal de marketing que mandó la página: al chat (número de la plataforma) y al lead si ya existe sin canal
     const refCanal = direccion === 'in' && !g.duplicado ? origen.normalizarCanal(b.ref_canal) : null;
     if (refCanal) {
       await (esCasa ? require('../services/casa/turno').registrarRef(b.telefono, refCanal) : origen.ponerCanalRef(g.lead_id, refCanal))
@@ -614,7 +614,7 @@ router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req
     }
     const estado = await waBot.estadoCharla(b.telefono, { reanudarHoras });
     if (estado.reanudado) console.log(`[wa-mensaje] ${req.tenant.slug}: el bot volvió a atender un chat pausado (pasaron ${cfgCasa.reanudar_horas} h sin respuesta)`);
-    // Número de Sando Call: quién escribe (cliente con sus cuentas, prospecto o el dueño)
+    // Número de Alluma CRM: quién escribe (cliente con sus cuentas, prospecto o el dueño)
     const contacto = esCasa && direccion === 'in' && !g.duplicado
       ? await require('../services/casa/contacto').identificar(b.telefono, { pool, cfg: cfgCasa, telefonoBot: req.tenant.config?.wa_estado?.telefono })
         .catch((e) => { console.error('[wa-mensaje] identificar contacto:', e.message); return { modo: 'ventas' }; })
@@ -660,12 +660,12 @@ router.post('/wa-lead', requireModulo('whatsapp_bot'), intakeAuth, async (req, r
   }
 });
 
-// POST /casa-turno { telefono, datos, nombre_wa?, ultimo? }  solo el número de Sando Call (services/casa/turno.js):
+// POST /casa-turno { telefono, datos, nombre_wa?, ultimo? }  solo el número de la plataforma (services/casa/turno.js):
 // lead del prospecto, verificación de pagos, links, tareas de soporte, pausa y avisos al dueño.
 // Devuelve { mensajes } para que el bot los mande después de su respuesta.
 router.post('/casa-turno', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
   try {
-    if (!casa.esCasa(req.tenant)) return res.status(404).json({ ok: false, error: 'Solo para el número de Sando Call' });
+    if (!casa.esCasa(req.tenant)) return res.status(404).json({ ok: false, error: 'Solo para el número de la plataforma' });
     const b = req.body || {};
     if (!TEL_OK(b.telefono)) return res.status(400).json({ ok: false, error: 'Falta el teléfono' });
     const r = await require('../services/casa/turno').procesar(b);
@@ -740,7 +740,7 @@ router.post('/wa-estado', intakeAuth, async (req, res) => {
     if (antes.estado !== b.estado || antes.telefono !== telefono) {
       await provision.actualizarTenant(t.id, { config: { wa_estado: { estado: b.estado, telefono, desde: new Date().toISOString() } } });
     }
-    // manual = lo desconectó Sando Call desde el panel: no es una caída, no se avisa
+    // manual = lo desconectó Alluma CRM desde el panel: no es una caída, no se avisa
     const seCayo = !b.manual && antes.estado === 'conectado' && ['desconectado', 'cerrada'].includes(b.estado);
     if (seCayo) {
       const cerrada = b.estado === 'cerrada';
@@ -749,7 +749,7 @@ router.post('/wa-estado', intakeAuth, async (req, res) => {
         : 'El WhatsApp del bot se desconectó. Estamos reintentando solos; si en unos minutos sigue así, revisá que el teléfono tenga internet.';
       await avisos.avisarDuenos(t, { tipo: 'whatsapp_desconectado', titulo: 'WhatsApp desconectado', mensaje }).catch((e) => console.error('[wa-estado] aviso dueños:', e.message));
       await avisos.crear({ tenantId: t.id, tipo: 'whatsapp_desconectado', nivel: cerrada ? 'alerta' : 'info', titulo: `${t.nombre} (${t.slug}): WhatsApp ${cerrada ? 'desvinculado' : 'desconectado'}`, detalle: { telefono, estado: b.estado } }).catch(() => {});
-      // WhatsApp al dueño de Sando Call desde su número (si el que se cayó es ese mismo, no hay por dónde)
+      // WhatsApp al dueño de Alluma CRM desde su número (si el que se cayó es ese mismo, no hay por dónde)
       if (!casa.esCasa(t) && avisoWaPermitido(t.id, b.estado)) {
         const r = await require('../services/waCasa').avisarAlDueno(
           `⚠️ ${t.nombre} (${t.slug}): el WhatsApp del bot ${cerrada ? 'se desvinculó (hay que volver a escanear el QR)' : 'se desconectó'}${telefono ? ` · número ${telefono}` : ''}.\nPanel → Tenants → ${t.nombre} → WhatsApp.`,

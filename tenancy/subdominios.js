@@ -10,7 +10,7 @@
  *
  * Por eso un slug nuevo tiene que servir como subdominio: minúsculas, números
  * y guiones, sin guion al principio ni al final ni dos seguidos, y no puede
- * ser uno de los nombres reservados para Sando Call (www, api, app, ...).
+ * ser uno de los nombres reservados para Alluma CRM (www, api, app, ...).
  */
 const env = require('./env');
 
@@ -69,7 +69,7 @@ function problemaSlug(slug) {
     return 'Slug inválido: solo minúsculas, números y guiones (máx. 60), sin guion al principio ni al final';
   }
   if (s.includes('--')) return 'Slug inválido: no puede tener dos guiones seguidos';
-  if (reservados.has(s)) return `El slug "${s}" está reservado para Sando Call`;
+  if (reservados.has(s)) return `El slug "${s}" está reservado para Alluma CRM`;
   return null;
 }
 

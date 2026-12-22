@@ -20,8 +20,22 @@ const MODULOS = {
   agenda: { default: false, nombre: 'Agenda de turnos (Atiendex)' },
   crm_ventas: { default: true, nombre: 'Embudo de ventas del CRM' },
   // Llamador IA: llamadas con IA para recuperar leads fríos (campañas, cumplimiento No Llame, resultado en el CRM)
-  llamador: { default: false, nombre: 'Sando Call · Llamadas con IA' },
+  llamador: { default: false, nombre: 'Llamadas con IA' },
 };
+
+/**
+ * Alluma CRM: Atiendex y Llamadas con IA quedan en el código pero ocultos y apagados para las
+ * concesionarias. La agenda de turnos solo vale en cuentas de producto "atiendex"; el llamador
+ * solo si la plataforma lo habilita (LLAMADOR_HABILITADO=1). Sin eso, quedan apagados aunque
+ * el flag guardado diga otra cosa (no se borra nada de la base).
+ */
+function aplicarOcultos(modulos, { producto } = {}) {
+  const out = { ...modulos };
+  if (producto !== 'atiendex') out.agenda = false;
+  if (process.env.LLAMADOR_HABILITADO !== '1') out.llamador = false;
+  return out;
+}
+
 
 /** Devuelve todos los módulos con valor booleano (defaults + lo guardado). */
 function normalizarModulos(guardados) {
@@ -33,4 +47,4 @@ function normalizarModulos(guardados) {
   return out;
 }
 
-module.exports = { MODULOS, normalizarModulos };
+module.exports = { MODULOS, normalizarModulos, aplicarOcultos };

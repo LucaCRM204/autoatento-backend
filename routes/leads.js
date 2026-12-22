@@ -159,7 +159,7 @@ router.get('/exportar', authenticateToken, async (req, res) => {
 
   const ExcelJS = require('exceljs');
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'Sando Call';
+  wb.creator = 'Alluma CRM';
   const ws = wb.addWorksheet(crm.vocabulario?.leads || 'Leads');
   ws.columns = [
     { header: 'ID', key: 'id', width: 8 },

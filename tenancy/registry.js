@@ -9,7 +9,7 @@
  */
 const { getControlPool } = require('./control');
 const { decrypt, decryptJSON, isEncrypted } = require('./crypto');
-const { normalizarModulos } = require('./modules');
+const { normalizarModulos, aplicarOcultos } = require('./modules');
 const env = require('./env');
 const { normHost, slugDeHost } = require('./subdominios');
 
@@ -62,7 +62,7 @@ function hydrate(row) {
     plan: row.plan,
     producto: row.producto || 'crm',
     dominios: (parseJSON(row.dominios, []) || []).map(normHost).filter(Boolean),
-    modulos: normalizarModulos(parseJSON(row.modulos, {})),
+    modulos: aplicarOcultos(normalizarModulos(parseJSON(row.modulos, {})), { producto: row.producto || 'crm' }),
     branding: parseJSON(row.branding, {}) || {},
     config: publicConfig,
   };
@@ -186,7 +186,7 @@ function urlImagen(tenant, campo) {
 function publicView(tenant) {
   const config = {};
   for (const k of PUBLIC_CONFIG_KEYS) if (tenant.config[k] !== undefined) config[k] = tenant.config[k];
-  const branding = { ...tenant.branding, nombre: tenant.branding?.nombre || tenant.nombre || 'Sando Call' };
+  const branding = { ...tenant.branding, nombre: tenant.branding?.nombre || tenant.nombre || 'Alluma CRM' };
   if (branding.logo_url) branding.logo_url = urlImagen(tenant, 'logo_url');
   if (branding.favicon_url) branding.favicon_url = urlImagen(tenant, 'favicon_url');
   return {
@@ -198,7 +198,7 @@ function publicView(tenant) {
     modulos: tenant.modulos,
     config,
     crm: require('../rubros').configCrmPublica(tenant.config),
-    // Marca de la plataforma (Sando Call) y link al sitio público (SITIO_URL)
+    // Marca de la plataforma (Alluma CRM) y link al sitio público (SITIO_URL)
     plataforma: require('../marca').publica(),
   };
 }

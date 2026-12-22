@@ -1,12 +1,12 @@
 /**
  * Emails del sistema (invitaciones, recuperación de contraseña). Siempre con
- * la marca de la plataforma: "Sando Call", aunque el CRM del cliente tenga
+ * la marca de la plataforma: "Alluma CRM", aunque el CRM del cliente tenga
  * su propio nombre y logo.
  *
  *   RESEND_API_KEY  si está, se manda por la API HTTP de Resend.
- *   MAIL_FROM       remitente, ej. "Sando Call <no-responder@sandocall.com.ar>"
+ *   MAIL_FROM       remitente, ej. "Alluma CRM <no-responder@sandocall.com.ar>"
  *                   (el dominio tiene que estar verificado en Resend). El nombre que se muestra
- *                   es siempre "Sando Call": de MAIL_FROM se usa solo la dirección (así no hay
+ *                   es siempre "Alluma CRM": de MAIL_FROM se usa solo la dirección (así no hay
  *                   que cambiar la variable para cambiar el nombre).
  *   Sin RESEND_API_KEY: en desarrollo se loguea el email completo (con el link)
  *   para poder probar; en producción solo se avisa que no se mandó.
@@ -22,14 +22,14 @@ const escapar = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;
 
 function plantilla({ titulo, parrafos = [], boton, link, pie }) {
   const ps = parrafos.map((p) => `<p style="margin:0 0 14px;color:#4C5466;font-size:15px;line-height:1.5">${escapar(p)}</p>`).join('');
-  // Marca Sando Call: isotipo + "Sando" en tinta y "Call" en azul (los mails no soportan texto con degradé)
+  // Marca Alluma CRM: isotipo + "Alluma" en tinta y "CRM" en azul
   return `<!doctype html><html><body style="margin:0;background:#F4F6FB;font-family:'DM Sans',Arial,sans-serif">
 <table width="100%" cellpadding="0" cellspacing="0" style="background:#F4F6FB;padding:32px 12px"><tr><td align="center">
 <table width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border:1px solid #DFE3EC;border-radius:14px;padding:32px">
 <tr><td>
 <table cellpadding="0" cellspacing="0" style="margin-bottom:24px"><tr>
 <td style="padding-right:10px"><img src="${escapar(marca.logoUrl())}" width="36" height="36" alt="" style="display:block;border-radius:9px"></td>
-<td style="font-family:Syne,Arial,sans-serif;font-weight:800;font-size:20px;color:#080E1E">Sando <span style="color:${marca.COLOR}">Call</span></td>
+<td style="font-family:Syne,Arial,sans-serif;font-weight:800;font-size:20px;color:#080E1E">Alluma <span style="color:${marca.COLOR}">CRM</span></td>
 </tr></table>
 <h1 style="margin:0 0 16px;color:#080E1E;font-size:22px">${escapar(titulo)}</h1>
 ${ps}
@@ -37,13 +37,13 @@ ${link ? `<p style="margin:24px 0"><a href="${escapar(link)}" style="background:
 <p style="margin:0 0 14px;color:#4C5466;font-size:12px;word-break:break-all">Si el botón no funciona, copiá este link: ${escapar(link)}</p>` : ''}
 ${pie ? `<p style="margin:24px 0 0;color:#8A92A6;font-size:12px">${escapar(pie)}</p>` : ''}
 </td></tr></table>
-<p style="color:#8A92A6;font-size:12px;margin-top:16px">Sando Call · ${escapar(marca.FRASE)}</p>
+<p style="color:#8A92A6;font-size:12px;margin-top:16px">${escapar(marca.NOMBRE)} · ${escapar(marca.FRASE)}</p>
 </td></tr></table></body></html>`;
 }
 
 const textoPlano = ({ titulo, parrafos = [], link, pie }) => [titulo, '', ...parrafos, '', link || '', '', pie || ''].join('\n').trim();
 
-/** "Sando Call <dirección de MAIL_FROM>": el nombre visible es siempre el de la marca. */
+/** "Alluma CRM <dirección de MAIL_FROM>": el nombre visible es siempre el de la marca. */
 function remitente() {
   const v = String(process.env.MAIL_FROM || '').trim();
   const dir = (v.match(/<([^>]+)>/) || [null, v])[1].trim() || 'no-responder@pymeatenta.com.ar';

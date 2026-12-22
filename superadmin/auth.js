@@ -1,5 +1,5 @@
 /**
- * Autenticación del panel superadmin (usuarios de Sando Call, tabla
+ * Autenticación del panel superadmin (usuarios de Alluma CRM, tabla
  * autoatento_control.superadmins). Separada de los usuarios de cada CRM:
  * otro secreto (SUPERADMIN_JWT_SECRET) y scope 'superadmin' en el token.
  */

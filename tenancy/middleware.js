@@ -65,7 +65,7 @@ function rechazarPorEstado(res, tenant) {
     return true;
   }
   if (tenant.estado === 'suspendido') {
-    res.status(402).json({ ok: false, error: 'Cuenta suspendida, contactá a Sando Call' });
+    res.status(402).json({ ok: false, error: 'Cuenta suspendida, contactá a Alluma CRM' });
     return true;
   }
   return false;
