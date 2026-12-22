@@ -66,7 +66,6 @@ router.get('/', responder(async (req, res) => {
     motivo: e.motivo,
     motivo_texto: e.motivo ? usoIa.MOTIVOS[e.motivo] : null,
     paquetes: aj.ia_paquetes,
-    moneda: aj.moneda,
     pedido_pendiente: await pedidoPendiente(req.tenant.id),
   });
 }));
@@ -91,7 +90,7 @@ router.post('/pedir-mas', responder(async (req, res) => {
     detalle: { respuestas, mensaje, pedido_por: req.user.email, mes: e.mes, usadas: e.usadas, cupo: e.cupo },
   });
   await auditarUsuario(req, 'ia_pedir_mas', { respuestas, aviso_id: r.id });
-  res.status(201).json({ ok: true, mensaje: 'Listo: le avisamos a Sando Call. Te contactamos para habilitarte el paquete.' });
+  res.status(201).json({ ok: true, mensaje: 'Listo: le avisamos al administrador de la plataforma. Te avisamos cuando estén habilitadas.' });
 }));
 
 router.get('/negocio', responder(async (req, res) => {
