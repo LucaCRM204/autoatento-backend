@@ -426,53 +426,6 @@ router.get('/bot-config', intakeAuth, async (req, res) => {
   });
 });
 
-/**
- * Precios de Atiendex tal como están en Superadmin → IA → Planes. Si todavía no tienen precio,
- * el bot no inventa: dice que el precio lo pasa una persona del equipo.
- */
-async function preciosAtiendex() {
-  const planes = (await ajustes.planes()).filter((p) => p.producto === 'atiendex');
-  const conPrecio = planes.filter((p) => Number(p.precio_mensual) > 0);
-  const fmt = (n) => `$${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
-  if (!conPrecio.length) return 'Precios de Atiendex: todavía no están publicados; si los pide, una persona del equipo se los pasa (accion "humano").';
-  const prueba = Math.max(0, ...planes.map((p) => Number(p.prueba_dias) || 0));
-  const filas = conPrecio.map((p) => {
-    const n = Number(p.profesionales_incluidos) || 0;
-    const prof = n ? ` (${n === 1 ? '1 profesional' : `hasta ${n} profesionales`})` : '';
-    const extra = Number(p.precio_profesional_extra) > 0 ? ` Cada profesional extra: ${fmt(p.precio_profesional_extra)} por mes.` : '';
-    return `- ${p.nombre}${prof}: ${fmt(p.precio_mensual)} por mes.${extra}`;
-  });
-  filas.push(`- Sin costo de setup${prueba ? ` y con ${prueba} días gratis` : ''}.`);
-  return `Precios vigentes de Atiendex (Superadmin → Planes; abono mensual, precio final: Sando Call factura como monotributo, con Factura C, y no se suma nada; si otro texto no coincide, valen estos):\n${filas.join('\n')}`;
-}
-
-/** Abono del CRM por usuario (Superadmin → IA → Planes, plan "crm"), en datos. null si el plan no es por usuario o no tiene precio. */
-async function planCrm() {
-  const p = await ajustes.plan('crm');
-  if (!p.por_usuario || !(Number(p.precio_mensual) > 0)) return null;
-  const vol = p.precio_usuario_volumen !== null && p.usuarios_volumen_desde ? { precio_usuario_volumen: Math.round(Number(p.precio_usuario_volumen)), usuarios_volumen_desde: Number(p.usuarios_volumen_desde) } : {};
-  return { nombre: p.nombre, precio_usuario: Math.round(Number(p.precio_mensual)), ...vol };
-}
-
-/** El abono del CRM en texto para el entrenamiento: así el bot dice este precio y no otro. */
-function textoPlanCrm(p) {
-  if (!p) return '';
-  const fmt = (n) => `$${Number(n).toLocaleString('es-AR', { maximumFractionDigits: 0 })}`;
-  const vol = p.precio_usuario_volumen ? ` Desde ${p.usuarios_volumen_desde} usuarios activos, ${fmt(p.precio_usuario_volumen)} por usuario por mes (para todos los usuarios).` : '';
-  return `Abono vigente del CRM (Superadmin → Planes; manda sobre cualquier otro texto): ${fmt(p.precio_usuario)} por usuario activo por mes.${vol} El setup del CRM no cambia. Precio final: Sando Call factura como monotributo, con Factura C, y no se suma nada.`;
-}
-
-/** Los planes de Atiendex con precio, en datos: con esto el bot arma la respuesta de precio si la IA no la da. */
-async function planesAtiendex() {
-  return (await ajustes.planes())
-    .filter((p) => p.producto === 'atiendex' && Number(p.precio_mensual) > 0)
-    .map((p) => ({
-      nombre: p.nombre, precio_mensual: Math.round(Number(p.precio_mensual)), profesionales_incluidos: Number(p.profesionales_incluidos) || 0,
-      precio_profesional_extra: Math.round(Number(p.precio_profesional_extra) || 0), prueba_dias: Number(p.prueba_dias) || 0,
-    }))
-    .sort((a, b) => a.precio_mensual - b.precio_mensual);
-}
-
 /** Lo que el bot de Sando Call necesita para atender: entrenamiento y rubros para la demo en vivo. */
 async function casaBotConfig(tenant) {
   const cfg = casa.leer(tenant);
@@ -492,12 +445,9 @@ async function casaBotConfig(tenant) {
   const marca = require('../marca');
   // El nombre anterior nunca llega al bot, aunque quede en algún texto guardado
   const entrenamiento = Object.fromEntries(Object.entries(cfg.entrenamiento || {}).map(([k, v]) => [k, marca.sinMarcaVieja(v)]));
-  entrenamiento.atiendex = [entrenamiento.atiendex, await preciosAtiendex().catch(() => '')].filter(Boolean).join('\n');
-  const crm = await planCrm().catch(() => null);
-  entrenamiento.precios = [entrenamiento.precios, textoPlanCrm(crm)].filter(Boolean).join('\n');
   return {
     activo: true, entrenamiento, secciones: casa.SECCIONES, reanudar_horas: cfg.reanudar_horas, demos,
-    atiendex_planes: await planesAtiendex().catch(() => []), crm_plan: crm, marca: marca.publica(),
+    marca: marca.publica(),
   };
 }
 
@@ -512,9 +462,8 @@ async function casaBotConfig(tenant) {
 // ========================================
 //
 // Con ?telefono= (pymeatenta-bot): se cuenta la CONVERSACIÓN de ese contacto en el
-// mes (services/conversaciones.js). En los planes por conversaciones el bot no se
-// corta por respuestas: al pasar el cupo se suma un bloque; con el tope de bloques,
-// las conversaciones nuevas se derivan.
+// mes (services/conversaciones.js). Con límite de conversaciones el bot no se corta
+// por respuestas: al llegar al límite, las conversaciones nuevas se derivan.
 async function estadoBot(tenant, telefono = null) {
   const e = await usoIa.estado(tenant);
   let motivo = e.motivo;
@@ -529,7 +478,7 @@ async function estadoBot(tenant, telefono = null) {
     if (!motivo) {
       const r = await require('../services/conversaciones').atender(tenant, telefono);
       if (!r.permitido) motivo = r.motivo;
-      conv = { nueva: r.nueva, bloque: r.bloque || null };
+      conv = { nueva: r.nueva };
     }
   }
   const permitido = !motivo;

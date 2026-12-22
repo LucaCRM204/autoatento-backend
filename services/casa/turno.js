@@ -1,12 +1,11 @@
 /**
  * Lo que pasa después de cada respuesta del bot de Sando Call (POST /webhooks/casa-turno).
  * El bot manda lo que entendió la IA; acá se hace todo lo que toca la base y se devuelven los
- * mensajes extra que el bot tiene que mandar (resultado de la verificación de pago, links).
+ * mensajes extra que el bot tiene que mandar.
  *
  *   ventas:  crea o actualiza el lead en el CRM de Sando Call (origen Google Ads / página /
  *            directo, resumen, rubro, temperatura) y avisa si está caliente; demo en vivo.
- *   cliente: "ya pagué" (verifica en Mercado Pago), link de pago, link de débito, soporte,
- *            reclamos y pedidos de cambio (tarea en el CRM + aviso).
+ *   cliente: soporte, reclamos y pedidos de cambio (tarea en el CRM + aviso).
  *   los dos: pedir una persona (pausa el chat + aviso).
  * Todo prospecto que escribe queda como lead (aunque solo diga "Hola"). Spam lo confirma
  * services/casa/spam.js (no alcanza con que lo diga la IA): si lo es, el lead pasa a "Dato inválido",
@@ -26,10 +25,9 @@ const contacto = require('./contacto');
 const avisos = require('./avisos');
 const spamSrv = require('./spam');
 
-const ACCIONES = ['ninguna', 'ya_pague', 'link_pago', 'link_debito', 'soporte', 'cambio', 'reclamo', 'humano', 'llamada'];
+const ACCIONES = ['ninguna', 'soporte', 'cambio', 'reclamo', 'humano', 'llamada'];
 const TEMPERATURAS = ['caliente', 'tibio', 'frio'];
 const txt = (v, max = 200) => (v === null || v === undefined ? '' : String(v).trim().slice(0, max));
-const { pesos, dmy } = contacto;
 
 // ---------- estado del chat (wa_conversations.data) ----------
 async function datosChat(telefono) {
@@ -243,90 +241,6 @@ async function tarea(leadId, tipo, descripcion, agregado = descripcion) {
   return { id: r.insertId, nueva: true };
 }
 
-// ---------- acciones de clientes (sobre SUS cuentas) ----------
-async function enCuenta(c, fn) {
-  const t = await registry.getById(c.tenant_id);
-  return runWithTenant(t, () => fn(t));
-}
-
-async function yaPague(cuentas) {
-  const verificar = require('../cobranzas/verificar');
-  const mp = require('../cobranzas/mercadopago');
-  const partes = [];
-  let pendiente = false;
-  for (const c of cuentas) {
-    if (!c.cobros_abiertos.length) { partes.push(`${cuentas.length > 1 ? `${c.nombre}: ` : ''}no tenés nada pendiente, está todo al día ✅`); continue; }
-    let pagados = [];
-    if (mp.habilitado()) {
-      try {
-        const r = await enCuenta(c, () => verificar.verificarTenant(c.tenant_id));
-        pagados = r.filter((x) => x.pagado && !x.sin_cambios).map((x) => x.cobro);
-      } catch (e) { console.error('[casa] verificar pago:', e.message); }
-    }
-    const fresco = await contacto.resumenCuenta(c.tenant_id);
-    if (pagados.length) partes.push(`¡Listo! Recibimos tu pago${pagados.length > 1 ? 's' : ''}: ${pagados.map((p) => `${p.descripcion} (${pesos(p.pagado_monto || p.total)})`).join(', ')}. ¡Gracias! 🙌`);
-    if (fresco?.cobros_abiertos.length) {
-      pendiente = true;
-      const lista = fresco.cobros_abiertos.map((x) => `${x.descripcion} (${pesos(x.total)})`).join(', ');
-      partes.push(`${cuentas.length > 1 ? `${c.nombre}: ` : ''}todavía no nos figura el pago de ${lista}. Si pagaste con Mercado Pago puede tardar unos minutos en acreditarse; si fue por transferencia, mandanos el comprobante por acá o subilo en Mi cuenta → Facturación y lo confirmamos.`);
-    } else if (!pagados.length) partes.push('Ya no tenés nada pendiente, está todo al día ✅');
-  }
-  return { mensajes: [partes.join('\n\n')], pendiente };
-}
-
-async function linkPago(cuentas) {
-  const cobros = require('../cobranzas/cobros');
-  const mp = require('../cobranzas/mercadopago');
-  const ajustes = require('../ajustes');
-  const msgs = [];
-  for (const c of cuentas) {
-    const pref = cuentas.length > 1 ? `${c.nombre}: ` : '';
-    if (!c.cobros_abiertos.length) {
-      msgs.push(`${pref}no tenés pagos pendientes ✅${c.proximo_cobro ? ` El próximo cobro es el ${dmy(c.proximo_cobro.fecha)} por ${pesos(c.proximo_cobro.total)}.` : ''}`);
-      continue;
-    }
-    if (!mp.habilitado()) {
-      const tr = await ajustes.get('transferencia').catch(() => null);
-      const datos = tr ? [tr.titular && `Titular: ${tr.titular}`, tr.banco && `Banco: ${tr.banco}`, tr.cbu && `CBU: ${tr.cbu}`, tr.cvu && `CVU: ${tr.cvu}`, tr.alias && `Alias: ${tr.alias}`].filter(Boolean).join('\n') : '';
-      msgs.push(`${pref}podés pagarlo por transferencia${datos ? `:\n${datos}` : ' (los datos están en Mi cuenta → Facturación)'}\nDespués mandanos el comprobante por acá.`);
-      continue;
-    }
-    for (const x of c.cobros_abiertos) {
-      let link = null;
-      try {
-        link = await enCuenta(c, async (t) => {
-          const cobro = await cobros.obtener(x.id);
-          return cobro.mp_init_point || cobros.linkPago(cobro, t, await cobros.datosCliente(t.id));
-        });
-      } catch (e) { console.error('[casa] link de pago:', e.message); }
-      msgs.push(`${pref}${x.descripcion}: ${pesos(x.total)}, ${x.estado === 'vencido' ? 'vencido el' : 'vence el'} ${dmy(x.vence)}.\n${link ? `Pagalo acá: ${link}` : 'Lo podés pagar desde Mi cuenta → Facturación.'}`);
-    }
-  }
-  return { mensajes: msgs };
-}
-
-async function linkDebito(cuentas) {
-  const { crearLinkDebito } = require('../../routes/facturacion');
-  const msgs = [];
-  for (const c of cuentas) {
-    const pref = cuentas.length > 1 ? `${c.nombre}: ` : '';
-    if (c.debito_activo) { msgs.push(`${pref}ya tenés el débito automático activo ✅ El abono se cobra solo cada mes.`); continue; }
-    let link = null;
-    try {
-      const [[f]] = await require('../../tenancy/control').getControlPool().execute('SELECT mp_preapproval_estado, mp_init_point FROM facturacion_clientes WHERE tenant_id = ?', [c.tenant_id]);
-      if (f?.mp_preapproval_estado === 'pending' && f.mp_init_point) link = f.mp_init_point;
-      else {
-        const d = await enCuenta(c, (t) => crearLinkDebito(t));
-        if (d.ok) link = d.link;
-        else console.error(`[casa] link de débito ${c.slug}: ${d.error}`);
-      }
-    } catch (e) { console.error('[casa] link de débito:', e.message); }
-    msgs.push(link ? `${pref}para adherir tu tarjeta al débito automático entrá acá: ${link}\nCon eso el abono se cobra solo cada mes.`
-      : `${pref}el débito automático lo activás desde Mi cuenta → Facturación. Si no te aparece, te lo pasa una persona del equipo.`);
-  }
-  return { mensajes: msgs };
-}
-
 // ---------- el turno ----------
 /**
  * @param {{ telefono, modo, datos, nombre_wa?, ultimo? }} b
@@ -402,18 +316,7 @@ async function procesar(b) {
   if (modo === 'cliente') {
     const cuentas = quien.cuentas;
     const cuentaTxt = cuentas.map((c) => c.nombre).join(' / ');
-    if (accion === 'ya_pague') {
-      const r = await yaPague(cuentas);
-      out.mensajes.push(...r.mensajes);
-      out.acciones.push('verificar_pago');
-      if (r.pendiente) await avisar('pago', { cuenta: cuentaTxt, detalle: 'Dice que ya pagó y Mercado Pago todavía no lo muestra (si fue transferencia, revisá el comprobante).' });
-    } else if (accion === 'link_pago') {
-      out.mensajes.push(...(await linkPago(cuentas)).mensajes);
-      out.acciones.push('link_pago');
-    } else if (accion === 'link_debito') {
-      out.mensajes.push(...(await linkDebito(cuentas)).mensajes);
-      out.acciones.push('link_debito');
-    } else if (['soporte', 'cambio', 'reclamo'].includes(accion)) {
+    if (['soporte', 'cambio', 'reclamo'].includes(accion)) {
       const lead = await leadCliente(tel, cuentas, { nombreWa, prueba });
       out.lead_id = lead.id;
       const detalle = txt(d.detalle, 1500) || txt(d.resumen, 1500) || txt(b.ultimo, 1500) || 'Sin detalle';

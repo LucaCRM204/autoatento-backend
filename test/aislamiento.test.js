@@ -893,7 +893,7 @@ describe('control de la IA: cupos, avisos, derivación y paquetes (superadmin)',
     const pedido = av.body.avisos.find((a) => a.tenant_id === C.id && a.tipo === 'ia_solicitud');
     assert.ok(pedido, txt(av));
     assert.equal(pedido.detalle.respuestas, 500);
-    const pq = await comoSA(api().post(`/api/superadmin/tenants/${C.id}/ia/paquetes`)).send({ respuestas: 10, precio: 15000, aviso_id: pedido.id });
+    const pq = await comoSA(api().post(`/api/superadmin/tenants/${C.id}/ia/paquetes`)).send({ respuestas: 10, aviso_id: pedido.id });
     assert.equal(pq.status, 201, txt(pq));
     assert.equal(pq.body.estado.cupo, 15);
     assert.equal(pq.body.estado.permitido, true);
@@ -936,14 +936,15 @@ describe('control de la IA: cupos, avisos, derivación y paquetes (superadmin)',
     assert.equal(det.body.prompts.propio_bot, true);
   });
 
-  it('planes: cupo y precio editables; validación', async () => {
-    const antes = (await comoSA(api().get('/api/superadmin/ia'))).body.planes.find((p) => p.plan === 'arm');
-    const r = await comoSA(api().put('/api/superadmin/ia/planes/arm')).send({ precio_mensual: 120000, ia_respuestas_mes: 3000 });
+  it('límite general de respuestas de IA editable (sin planes ni precios); validación', async () => {
+    const antes = (await comoSA(api().get('/api/superadmin/ia'))).body.ajustes.ia_respuestas_mes_default;
+    assert.equal((await comoSA(api().get('/api/superadmin/ia'))).body.planes, undefined);
+    const r = await comoSA(api().put('/api/superadmin/ia/ajustes')).send({ ia_respuestas_mes_default: 3000 });
     assert.equal(r.status, 200, txt(r));
-    assert.equal(r.body.plan.ia_respuestas_mes, 3000);
-    assert.equal((await comoSA(api().put('/api/superadmin/ia/planes/arm')).send({ ia_respuestas_mes: -1 })).status, 400);
-    assert.equal((await comoSA(api().put('/api/superadmin/ia/planes/nada')).send({ precio_mensual: 1 })).status, 404);
-    await comoSA(api().put('/api/superadmin/ia/planes/arm')).send({ precio_mensual: antes.precio_mensual, ia_respuestas_mes: antes.ia_respuestas_mes });
+    assert.equal(r.body.ajustes.ia_respuestas_mes_default, 3000);
+    assert.equal((await comoSA(api().put('/api/superadmin/ia/ajustes')).send({ ia_respuestas_mes_default: -1 })).status, 400);
+    assert.equal((await comoSA(api().put('/api/superadmin/ia/ajustes')).send({ bloque_precio: 1 })).status, 400, 'los ajustes de cobranzas ya no existen');
+    await comoSA(api().put('/api/superadmin/ia/ajustes')).send({ ia_respuestas_mes_default: antes });
   });
 
   it('tope global de gasto: si se supera, frena la IA de todos y avisa al superadmin', async () => {
@@ -964,13 +965,14 @@ describe('control de la IA: cupos, avisos, derivación y paquetes (superadmin)',
     assert.equal((await bot(A).uso()).body.permitido, true);
   });
 
-  it('reporte: consumo y costo por tenant contra lo que paga, y costo promedio real por respuesta', async () => {
+  it('reporte: consumo y costo de IA por CRM (sin precios) y costo promedio real por respuesta', async () => {
     const r = await comoSA(api().get('/api/superadmin/ia/reporte'));
     assert.equal(r.status, 200, txt(r));
     const c = r.body.tenants.find((t) => t.id === C.id);
     assert.equal(c.respuestas, 5);
     assert.ok(c.costo_usd > 0);
-    assert.equal(c.paga_extra, 15000);
+    assert.equal(c.extra, 10);
+    assert.equal(c.paga, undefined, 'sin precios');
     assert.ok(r.body.promedio.costo_por_respuesta_usd > 0);
     assert.equal((await comoSA(api().get('/api/superadmin/ia/reporte?mes=2026-13'))).status, 400);
   });

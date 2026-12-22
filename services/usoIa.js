@@ -10,7 +10,7 @@
  * WhatsApp). Es lo que se cuenta contra el cupo; por dentro se mide además el
  * costo real en tokens y USD.
  *
- * Cupo del mes = respuestas del plan (tabla planes, editable en el panel; o
+ * Cupo del mes = ajustes.ia_respuestas_mes_default (editable en el panel; o
  * tenants.config.ia_respuestas_mes si el superadmin le puso uno propio)
  * + paquetes extra habilitados ese mes (tabla ia_paquetes). Se reinicia cada
  * mes (mes calendario en la zona horaria del tenant).
@@ -85,14 +85,14 @@ async function gastadoMes(tenant) {
 const TZ_GLOBAL = 'America/Argentina/Buenos_Aires';
 const mesGlobal = () => nowInTz(TZ_GLOBAL).monthKey;
 
-/** Cupo de respuestas del plan (o el propio del tenant) sin los paquetes extra. */
+/** Límite de respuestas del mes (el propio del CRM o el general) sin los paquetes extra. */
 async function cupoBase(tenant) {
   const propio = tenant?.config?.ia_respuestas_mes;
   if (propio !== undefined && propio !== null && propio !== '' && Number.isInteger(Number(propio)) && Number(propio) >= 0) {
     return { respuestas: Number(propio), origen: 'propio' };
   }
-  const p = await ajustes.plan(tenant?.plan || 'esencial');
-  return { respuestas: p.ia_respuestas_mes, origen: 'plan' };
+  const n = await ajustes.get('ia_respuestas_mes_default');
+  return { respuestas: Number.isInteger(Number(n)) ? Number(n) : ajustes.RESPUESTAS_DEFAULT, origen: 'general' };
 }
 
 async function extraMes(tenant, mes) {
@@ -102,7 +102,7 @@ async function extraMes(tenant, mes) {
 }
 
 /**
- * Respuestas del mes. En los planes que cobran por conversaciones (Bot, Pack)
+ * Respuestas del mes. En las cuentas con límite de conversaciones
  * el bot se rige por conversaciones (services/conversaciones.js): contra el
  * cupo de respuestas (tope interno del asistente) cuenta solo el agente.
  */
@@ -114,11 +114,9 @@ async function usoMes(tenant, mes, { soloAgente = false } = {}) {
   return { respuestas: Number(soloAgente ? r.agente : r.n) || 0, usd: Number(r.usd) || 0 };
 }
 
-/** true si el plan del tenant cobra por conversaciones del bot. */
+/** true si la cuenta tiene límite de conversaciones del bot (entonces el bot se mide por conversaciones). */
 async function porConversaciones(tenant) {
-  if (tenant?.config?.conversaciones_mes !== undefined && tenant?.config?.conversaciones_mes !== null) return true;
-  const p = await ajustes.plan(tenant?.plan || 'esencial');
-  return p.conversaciones_mes !== null && p.conversaciones_mes !== undefined;
+  return tenant?.config?.conversaciones_mes !== undefined && tenant?.config?.conversaciones_mes !== null && tenant?.config?.conversaciones_mes !== '';
 }
 
 let globalCache = null;
@@ -152,15 +150,13 @@ async function estado(tenant = currentTenant(), { fresco = false } = {}) {
   const mes = mesDe(tenant);
   const activa = tenant?.config?.ia_activa !== false;
   const conv = await porConversaciones(tenant);
-  const [base, extra, uso, g, cob] = await Promise.all([
+  const [base, extra, uso, g] = await Promise.all([
     cupoBase(tenant), extraMes(tenant, mes), usoMes(tenant, mes, { soloAgente: conv }), global({ fresco }),
-    require('./cobranzas/estado').deTenant(tenant.id),
   ]);
   const cupo = base.respuestas + extra;
   const topeT = topeUsd(tenant);
   let motivo = null;
   if (!activa) motivo = 'apagada';
-  else if (require('./cobranzas/estado').iaCortada(cob.estado)) motivo = 'mora'; // +10 días de atraso: sin IA
   else if (uso.respuestas >= cupo) motivo = 'cupo';
   else if (g.superado) motivo = 'tope_global';
   else if (topeT && uso.usd >= topeT) motivo = 'tope_usd';
@@ -188,7 +184,6 @@ const MOTIVOS = {
   cupo: 'Se agotaron las respuestas de IA del mes',
   tope_global: 'La IA está en pausa por el tope de gasto de la plataforma',
   tope_usd: 'Se alcanzó el tope de consumo de IA del mes',
-  mora: 'La IA está en pausa por un pago vencido',
   tope_conversaciones: 'Se llegó al tope de conversaciones del mes',
 };
 
@@ -315,5 +310,6 @@ async function usoTodos(mes) {
 }
 
 module.exports = {
+  cupoBase,
   registrar, resumenMes, usoTodos, porConversaciones, puedeGastar, motivoBloqueo, estado, global, avisarTopeGlobal, topeUsd, costo, precioModelo, mesDe, MOTIVOS,
 };

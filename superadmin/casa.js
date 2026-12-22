@@ -55,7 +55,6 @@ router.get('/bot', h(async (req, res) => {
     tiene_key: !!registry.secretsOf(t)?.lead_api_keys?.['whatsapp-bot'],
     modulo: !!t.modulos?.whatsapp_bot,
     conexion: { estado: conexion.estado, telefono: conexion.telefono, alcanzable: conexion.alcanzable, desde: conexion.desde || null },
-    cobranzas_whatsapp: ['1', 'true', 'si', 'sí'].includes(String(process.env.COBRANZAS_WHATSAPP || '').toLowerCase()),
     config: {
       aviso_whatsapp: cfg.aviso_whatsapp, reanudar_horas: cfg.reanudar_horas, horario, horario_guardado: !!cfg.horario,
       entrenamiento: cfg.entrenamiento, origenes: cfg.origenes,

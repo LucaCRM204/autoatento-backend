@@ -46,7 +46,7 @@ const CONFIG_KEYS = [
   'timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url',
   'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
   'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos', 'meta',
-  'bot_horario', 'wa_estado', 'conversaciones_mes', 'casa_bot',
+  'bot_horario', 'wa_estado', 'conversaciones_mes', 'casa_bot', 'profesionales_max',
   'llamador', // Llamador IA: proveedor, números, voces, tope y modo prueba (services/llamador/cuenta.js)
   ...SECRET_KEYS,
 ];
@@ -281,10 +281,13 @@ function validarValorConfig(k, v) {
       if (typeof v !== 'boolean') fail(`${k} tiene que ser true o false`);
       break;
     case 'conversaciones_mes':
-      if (!Number.isInteger(v) || v < 0 || v > 1e7) fail('conversaciones_mes: un número entero (vacío = el del plan)');
+      if (!Number.isInteger(v) || v < 0 || v > 1e7) fail('conversaciones_mes: un número entero (vacío = sin límite)');
       break;
     case 'ia_respuestas_mes':
-      if (!Number.isInteger(v) || v < 0 || v > 1e7) fail('ia_respuestas_mes: un número entero entre 0 y 10.000.000 (vacío = el del plan)');
+      if (!Number.isInteger(v) || v < 0 || v > 1e7) fail('ia_respuestas_mes: un número entero entre 0 y 10.000.000 (vacío = el general)');
+      break;
+    case 'profesionales_max':
+      if (!Number.isInteger(v) || v < 1 || v > 10000) fail('profesionales_max: un número entero (vacío = sin límite)');
       break;
     case 'info_negocio': {
       if (!v || typeof v !== 'object' || Array.isArray(v)) fail('info_negocio tiene que ser un objeto');

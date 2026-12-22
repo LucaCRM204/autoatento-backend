@@ -66,11 +66,10 @@ const telParam = (req) => {
   return t;
 };
 
-/** Plan del tenant: límite de profesionales (si el plan no cobra extras). */
+/** Límite de profesionales de la cuenta (config.profesionales_max; null = sin límite). */
 async function maxProfesionales(tenant) {
-  const plan = await require('../services/ajustes').plan(tenant.plan);
-  if (plan.profesionales_incluidos === null || plan.precio_profesional_extra > 0) return null;
-  return plan.profesionales_incluidos;
+  const n = tenant?.config?.profesionales_max;
+  return Number.isInteger(Number(n)) && n !== null && n !== '' ? Number(n) : null;
 }
 
 // ---------- resumen ----------
@@ -174,7 +173,7 @@ router.get('/profesionales', h(async (req, res) => res.json({ ok: true, profesio
 router.post('/profesionales', gestor, h(async (req, res) => {
   const max = await maxProfesionales(req.tenant);
   if (max !== null && (await catalogo.profesionales()).length >= max) {
-    return res.status(409).json({ ok: false, error: `Tu plan incluye hasta ${max} profesional${max === 1 ? '' : 'es'}. Para sumar más, pedí el cambio de plan en Mi cuenta.` });
+    return res.status(409).json({ ok: false, error: `La cuenta tiene un límite de ${max} profesional${max === 1 ? '' : 'es'}.` });
   }
   const p = await catalogo.guardarProfesional(req.body || {});
   await auditar(req, 'agenda_profesional_alta', { profesional_id: p.id });
@@ -185,7 +184,7 @@ router.put('/profesionales/:id', gestor, h(async (req, res) => {
     const max = await maxProfesionales(req.tenant);
     const activos = await catalogo.profesionales();
     if (max !== null && !activos.some((p) => p.id === id(req)) && activos.length >= max) {
-      return res.status(409).json({ ok: false, error: `Tu plan incluye hasta ${max} profesional${max === 1 ? '' : 'es'} activos` });
+      return res.status(409).json({ ok: false, error: `La cuenta tiene un límite de ${max} profesional${max === 1 ? '' : 'es'} activos` });
     }
   }
   res.json({ ok: true, profesional: await catalogo.guardarProfesional(req.body || {}, id(req)) });

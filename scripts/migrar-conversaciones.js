@@ -14,7 +14,7 @@ const mysql = require('mysql2/promise');
 const registry = require('../tenancy/registry');
 const { getControlPool, closeControlPool } = require('../tenancy/control');
 const { contactoDe } = require('../services/conversaciones');
-const { mesAR } = require('../services/cobranzas/util');
+const { mesAR } = require('../services/conversaciones');
 
 const { values: a } = parseArgs({ options: { mes: { type: 'string' }, 'dry-run': { type: 'boolean' } } });
 const mes = a.mes || mesAR();

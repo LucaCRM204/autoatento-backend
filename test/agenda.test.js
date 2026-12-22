@@ -114,7 +114,10 @@ describe('Atiendex: agenda de turnos y recepcionista', () => {
     assert.equal(pub.body.tenant?.producto ?? pub.body.producto, 'atiendex');
   });
 
-  it('asistente de alta: rubro -> plantilla editable -> servicios -> equipo (con límite del plan)', async () => {
+  it('asistente de alta: rubro -> plantilla editable -> servicios -> equipo (con límite de profesionales)', async () => {
+    const lim = await api().patch(`/api/superadmin/tenants/${A.id}`).set(auth(saTok)).send({ config: { profesionales_max: 1 } });
+    assert.equal(lim.status, 200, JSON.stringify(lim.body));
+    await new Promise((x) => setTimeout(x, 700));
     const r = await ag('post', '/alta/rubro').send({ rubro: 'barberia' });
     assert.equal(r.status, 200);
     assert.ok(r.body.plantilla.servicios.length >= 3, 'la plantilla trae servicios típicos');
@@ -127,7 +130,7 @@ describe('Atiendex: agenda de turnos y recepcionista', () => {
     assert.equal(s.status, 200, JSON.stringify(s.body));
     [servCorte, servBarba] = s.body.servicios;
     const horarios = [0, 1, 2, 3, 4, 5, 6].map((dia) => ({ dia, desde: '09:00', hasta: '19:00' }));
-    // Plan Solo: 1 profesional
+    // Límite de la cuenta: 1 profesional
     const dos = await ag('post', '/alta/equipo').send({ profesionales: [{ nombre: 'Nico', horarios }, { nombre: 'Leo', horarios }] });
     assert.equal(dos.status, 400);
     const e = await ag('post', '/alta/equipo').send({ profesionales: [{ nombre: 'Nico', horarios }] });
@@ -135,7 +138,7 @@ describe('Atiendex: agenda de turnos y recepcionista', () => {
     prof = e.body.profesionales[0];
     assert.deepEqual(prof.servicios.sort(), [servCorte.id, servBarba.id].sort());
     const otro = await ag('post', '/profesionales').send({ nombre: 'Leo', horarios });
-    assert.equal(otro.status, 409, 'el plan Solo no deja sumar un segundo profesional');
+    assert.equal(otro.status, 409, 'el límite no deja sumar un segundo profesional');
     const alta = await ag('get', '/alta');
     assert.equal(alta.body.alta.paso, 'whatsapp');
     assert.equal(alta.body.alta.profesionales, 1);
@@ -506,16 +509,5 @@ describe('Atiendex: agenda de turnos y recepcionista', () => {
     const ro = await ag('delete', '/pruebas');
     assert.ok(ro.body.mensajes >= 1, 'incluye la charla de prueba del otro');
     assert.equal((await E.enBase(A, 'SELECT id FROM wa_messages WHERE phone LIKE ?', [`${pref}%`])).length, 0, 'el dueño borra todas');
-  });
-
-  it('prueba gratis: el primer abono se corre X días', async () => {
-    const prueba = require('../services/cobranzas/pruebaGratis');
-    const tenant = { id: A.id, plan: 'atx_solo' };
-    const r = await prueba.iniciar(tenant, { dias: 14, hoy: '2026-12-08' });
-    assert.deepEqual(r, { dias: 14, hasta: '2026-12-22' });
-    assert.equal(await prueba.iniciar(tenant, { dias: 14, hoy: '2026-12-08' }), null, 'no la reinicia');
-    const e = await prueba.estado(A.id, '2026-12-10');
-    assert.equal(e.activa, true);
-    assert.equal(e.dias_restantes, 12);
   });
 });

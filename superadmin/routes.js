@@ -198,10 +198,6 @@ router.post('/tenants', h(async (req, res) => {
     await runWithTenant(nuevo, () => require('../services/agenda/alta').inicial(b.rubro_agenda || null))
       .catch((e) => console.error(`[superadmin] plantilla de agenda de ${r.slug}:`, e.message));
   }
-  if (b.prueba_gratis !== false) {
-    prueba = await require('../services/cobranzas/pruebaGratis').iniciar(nuevo, { dias: b.prueba_dias })
-      .catch((e) => { console.error(`[superadmin] prueba gratis de ${r.slug}:`, e.message); return null; });
-  }
   await auditar(req, 'crear_tenant', r.id, {
     slug: r.slug, producto: nuevo.producto, prueba_gratis: prueba, rubro: b.rubro || b.config?.rubro || null, base_existente: !!b.db_url, schema_creado: r.schemaCreado,
     migraciones: r.migraciones.aplicadas, owner: owner?.email || null, invitacion: !!invitacion,
@@ -541,7 +537,6 @@ router.get('/auditoria', h(async (req, res) => {
 
 // Control de la IA (cupos, paquetes, avisos, reporte): superadmin/ia.js
 router.use(require('./ia'));
-router.use(require('./cobranzas'));
 router.use(require('./errores'));
 router.use(require('./sistema'));
 router.use(require('./casa'));

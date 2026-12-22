@@ -86,25 +86,12 @@ app.use('/api/errores', require('./routes/errores')); // errores del front (sin 
 app.use('/api/public/agenda', require('./routes/agendaPublica')); // Atiendex: OAuth de Mercado Pago / Google y avisos de pago de señas
 app.use('/api/public/llamador', require('./routes/llamadorPublico')); // Llamador IA: avisos firmados del proveedor de voz
 app.use('/api/public', publicTenantRouter);
-app.use('/api/pagos', require('./routes/pagos')); // notificaciones de Mercado Pago (firmadas, sin login)
 
 // Panel superadmin de Sando Call (login propio, sin tenant)
 app.use('/api/superadmin', require('./superadmin/routes'));
 
 // De acá en adelante todo /api corre dentro del contexto de un tenant
 app.use('/api', resolveTenant);
-
-// Mora: con +20 días de atraso el CRM queda en solo lectura (se puede ver y exportar).
-// Se puede pagar (Facturación), entrar y salir; lo que entra por el bot y los formularios sigue.
-const estadoCobranza = require('./services/cobranzas/estado');
-const LIBRES_EN_MORA = /^\/(auth|facturacion|webhooks|alertas|vincular|whatsapp-conexion)(\/|$)/;
-app.use('/api', (req, res, next) => {
-  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) || !req.tenant || LIBRES_EN_MORA.test(req.path)) return next();
-  estadoCobranza.deTenant(req.tenant.id).then((e) => {
-    if (!estadoCobranza.soloLectura(e.estado)) return next();
-    res.status(423).json({ ok: false, error: e.mensaje || 'La cuenta está en solo lectura por un pago vencido', cobranza: e.estado });
-  }).catch(() => next());
-});
 
 // Rutas principales
 app.use('/api/auth', authRouter);
@@ -156,7 +143,6 @@ if (usersRouter) app.use('/api/users', authenticateToken, usersRouter);
 // Configuración del CRM del tenant (rubro, etapas, campos, etiquetas, prompts, marca)
 app.use('/api/configuracion', require('./routes/configuracion'));
 app.use('/api/ia', require('./routes/ia')); // consumo de IA y pedidos de más respuestas (dueño/admin)
-app.use('/api/facturacion', require('./routes/facturacion')); // Mi cuenta → Facturación (cobros, pagos, facturas)
 
 // Tareas que supervisores/gerentes asignan a vendedores
 app.use('/api/tareas', requireModulo('asignar_tareas'), require('./routes/tareas'));
@@ -245,11 +231,8 @@ if (process.env.NODE_ENV !== 'test' && process.env.LLAMADOR_JOBS !== '0') {
   everyTenant('llamador', MIN, () => require('./services/llamador/motor').ciclo(), { filter: (t) => !!t.modulos?.llamador, concurrency: 4, firstRunMs: 50 * 1000 });
 }
 
-// Uso mensual por tenant (usuarios activos y leads) para facturar: cada hora
+// Uso mensual por CRM (usuarios activos y leads, para el panel): cada hora
 require('./superadmin/uso').startUsoJob();
-
-// Cobranzas: abonos del día, vencimientos, mora, IPC y conciliación (COBRANZAS_AUTOMATICAS=1)
-require('./services/cobranzas/job').iniciar();
 
 // Bot de Sando Call: avisos al dueño que quedaron en cola (fuera de horario o con el WhatsApp caído)
 if (process.env.NODE_ENV !== 'test') require('./services/casa/avisos').iniciar();
