@@ -20,6 +20,7 @@ const RESERVADOS = Object.freeze([
   'mail', 'email', 'smtp', 'imap', 'pop', 'webmail', 'ftp', 'ns1', 'ns2', 'dns',
   'cdn', 'static', 'assets', 'img', 'media', 'files', 'docs', 'blog',
   'dev', 'staging', 'test', 'beta', 'bot', 'wa', 'webhooks', 'auth', 'login',
+  'base', 'api-mora', // en uso en crmalluma.com.ar por otros sistemas
   'sandocall', 'sando-call', // alias de la cuenta de la plataforma: /t/sandocall lleva a /t/pymeatenta
 ]);
 const reservados = new Set(RESERVADOS);
