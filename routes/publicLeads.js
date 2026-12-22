@@ -201,7 +201,8 @@ async function crearLead(d) {
   let asignado = await asignarVendedor(null, 'formulario-web');
   if (!asignado) {
     const [[jefe]] = await pool.execute(
-      "SELECT id FROM users WHERE active = 1 AND role IN ('owner','director','gerente') ORDER BY FIELD(role,'owner','director','gerente'), id LIMIT 1");
+      `SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE u.active = 1 AND (u.role_id = 1 OR r.alcance IN ('todos','equipo'))
+        ORDER BY ${require('../services/roles').SQL_ORDEN_RESPONSABLE('u')} LIMIT 1`);
     asignado = jefe?.id || null;
   }
 

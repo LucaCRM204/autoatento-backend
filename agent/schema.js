@@ -31,7 +31,7 @@ async function ensureSchema(pool) {
   // Password aleatoria que nadie conoce: el usuario existe solo para firmar.
   const hash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
   const [r] = await pool.execute(
-    "INSERT INTO users (name, email, password, role, active, lead_percentage) VALUES (?, ?, ?, 'supervisor', 0, 0)",
+    "INSERT INTO users (name, email, password, role, role_id, active, lead_percentage) VALUES (?, ?, ?, 'supervisor', 4, 0, 0)",
     [AGENT_NAME, AGENT_EMAIL, hash]
   );
   console.log(`🤖 Usuario de sistema creado: ${AGENT_NAME} (#${r.insertId})`);

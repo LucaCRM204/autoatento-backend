@@ -38,7 +38,7 @@ async function construir(user, q = {}) {
   const f = await acceso.filtroSql(user);
   where.push(f.where);
   params.push(...f.params);
-  if (user.role === 'vendedor') where.push('l.pending_acceptance = FALSE');
+  if (require('./roles').alcanceDe(user) === 'propios') where.push('l.pending_acceptance = FALSE');
 
   const texto = String(q.q || '').trim().slice(0, 100);
   if (texto) {

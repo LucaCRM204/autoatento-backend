@@ -11,7 +11,7 @@
 
 const router = require('express').Router();
 const pool = require('../db');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, requirePermiso } = require('../middleware/auth');
 
 // ===== HISTORIAL DE LEADS =====
 async function logLeadHistory(leadId, action, fieldName, oldValue, newValue, userId, userName) {
@@ -85,7 +85,7 @@ const POR_PAGINA_MAX = 200;
  * del servidor ({ leads, total, pagina, por_pagina }); ver services/leadsQuery.js.
  * Cada rol ve solo los leads de su equipo y los sin asignar (services/acceso.js).
  */
-router.get('/', authenticateToken, async (req, res) => {
+router.get('/', authenticateToken, requirePermiso('leads', 'ver'), async (req, res) => {
   try {
     const userId = req.user.id;
     const f = await leadsQuery.construir(req.user, req.query);
@@ -118,10 +118,10 @@ router.get('/', authenticateToken, async (req, res) => {
 
 /**
  * GET /api/leads/exportar → Excel (.xlsx) con los leads que el usuario ve y
- * los mismos filtros que el listado. Dueño, admin, gerente y supervisor
- * (cada uno su alcance). Tope de 50.000 filas por archivo.
+ * los mismos filtros que el listado. Permiso leads.exportar (cada uno con su
+ * alcance). Tope de 50.000 filas por archivo.
  */
-const EXPORTAN = ['owner', 'director', 'gerente', 'supervisor'];
+const roles = require('../services/roles');
 const { nowInTz } = require('../tenancy/time');
 /** Excel no tiene zona horaria: se escribe la hora local del tenant. */
 function horaLocal(v) {
@@ -132,8 +132,8 @@ function horaLocal(v) {
 }
 const EXPORT_MAX = 50000;
 router.get('/exportar', authenticateToken, async (req, res) => {
-  if (!EXPORTAN.includes(req.user.role)) {
-    return res.status(403).json({ error: 'Solo dueño, admin, gerente o supervisor pueden exportar' });
+  if (!roles.puede(req.user, 'leads', 'exportar')) {
+    return res.status(403).json({ error: 'Tu rol no tiene permiso para exportar leads' });
   }
   let f;
   try {
@@ -215,7 +215,7 @@ router.get('/exportar', authenticateToken, async (req, res) => {
 // GET estado del round-robin
 router.get('/round-robin/status', authenticateToken, async (req, res) => {
   try {
-    if (!['owner', 'director', 'gerente'].includes(req.user.role)) {
+    if (!roles.puede(req.user, 'reparto', 'ver')) {
       return res.status(403).json({ error: 'No autorizado' });
     }
 
@@ -230,8 +230,8 @@ router.get('/round-robin/status', authenticateToken, async (req, res) => {
 // POST resetear round-robin
 router.post('/round-robin/reset', authenticateToken, async (req, res) => {
   try {
-    if (req.user.role !== 'owner') {
-      return res.status(403).json({ error: 'Solo el owner puede resetear' });
+    if (!roles.esOwner(req.user)) {
+      return res.status(403).json({ error: 'Solo el dueño puede resetear' });
     }
 
     resetRoundRobinIndex();
@@ -245,7 +245,7 @@ router.post('/round-robin/reset', authenticateToken, async (req, res) => {
 // GET distribución de leads
 router.get('/distribution', authenticateToken, async (req, res) => {
   try {
-    if (!['owner', 'director', 'gerente'].includes(req.user.role)) {
+    if (!roles.puede(req.user, 'reparto', 'ver')) {
       return res.status(403).json({ error: 'No autorizado' });
     }
 
@@ -261,7 +261,7 @@ router.get('/distribution', authenticateToken, async (req, res) => {
         MAX(l.created_at) as ultimo_lead
       FROM users u
       LEFT JOIN leads l ON l.assigned_to = u.id
-      WHERE u.role = 'vendedor'
+      WHERE ${roles.SQL_RECIBE('u')}
       GROUP BY u.id, u.name, u.active
       ORDER BY u.active DESC, total_leads DESC
     `);
@@ -276,7 +276,7 @@ router.get('/distribution', authenticateToken, async (req, res) => {
 // GET leads sin asignar
 router.get('/unassigned', authenticateToken, async (req, res) => {
   try {
-    if (!['owner', 'director', 'gerente'].includes(req.user.role)) {
+    if (!roles.puede(req.user, 'leads', 'reasignar')) {
       return res.status(403).json({ error: 'No autorizado' });
     }
 
@@ -301,14 +301,15 @@ router.get('/unassigned', authenticateToken, async (req, res) => {
 });
 
 // GET un lead (va después de /distribution y /unassigned: si no, /:id las tapa)
-router.get('/:id', authenticateToken, async (req, res) => {
+router.get('/:id', authenticateToken, requirePermiso('leads', 'ver'), async (req, res) => {
   try {
     const lead = await acceso.leadAccesible(req, res, req.params.id);
     if (!lead) return;
-    const { role, id: userId } = req.user;
+    const { id: userId } = req.user;
+    const soloPropios = roles.alcanceDe(req.user) === 'propios';
 
-    // Si es vendedor y el lead está pendiente de aceptación para ÉL, no mostrar datos
-    if (role === 'vendedor' && lead.pending_acceptance && lead.current_offer_to === userId) {
+    // Si ve solo lo suyo y el lead está pendiente de aceptación para ÉL, no mostrar datos
+    if (soloPropios && lead.pending_acceptance && lead.current_offer_to === userId) {
       return res.json({
         ok: true,
         lead: {
@@ -320,7 +321,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
     }
 
     // Si es vendedor y el lead no es suyo, no mostrar
-    if (role === 'vendedor' && lead.assigned_to !== userId && lead.pending_acceptance) {
+    if (soloPropios && lead.assigned_to !== userId && lead.pending_acceptance) {
       return res.status(403).json({ error: 'No tenés acceso a este lead' });
     }
 
@@ -334,7 +335,7 @@ router.get('/:id', authenticateToken, async (req, res) => {
 // ============================================
 // POST crear lead - CON SISTEMA DE ACEPTACIÓN
 // ============================================
-router.post('/', authenticateToken, async (req, res) => {
+router.post('/', authenticateToken, requirePermiso('leads', 'crear'), async (req, res) => {
   try {
     const io = req.app.get('io');
 
@@ -398,10 +399,10 @@ router.post('/', authenticateToken, async (req, res) => {
       if (!destino || !destino.active) {
         return res.status(400).json({ error: 'El vendedor elegido no existe o está dado de baja' });
       }
-    } else if (req.body.sin_asignar === true && req.user.role !== 'vendedor') {
+    } else if (req.body.sin_asignar === true && roles.alcanceDe(req.user) !== 'propios') {
       finalAssignedTo = null;
     } else {
-      if (req.user.role === 'vendedor') {
+      if (roles.alcanceDe(req.user) === 'propios') {
         finalAssignedTo = req.user.id;
       } else {
         // Mismo reparto que los leads que entran solos (services/asignacion.js)
@@ -607,8 +608,8 @@ router.post('/:id/reject', authenticateToken, async (req, res) => {
     let teamVendors = [];
     if (supervisorId) {
       const [vendors] = await pool.execute(`
-        SELECT id, name FROM users 
-        WHERE role = 'vendedor' AND active = TRUE AND reportsTo = ?
+        SELECT u.id, u.name FROM users u
+        WHERE ${roles.SQL_RECIBE('u')} AND u.active = TRUE AND u.reportsTo = ?
         ORDER BY id
       `, [supervisorId]);
       teamVendors = vendors;
@@ -616,9 +617,9 @@ router.post('/:id/reject', authenticateToken, async (req, res) => {
 
     if (teamVendors.length === 0) {
       const [vendors] = await pool.execute(`
-        SELECT id, name FROM users 
-        WHERE role = 'vendedor' AND active = TRUE
-        ORDER BY id
+        SELECT u.id, u.name FROM users u
+        WHERE ${roles.SQL_RECIBE('u')} AND u.active = TRUE
+        ORDER BY u.id
       `);
       teamVendors = vendors;
     }
@@ -710,7 +711,7 @@ router.get('/pending-offers/me', authenticateToken, async (req, res) => {
 });
 
 // PUT actualizar lead
-router.put('/:id', authenticateToken, async (req, res) => {
+router.put('/:id', authenticateToken, requirePermiso('leads', 'editar'), async (req, res) => {
   try {
     const { id } = req.params;
     const updates = { ...(req.body || {}) };
@@ -724,7 +725,7 @@ router.put('/:id', authenticateToken, async (req, res) => {
       updates.notas = String(updates.notas);
     }
 
-    console.log(`📝 PUT /leads/${id} - Usuario: ${req.user.id} (${req.user.role})`);
+    console.log(`📝 PUT /leads/${id} - Usuario: ${req.user.id} (rol ${req.user.role_id})`);
     console.log(`📝 Updates recibidos:`, JSON.stringify(updates));
 
     const [currentLead] = await pool.execute('SELECT * FROM leads WHERE id = ?', [id]);
@@ -776,6 +777,12 @@ router.put('/:id', authenticateToken, async (req, res) => {
 
       const newVendorId = updates.vendedor || updates.assigned_to;
 
+      const cambiaAsignado = String(newVendorId ?? '') !== String(leadActual.assigned_to ?? '');
+      // Reasignar pide leads.reasignar; tomar un lead sin asignar para uno mismo, no
+      const tomaDeLaBolsa = leadActual.assigned_to == null && Number(newVendorId) === Number(req.user.id);
+      if (cambiaAsignado && !tomaDeLaBolsa && !roles.puede(req.user, 'leads', 'reasignar')) {
+        return res.status(403).json({ error: 'Tu rol no tiene permiso para reasignar leads' });
+      }
       if (newVendorId !== null && newVendorId !== undefined &&
           Number(newVendorId) !== Number(leadActual.assigned_to)) {
         const ids = await acceso.idsVisibles(req.user);
@@ -897,8 +904,8 @@ router.put('/:id', authenticateToken, async (req, res) => {
 // DELETE eliminar lead
 router.delete('/:id', authenticateToken, async (req, res) => {
   try {
-    if (!acceso.BORRAN.includes(req.user.role)) {
-      return res.status(403).json({ error: 'Solo el dueño o un admin pueden eliminar leads' });
+    if (!roles.puede(req.user, 'leads', 'eliminar')) {
+      return res.status(403).json({ error: 'Tu rol no tiene permiso para eliminar leads' });
     }
     const lead = await acceso.leadAccesible(req, res, req.params.id);
     if (!lead) return;
@@ -906,7 +913,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     await pool.execute('DELETE FROM leads WHERE id = ?', [lead.id]);
     // Las propuestas del Agente IA sobre este lead ya no tienen sentido: se descartan sin ejecutar
     await prueba.descartarPendientes([lead.id], 'Lead eliminado').catch((e) => console.error('[leads] descartar propuestas:', e.message));
-    console.log(`🗑️ Lead #${lead.id} eliminado por ${req.user.email} (${req.user.role})`);
+    console.log(`🗑️ Lead #${lead.id} eliminado por el usuario ${req.user.id}`);
     res.json({ ok: true, message: 'Lead eliminado' });
   } catch (error) {
     console.error('Error DELETE /leads/:id:', error);
@@ -915,7 +922,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
 });
 
 // GET historial de un lead
-router.get('/:id/history', authenticateToken, async (req, res) => {
+router.get('/:id/history', authenticateToken, requirePermiso('leads', 'ver'), async (req, res) => {
   try {
     if (!(await acceso.leadAccesible(req, res, req.params.id))) return;
     const [rows] = await pool.execute(

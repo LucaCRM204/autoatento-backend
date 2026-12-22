@@ -201,7 +201,7 @@ const TOOLS = [
                 (SELECT COUNT(*) FROM leads l WHERE l.assigned_to = u.id AND l.assigned_at >= CURDATE()) AS leads_hoy,
                 (SELECT COUNT(*) FROM user_sessions us WHERE us.user_id = u.id AND us.date = CURDATE()) > 0 AS conectado_hoy
            FROM users u LEFT JOIN users s ON s.id = u.reportsTo
-          WHERE u.role = 'vendedor' AND u.active = 1 ${filtro}
+          WHERE ${require('../services/roles').SQL_RECIBE('u')} AND u.active = 1 ${filtro}
           ORDER BY leads_abiertos ASC`, params);
       return { vendedores: rows.map((r) => ({ ...r, conectado_hoy: !!r.conectado_hoy })) };
     },
@@ -339,7 +339,7 @@ const TOOLS = [
       if (ESTADOS_CERRADOS_TENANT().includes(lead.estado)) fail(`El lead está en "${lead.estado}", no se reasigna`);
       if (lead.assigned_to === to_user_id) return { ok: true, sin_cambios: true };
       const [u] = await ctx.pool.execute(
-        "SELECT id, name FROM users WHERE id = ? AND role = 'vendedor' AND active = 1", [to_user_id]);
+        `SELECT u.id, u.name FROM users u WHERE u.id = ? AND ${require('../services/roles').SQL_RECIBE('u')} AND u.active = 1`, [to_user_id]);
       if (!u.length) fail(`#${to_user_id} no es un vendedor activo`);
       await ctx.pool.execute(
         `UPDATE leads SET assigned_to = ?, assigned_at = NOW(), accepted_at = NULL,

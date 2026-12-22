@@ -30,7 +30,7 @@ const pool = require('./db');
 
 const { tenantPathRewrite, resolveTenant, publicTenantRouter, requireModulo } = require('./tenancy/middleware');
 const { emitTenant, everyTenant, perTenant, nowInTz, startSuspensionWatcher } = require('./tenancy');
-const { authenticateToken } = require('./middleware/auth');
+const { authenticateToken, requirePermiso, permisoPorMetodo } = require('./middleware/auth');
 
 // Importar rutas
 const authRouter = require('./routes/auth');
@@ -131,12 +131,15 @@ app.use('/api/presupuestos', requireModulo('presupuestos'), require('./routes/pr
 app.use('/api/webhooks', require('./routes/webhooks')); // whatsapp-bot y zapier-formularios (emiten sockets internamente)
 app.use('/api/activity', activityRouter);
 // metas y users no tenían auth: ahora piden token (el front ya lo manda)
-app.use('/api/metas', requireModulo('metas'), authenticateToken, metasRouter(pool));
+app.use('/api/metas', requireModulo('metas'), authenticateToken, requirePermiso('metas', 'ver'), metasRouter(pool));
 app.use('/api/ranking', requireModulo('ranking'), authenticateToken, require('./routes/ranking'));
 app.use('/api/distribution', require('./routes/distribution'));
-app.use('/api/notas', require('./routes/notas'));
-app.use('/api/recordatorios', require('./routes/recordatorios'));
-app.use('/api/cotizaciones', require('./routes/cotizaciones'));
+app.use('/api/notas', authenticateToken, permisoPorMetodo('seguimiento'), require('./routes/notas'));
+app.use('/api/recordatorios', authenticateToken, permisoPorMetodo('seguimiento'), require('./routes/recordatorios'));
+app.use('/api/cotizaciones', authenticateToken, permisoPorMetodo('presupuestos'), require('./routes/cotizaciones'));
+// Roles y permisos editables por CRM, y la auditoría de la cuenta
+app.use('/api/roles', authenticateToken, require('./routes/roles'));
+app.use('/api/auditoria', authenticateToken, require('./routes/auditoria'));
 app.use('/api/alertas', require('./routes/alertas'));
 if (usersRouter) app.use('/api/users', authenticateToken, usersRouter);
 
@@ -145,7 +148,7 @@ app.use('/api/configuracion', require('./routes/configuracion'));
 app.use('/api/ia', require('./routes/ia')); // consumo de IA y pedidos de más respuestas (dueño/admin)
 
 // Tareas que supervisores/gerentes asignan a vendedores
-app.use('/api/tareas', requireModulo('asignar_tareas'), require('./routes/tareas'));
+app.use('/api/tareas', requireModulo('asignar_tareas'), authenticateToken, permisoPorMetodo('seguimiento', { PUT: 'editar' }), require('./routes/tareas'));
 
 // Chat de WhatsApp de cada lead (lee la base y manda por el bot)
 // El indicador de estado lo ven los tenants con el bot o con el chat

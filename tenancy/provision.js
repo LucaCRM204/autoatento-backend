@@ -161,7 +161,7 @@ async function ensureOwner(dbUrl, { email, password, name }) {
     if (String(password).length < 8) fail('La contraseña del owner tiene que tener al menos 8 caracteres');
     const hash = await bcrypt.hash(password, 10);
     const [r] = await conn.execute(
-      "INSERT INTO users (name, email, password, role, active) VALUES (?, ?, ?, 'owner', 1)",
+      "INSERT INTO users (name, email, password, role, role_id, active) VALUES (?, ?, ?, 'owner', 1, 1)",
       [name || 'Owner', email, hash]);
     return { id: r.insertId, creado: true };
   } finally {

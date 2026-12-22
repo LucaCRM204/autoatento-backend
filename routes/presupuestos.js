@@ -3,17 +3,8 @@ const pool = require('../db');
 const { authenticateToken } = require('../middleware/auth');
 const { resolverMarca } = require('../tenancy/settings');
 
-// Función para verificar si es Owner
-async function isOwner(userId) {
-  try {
-    const [users] = await pool.execute('SELECT role FROM users WHERE id = ?', [userId]);
-    if (users.length === 0) return false;
-    return ['owner', 'dueño'].includes(users[0].role);
-  } catch (error) {
-    console.error('Error checking owner:', error);
-    return false;
-  }
-}
+// Plantillas de presupuesto: las maneja quien tiene configuracion.editar (permiso del rol)
+const { puede } = require('../services/roles');
 
 // GET todas las plantillas (todos los usuarios autenticados pueden ver)
 router.get('/', authenticateToken, async (req, res) => {
@@ -52,9 +43,9 @@ router.post('/', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.userId || req.user.id;
 
-    if (!(await isOwner(userId))) {
+    if (!puede(req.user, 'configuracion', 'editar')) {
       return res.status(403).json({
-        error: 'Solo el Dueño puede crear plantillas de presupuesto'
+        error: 'Tu rol no puede crear plantillas de presupuesto'
       });
     }
 
@@ -107,9 +98,9 @@ router.put('/:id', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.userId || req.user.id;
 
-    if (!(await isOwner(userId))) {
+    if (!puede(req.user, 'configuracion', 'editar')) {
       return res.status(403).json({
-        error: 'Solo el Dueño puede editar plantillas de presupuesto'
+        error: 'Tu rol no puede editar plantillas de presupuesto'
       });
     }
 
@@ -165,9 +156,9 @@ router.delete('/:id', authenticateToken, async (req, res) => {
   try {
     const userId = req.user.userId || req.user.id;
 
-    if (!(await isOwner(userId))) {
+    if (!puede(req.user, 'configuracion', 'editar')) {
       return res.status(403).json({
-        error: 'Solo el Dueño puede eliminar plantillas de presupuesto'
+        error: 'Tu rol no puede eliminar plantillas de presupuesto'
       });
     }
 

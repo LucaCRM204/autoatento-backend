@@ -1378,7 +1378,7 @@ describe('datos demo por rubro', () => {
     await require('../tenancy/migrate').migrateDatabase(dbUrl);
     const d = await mysql.createConnection({ uri: dbUrl });
     try {
-      await d.query("INSERT INTO users (name, email, password, role, active) VALUES ('Dueño', 'o@demo.test', 'x', 'owner', 1), ('Vend', 'v@demo.test', 'x', 'vendedor', 1)");
+      await d.query("INSERT INTO users (name, email, password, role, role_id, active) VALUES ('Dueño', 'o@demo.test', 'x', 'owner', 1, 1), ('Vend', 'v@demo.test', 'x', 'vendedor', 5, 1)");
       await d.query("INSERT INTO leads (nombre, telefono, estado) VALUES ('Lead real', '1100000000', 'nuevo')");
     } finally { await d.end(); }
   });

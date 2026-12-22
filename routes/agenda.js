@@ -42,7 +42,8 @@ const gcal = require('../services/agenda/gcal');
 const cola = require('../services/agenda/cola');
 
 const router = express.Router();
-const GESTORES = ['owner', 'dueño', 'director', 'gerente'];
+const { puede } = require('../services/roles');
+const esGestor = (u) => puede(u, 'configuracion', 'editar') || puede(u, 'seguimiento', 'reasignar');
 const PREFIJO_PRUEBA = require('../services/casa/config').PREFIJO_PRUEBA;
 
 const h = (fn) => (req, res) => fn(req, res).catch((e) => {
@@ -51,7 +52,7 @@ const h = (fn) => (req, res) => fn(req, res).catch((e) => {
   res.status(e.status || 500).json({ ok: false, error: e.status ? e.message : 'No se pudo completar la operación' });
 });
 const gestor = (req, res, next) => {
-  if (GESTORES.includes(req.user?.role)) return next();
+  if (esGestor(req.user)) return next();
   res.status(403).json({ ok: false, error: 'Solo el dueño, un admin o un encargado pueden cambiar la configuración' });
 };
 const id = (req, k = 'id') => {
@@ -86,7 +87,7 @@ router.get('/resumen', h(async (req, res) => {
     },
     max_profesionales: await maxProfesionales(req.tenant),
     rubros: plantillas.lista(),
-    gestor: GESTORES.includes(req.user?.role),
+    gestor: esGestor(req.user),
   });
 }));
 
@@ -343,7 +344,7 @@ router.post('/probar', h(async (req, res) => {
 }));
 // El dueño o un encargado borra todas las pruebas; el resto del equipo, solo las suyas
 router.delete('/pruebas', h(async (req, res) => {
-  const todas = GESTORES.includes(req.user.role);
+  const todas = esGestor(req.user);
   res.json({ ok: true, ...(await alta.borrarPruebas(todas ? {} : { telefono: telPrueba(req) })) });
 }));
 

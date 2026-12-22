@@ -47,7 +47,8 @@ function fechaAR(s) {
 }
 
 async function dueno() {
-  const [[u]] = await pool.query("SELECT id FROM users WHERE active = 1 AND role IN ('owner','dueño','director','gerente') ORDER BY FIELD(role,'owner','dueño','director','gerente'), id LIMIT 1");
+  const uid = await require('../roles').responsable(pool);
+  const u = uid ? { id: uid } : undefined;
   return u?.id || null;
 }
 

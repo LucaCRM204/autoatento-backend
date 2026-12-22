@@ -38,7 +38,7 @@ const motor = require('../services/llamador/motor');
 const { proveedor } = require('../services/llamador/proveedores');
 
 const router = express.Router();
-const GESTORES = ['owner', 'dueño', 'director', 'gerente'];
+const { puede } = require('../services/roles');
 
 const h = (fn) => (req, res) => fn(req, res).catch((e) => {
   if (e.status && e.status < 500) return res.status(e.status).json({ ok: false, error: e.message, ...(e.faltan ? { faltan: e.faltan } : {}) });
@@ -46,7 +46,7 @@ const h = (fn) => (req, res) => fn(req, res).catch((e) => {
   res.status(e.status || 500).json({ ok: false, error: e.status ? e.message : 'No se pudo completar la operación' });
 });
 router.use((req, res, next) => {
-  if (GESTORES.includes(req.user?.role)) return next();
+  if (puede(req.user, 'reportes', 'ver') && puede(req.user, 'leads', 'reasignar')) return next();
   res.status(403).json({ ok: false, error: 'El Llamador IA lo usan el dueño, un admin o un gerente' });
 });
 const id = (req, k = 'id') => {
@@ -75,7 +75,7 @@ router.get('/resumen', h(async (req, res) => {
   const cuenta = cuentaLl.leer(t);
   const [lista, registro, retencion, hor, generales, mes, [usuarios], [[nl]]] = await Promise.all([
     campanias.lista(), cumplimiento.estadoRegistro(), ajustes.retencionDias(), ajustes.get('horario'), campanias.metricas(), consumo.delMes(t.id),
-    pool.query("SELECT id, name, role FROM users WHERE active = 1 AND role <> 'agente' ORDER BY name"),
+    pool.query("SELECT id, name, role_id FROM users WHERE active = 1 ORDER BY name"),
     pool.query('SELECT COUNT(*) AS n FROM ll_no_llamar'),
   ]);
   const p = proveedor(cuenta.proveedor);

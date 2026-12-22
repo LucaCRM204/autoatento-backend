@@ -116,7 +116,8 @@ async function fuenteDe(o) {
 
 // ---------- leads ----------
 async function dueno() {
-  const [[u]] = await pool.execute("SELECT id FROM users WHERE active = 1 AND role IN ('owner','director') ORDER BY FIELD(role,'owner','director'), id LIMIT 1");
+  const uid = await require('../roles').responsable(pool, { conAlcance: ['todos'] });
+  const u = uid ? { id: uid } : undefined;
   return u?.id || null;
 }
 

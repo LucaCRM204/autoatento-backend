@@ -20,11 +20,10 @@ const registry = require('../tenancy/registry');
 const { actualizarTenant } = require('../tenancy/provision');
 const { auditarUsuario } = require('../superadmin/audit');
 
-const ADMIN = ['owner', 'dueño', 'director'];
-const esAdmin = (req) => ADMIN.includes(req.user?.role);
+const esAdmin = (req) => require('../services/roles').puede(req.user, 'configuracion', 'editar');
 
 function soloAdmin(req, res, next) {
-  if (!esAdmin(req)) return res.status(403).json({ ok: false, error: 'Solo el dueño o un admin pueden cambiar la configuración' });
+  if (!esAdmin(req)) return res.status(403).json({ ok: false, error: 'Tu rol no tiene permiso para cambiar la configuración' });
   next();
 }
 

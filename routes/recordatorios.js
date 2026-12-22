@@ -174,7 +174,7 @@ router.delete('/recordatorios/:id', authenticateToken, async (req, res) => {
     const recordatorio = recordatorios[0];
 
     // Solo el creador o admin pueden eliminar
-    if (recordatorio.created_by !== req.user.id && !['owner', 'director'].includes(req.user.role)) {
+    if (recordatorio.created_by !== req.user.id && !require('../services/roles').puede(req.user, 'seguimiento', 'eliminar')) {
       return res.status(403).json({ error: 'No tienes permiso para eliminar este recordatorio' });
     }
 

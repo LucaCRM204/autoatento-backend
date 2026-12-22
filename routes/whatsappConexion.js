@@ -16,7 +16,7 @@ const waVinculo = require('../services/waVinculo');
 const { auditarUsuario } = require('../superadmin/audit');
 
 const router = express.Router();
-const GESTORES = ['owner', 'dueño', 'director', 'gerente'];
+const { puede } = require('../services/roles');
 const err = (status, msg) => Object.assign(new Error(msg), { status });
 
 const h = (fn) => (req, res) => fn(req, res).catch((e) => {
@@ -26,7 +26,7 @@ const h = (fn) => (req, res) => fn(req, res).catch((e) => {
 });
 
 router.use((req, res, next) => {
-  if (!GESTORES.includes(req.user?.role)) return res.status(403).json({ ok: false, error: 'Solo el dueño, un admin o un gerente pueden administrar el WhatsApp' });
+  if (!puede(req.user, 'whatsapp', 'editar')) return res.status(403).json({ ok: false, error: 'Tu rol no tiene permiso para administrar el WhatsApp' });
   next();
 });
 
@@ -43,7 +43,7 @@ router.get('/', h(async (req, res) => {
     qr: e?.estado === 'conectado' ? null : e?.qr || null,
     registrado: !!e?.registrado,
     desde: e?.desde || req.tenant.config?.wa_estado?.desde || null,
-    puede_desconectar: ['owner', 'dueño', 'director'].includes(req.user.role),
+    puede_desconectar: puede(req.user, 'whatsapp', 'eliminar'),
   });
 }));
 
@@ -54,7 +54,7 @@ router.post('/conectar', h(async (req, res) => {
 }));
 
 router.post('/desconectar', h(async (req, res) => {
-  if (!['owner', 'dueño', 'director'].includes(req.user.role)) throw err(403, 'Solo el dueño o un admin pueden desconectar el WhatsApp');
+  if (!puede(req.user, 'whatsapp', 'eliminar')) throw err(403, 'Tu rol no tiene permiso para desconectar el WhatsApp');
   if (req.body?.confirmar !== true) throw err(400, 'Falta confirmar: el bot deja de responder hasta que se vuelva a escanear el QR');
   await waVinculo.desconectar(req.tenant);
   await auditarUsuario(req, 'desconectar_whatsapp', {});

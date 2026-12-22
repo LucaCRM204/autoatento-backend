@@ -32,12 +32,12 @@ const express = require('express');
 const router = express.Router();
 const dist = require('../services/distribucion.service');
 const pool = require('../db');
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermiso } = require('../middleware/auth');
+const roles = require('../services/roles');
 const { emitTenant } = require('../tenancy/realtime');
 
-// Roles que pueden ver y tocar la distribución.
-const ROLES_ADMIN = ['owner', 'director', 'gerente', 'supervisor'];
-const soloAdmins = requireRole(ROLES_ADMIN);
+// Ver y tocar la distribución: permiso reparto (ver / editar) del rol.
+const soloAdmins = (req, res, next) => requirePermiso('reparto', req.method === 'GET' ? 'ver' : 'editar')(req, res, next);
 
 function emitir(req, evento, payload) {
   try {
@@ -48,15 +48,15 @@ function emitir(req, evento, payload) {
 
 /**
  * ¿Este usuario puede administrar el equipo `equipoId`?
- *   owner / director  -> cualquiera
- *   gerente / supervisor -> el suyo, y cualquiera que cuelgue debajo
- *   vendedor -> ninguno
+ *   alcance "todos" -> cualquiera
+ *   alcance "equipo" -> el suyo, y cualquiera que cuelgue debajo
+ *   alcance "propios" -> ninguno (salvo el propio)
  */
 async function puedeAdministrar(user, equipoId) {
   if (!user) return false;
-  if (['owner', 'director'].includes(user.role)) return true;
+  if (roles.alcanceDe(user) === 'todos') return true;
   if (Number(user.id) === Number(equipoId)) return true;
-  if (!['gerente', 'supervisor'].includes(user.role)) return false;
+  if (roles.alcanceDe(user) !== 'equipo') return false;
 
   const [rows] = await pool.query(
     `WITH RECURSIVE tree AS (
@@ -108,7 +108,7 @@ router.get('/all', authenticateToken, soloAdmins, async (req, res) => {
                ON d.user_id = u.id
               AND d.scope = CONCAT('lider:', u.reportsTo)
               AND d.activo = 1
-       WHERE u.role = 'vendedor' AND u.active = 1
+       WHERE ${roles.SQL_RECIBE('u')} AND u.active = 1
        ORDER BY sup.name, u.name
     `);
 
@@ -124,7 +124,7 @@ router.get('/all', authenticateToken, soloAdmins, async (req, res) => {
     const statsMap = new Map(stats.map((s) => [s.assigned_to, s]));
 
     // Un gerente/supervisor solo ve los equipos que cuelgan de él.
-    const esGlobal = ['owner', 'director'].includes(req.user.role);
+    const esGlobal = roles.alcanceDe(req.user) === 'todos';
 
     const groups = new Map();
     for (const v of vendors) {
@@ -238,7 +238,7 @@ router.get('/:equipoId/detalle', authenticateToken, soloAdmins, guardEquipo, asy
 
     // En cascada los miembros son supervisores, no vendedores.
     // El panel usa esto para mostrar el boton "ver equipo".
-    const tipo = vendedores.some((v) => v.role && v.role !== 'vendedor')
+    const tipo = vendedores.some((v) => !Number(v.recibe_leads))
       ? 'equipos'
       : 'vendedores';
 
@@ -328,7 +328,7 @@ router.post('/:equipoId/sincronizar', authenticateToken, soloAdmins, guardEquipo
 router.get('/gestionados', authenticateToken, soloAdmins, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      `SELECT e.lider_id, e.modo, e.nota, u.name, u.role, u.reportsTo
+      `SELECT e.lider_id, e.modo, e.nota, u.name, u.role_id, (SELECT r.nombre FROM roles r WHERE r.id = u.role_id) AS rol_nombre, u.reportsTo
          FROM distribucion_equipos e
          JOIN users u ON u.id = e.lider_id
         WHERE e.activo = 1
@@ -354,8 +354,8 @@ router.post('/activar', authenticateToken, soloAdmins, async (req, res) => {
   try {
     let liderId = Number(req.body?.lider_id) || null;
     if (!liderId) {
-      if (['owner', 'director'].includes(req.user.role)) {
-        const [[o]] = await pool.query("SELECT id FROM users WHERE role = 'owner' AND active = 1 ORDER BY id LIMIT 1");
+      if (roles.alcanceDe(req.user) === 'todos') {
+        const [[o]] = await pool.query(`SELECT id FROM users WHERE role_id = ${roles.OWNER_ID} AND active = 1 ORDER BY id LIMIT 1`);
         liderId = o ? o.id : req.user.id;
       } else {
         liderId = req.user.id;
@@ -383,14 +383,14 @@ router.post('/activar', authenticateToken, soloAdmins, async (req, res) => {
 router.get('/:supervisorId', authenticateToken, soloAdmins, guardEquipo, async (req, res) => {
   try {
     const [vendors] = await pool.query(
-      `SELECT u.id, u.name, u.role, u.lead_percentage, u.active,
+      `SELECT u.id, u.name, u.role_id, u.lead_percentage, u.active,
               d.peso, d.pausado
          FROM users u
          LEFT JOIN distribucion_pesos d
                 ON d.user_id = u.id
                AND d.scope = CONCAT('lider:', u.reportsTo)
                AND d.activo = 1
-        WHERE u.reportsTo = ? AND u.role = 'vendedor' AND u.active = 1
+        WHERE u.reportsTo = ? AND ${roles.SQL_RECIBE('u')} AND u.active = 1
         ORDER BY u.name`,
       [req.equipoId]
     );

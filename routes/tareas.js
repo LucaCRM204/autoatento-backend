@@ -18,7 +18,8 @@ const { authenticateToken } = require('../middleware/auth');
 
 const TIPOS = ['llamar', 'whatsapp', 'email', 'cotizar', 'seguimiento', 'recuperar_perdido'];
 const PRIORIDADES = ['alta', 'media', 'baja'];
-const ADMIN = ['owner', 'dueño', 'director', 'gerente'];
+const roles = require('../services/roles');
+// Ver todas las tareas de su alcance / completar o borrar las de otros: alcance del rol + seguimiento.editar|eliminar
 
 const SELECT = `
   SELECT t.id, t.lead_id, t.asignado_a, t.created_by, t.tipo, t.prioridad,
@@ -50,17 +51,18 @@ async function avisar(req, userId, message, leadId, relatedId) {
 // GET tareas visibles (pendientes + completadas de los últimos 7 días)
 router.get('/', authenticateToken, async (req, res) => {
   try {
-    const { id, role } = req.user;
+    const { id } = req.user;
     const reciente = '(t.completada = 0 OR t.completada_at > NOW() - INTERVAL 7 DAY)';
     let query;
     let params = [];
-    if (ADMIN.includes(role)) {
+    const alcance = roles.alcanceDe(req.user);
+    if (alcance === 'todos') {
       query = `${SELECT} WHERE ${reciente}`;
-    } else if (role === 'supervisor') {
+    } else if (alcance === 'equipo') {
+      const equipo = [...(await acceso.idsVisibles(req.user))];
       query = `${SELECT} WHERE ${reciente} AND (
-        t.created_by = ? OR t.asignado_a = ?
-        OR t.asignado_a IN (SELECT u.id FROM users u WHERE u.reportsTo = ? OR u.reportsTo IN (SELECT id FROM users WHERE reportsTo = ?)))`;
-      params = [id, id, id, id];
+        t.created_by = ? OR t.asignado_a = ? OR t.asignado_a IN (${equipo.map(() => '?').join(',')}))`;
+      params = [id, id, ...equipo];
     } else {
       query = `${SELECT} WHERE ${reciente} AND (t.asignado_a = ? OR t.created_by = ?)`;
       params = [id, id];
@@ -76,7 +78,7 @@ router.get('/', authenticateToken, async (req, res) => {
 // POST asignar una tarea
 router.post('/', authenticateToken, async (req, res) => {
   try {
-    if (req.user.role === 'vendedor') return res.status(403).json({ ok: false, error: 'Los vendedores no asignan tareas' });
+    if (!roles.puede(req.user, 'seguimiento', 'reasignar')) return res.status(403).json({ ok: false, error: 'Tu rol no puede asignar tareas a otros' });
     const { leadId, asignadoA, tipo, prioridad, fechaLimite, descripcion } = req.body || {};
     const desc = String(descripcion || '').trim();
     if (!parseInt(leadId) || !parseInt(asignadoA) || !desc) return res.status(400).json({ ok: false, error: 'Faltan lead, vendedor o descripción' });
@@ -86,6 +88,8 @@ router.post('/', authenticateToken, async (req, res) => {
     if (!lead) return res.status(404).json({ ok: false, error: 'Lead no encontrado' });
     const [[vend]] = await pool.execute('SELECT id, name FROM users WHERE id = ? AND active = 1', [asignadoA]);
     if (!vend) return res.status(400).json({ ok: false, error: 'El vendedor no existe o está inactivo' });
+    const visibles = await acceso.idsVisibles(req.user);
+    if (visibles !== null && !visibles.has(Number(vend.id))) return res.status(403).json({ ok: false, error: 'Solo podés asignar tareas a tu equipo' });
 
     const [r] = await pool.execute(
       `INSERT INTO tareas_asignadas (lead_id, asignado_a, created_by, tipo, prioridad, fecha_limite, descripcion)
@@ -108,8 +112,8 @@ router.put('/:id/completar', authenticateToken, async (req, res) => {
   try {
     const [[t]] = await pool.execute('SELECT * FROM tareas_asignadas WHERE id = ?', [req.params.id]);
     if (!t) return res.status(404).json({ ok: false, error: 'Tarea no encontrada' });
-    const { id, role, name } = req.user;
-    if (t.asignado_a !== id && t.created_by !== id && !ADMIN.includes(role)) {
+    const { id, name } = req.user;
+    if (t.asignado_a !== id && t.created_by !== id && !(roles.alcanceDe(req.user) !== 'propios' && roles.puede(req.user, 'seguimiento', 'editar'))) {
       return res.status(403).json({ ok: false, error: 'No podés completar esta tarea' });
     }
     if (t.completada) return res.json({ ok: true });
@@ -131,7 +135,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
   try {
     const [[t]] = await pool.execute('SELECT created_by FROM tareas_asignadas WHERE id = ?', [req.params.id]);
     if (!t) return res.status(404).json({ ok: false, error: 'Tarea no encontrada' });
-    if (t.created_by !== req.user.id && !ADMIN.includes(req.user.role)) {
+    if (t.created_by !== req.user.id && !(roles.alcanceDe(req.user) !== 'propios' && roles.puede(req.user, 'seguimiento', 'eliminar'))) {
       return res.status(403).json({ ok: false, error: 'Solo quien la asignó puede eliminarla' });
     }
     await pool.execute('DELETE FROM tareas_asignadas WHERE id = ?', [req.params.id]);

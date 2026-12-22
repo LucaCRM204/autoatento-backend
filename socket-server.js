@@ -104,7 +104,7 @@ function initSocketServer(httpServer, pool) {
       // Usuario desactivado (o borrado) después de recibir el token: no conecta
       const uid = decoded.id || decoded.uid;
       const [filas] = await new Promise((resolve, reject) =>
-        runWithTenant(tenant, () => pool.query('SELECT active, name, bloqueado, UNIX_TIMESTAMP(sesiones_desde) AS sesiones_ts FROM users WHERE id = ? LIMIT 1', [uid]).then(resolve, reject)));
+        runWithTenant(tenant, () => pool.query('SELECT active, name, role_id, bloqueado, UNIX_TIMESTAMP(sesiones_desde) AS sesiones_ts FROM users WHERE id = ? LIMIT 1', [uid]).then(resolve, reject)));
       if (!filas.length || !filas[0].active) return next(new Error('Usuario desactivado'));
       const problema = require('./services/accesos').problemaSesion(filas[0], decoded);
       if (problema) return next(new Error(problema.error));
@@ -115,7 +115,7 @@ function initSocketServer(httpServer, pool) {
       socket.data.impersonado = !!decoded.imp;
       socket.userId = decoded.id || decoded.userId;
       socket.userName = decoded.name || decoded.email || `usuario ${decoded.id}`;
-      socket.userRole = decoded.role;
+      socket.userRole = filas[0].role_id; // id del rol (informativo; los permisos se validan en la API)
       
       next();
     } catch (err) {
@@ -128,7 +128,7 @@ function initSocketServer(httpServer, pool) {
     const { userId, userName, userRole } = socket;
     const tid = socket.data.tenant.id;
     const room = tenantRoom(tid);
-    console.log(`✅ Usuario conectado: ${userName} (ID: ${userId}, Role: ${userRole}, tenant: ${socket.data.tenant.slug})`);
+    console.log(`✅ Usuario conectado: ${userName} (ID: ${userId}, rol ${userRole}, tenant: ${socket.data.tenant.slug})`);
 
     socket.join(room);
     socket.join(userRoom(tid, userId));
@@ -354,12 +354,12 @@ async function passLeadToNextVendor(io, pool, lead, currentUserId) {
     let teamVendors = [];
     if (supervisorId) {
       const [vendors] = await pool.execute(`
-        SELECT id, name 
-        FROM users 
-        WHERE role = 'vendedor' 
-          AND active = TRUE
-          AND reportsTo = ?
-        ORDER BY id
+        SELECT u.id, u.name
+        FROM users u
+        WHERE ${require('./services/roles').SQL_RECIBE('u')}
+          AND u.active = TRUE
+          AND u.reportsTo = ?
+        ORDER BY u.id
       `, [supervisorId]);
       teamVendors = vendors;
     }
@@ -367,10 +367,10 @@ async function passLeadToNextVendor(io, pool, lead, currentUserId) {
     // Si no hay vendedores en el equipo, buscar cualquier vendedor activo
     if (teamVendors.length === 0) {
       const [vendors] = await pool.execute(`
-        SELECT id, name 
-        FROM users 
-        WHERE role = 'vendedor' 
-          AND active = TRUE
+        SELECT u.id, u.name
+        FROM users u
+        WHERE ${require('./services/roles').SQL_RECIBE('u')}
+          AND u.active = TRUE
         ORDER BY id
       `);
       teamVendors = vendors;
@@ -412,7 +412,7 @@ async function passLeadToNextVendor(io, pool, lead, currentUserId) {
       
       // Asignar directo al primero que se encuentre
       const [[anyVendor]] = await pool.execute(`
-        SELECT id FROM users WHERE role = 'vendedor' AND active = TRUE LIMIT 1
+        SELECT u.id FROM users u WHERE ${require('./services/roles').SQL_RECIBE('u')} AND u.active = TRUE LIMIT 1
       `);
       
       if (anyVendor) {

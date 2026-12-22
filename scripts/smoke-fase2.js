@@ -133,7 +133,7 @@ async function main() {
     await provision.createTenantSchema('demo-sur');
     await provision.runSqlFile(urlB(), path.join(__dirname, '..', 'migrations', '000_baseline.sql'));
     await enB(async (c) => {
-      await c.query("INSERT INTO users (name, email, password, role) VALUES ('Owner Viejo', 'viejo@demo.test', ?, 'owner')", [await require('bcrypt').hash(PASSWORD, 10)]);
+      await c.query("INSERT INTO users (name, email, password, role, role_id) VALUES ('Owner Viejo', 'viejo@demo.test', ?, 'owner', 1)", [await require('bcrypt').hash(PASSWORD, 10)]);
       await c.query("INSERT INTO leads (nombre, telefono, marca) VALUES ('Lead Viejo Sur', '1100000001', 'fiat')");
     });
     const antes = await enB(tipoMarca);

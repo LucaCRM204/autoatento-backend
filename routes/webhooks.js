@@ -77,14 +77,14 @@ async function asignarLeadBot(ownerId) {
   const id = parseInt(ownerId, 10);
   if (!id) return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (sin dueño)' };
 
-  const [[owner]] = await pool.execute('SELECT id, name, role, active FROM users WHERE id = ?', [id]);
+  const [[owner]] = await pool.execute(`SELECT u.id, u.name, u.active, (${require('../services/roles').SQL_RECIBE('u')}) AS recibe FROM users u WHERE u.id = ?`, [id]);
   if (!owner) {
     console.warn(`[whatsapp-bot] ownerId ${id} no existe — round-robin general`);
     return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (dueño inexistente)' };
   }
 
   // Número de un vendedor: el lead es suyo (si está dado de baja, se reparte)
-  if (owner.role === 'vendedor') {
+  if (Number(owner.recibe)) {
     if (owner.active) return { userId: owner.id, motivo: `número propio de ${owner.name}` };
     console.warn(`[whatsapp-bot] ${owner.name} (${owner.id}) está inactivo — round-robin general`);
     return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (vendedor inactivo)' };

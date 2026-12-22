@@ -108,7 +108,7 @@ router.delete('/notas/:id', authenticateToken, async (req, res) => {
 
     // Solo el creador o admin pueden eliminar
     const yo = await datosUsuario(req);
-    if (Number(nota.user_id) !== Number(yo.id) && !['owner', 'director'].includes(req.user.role)) {
+    if (Number(nota.user_id) !== Number(yo.id) && !require('../services/roles').puede(req.user, 'seguimiento', 'eliminar')) {
       return res.status(403).json({ error: 'No tienes permiso para eliminar esta nota' });
     }
 

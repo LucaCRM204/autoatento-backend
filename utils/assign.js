@@ -14,7 +14,7 @@ const getAssignedVendorByBrand = async (marca) => {
       `SELECT u.id, u.name, COUNT(l.id) as total_leads
        FROM users u
        LEFT JOIN leads l ON l.assigned_to = u.id
-       WHERE u.role = 'vendedor'
+       WHERE ${require('../services/roles').SQL_RECIBE('u')}
          AND u.active = 1
        GROUP BY u.id, u.name
        ORDER BY u.id ASC`
@@ -63,7 +63,7 @@ const getRoundRobinStatus = async () => {
          MAX(l.created_at) as ultimo_lead
        FROM users u
        LEFT JOIN leads l ON l.assigned_to = u.id
-       WHERE u.role = 'vendedor'
+       WHERE ${require('../services/roles').SQL_RECIBE('u')}
          AND u.active = 1
        GROUP BY u.id, u.name, u.active
        ORDER BY u.id ASC`

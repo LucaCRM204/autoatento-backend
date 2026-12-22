@@ -21,7 +21,8 @@ const pool = require('../db');
 const { tenantConfig } = require('../tenancy/settings');
 
 const TOTAL = 100;
-const ROL_VENDEDOR = 'vendedor';
+// Quién recibe leads lo decide el rol (roles.recibe_leads), nunca el nombre del rol
+const { SQL_RECIBE } = require('./roles');
 
 // Cuántos niveles baja la cascada como máximo (gerente → supervisor →
 // vendedor son 2, el resto es margen). También corta cualquier ciclo
@@ -175,14 +176,14 @@ async function getConfigEquipo(liderId, conn = pool) {
  */
 async function getSubEquipos(liderId, conn = pool) {
   const [rows] = await conn.query(
-    `SELECT s.id, s.name, s.role,
+    `SELECT s.id, s.name, s.role_id, 0 AS recibe_leads,
             (SELECT COUNT(*) FROM users v
-              WHERE v.reportsTo = s.id AND v.active = 1 AND v.role = ?) AS vendedores
+              WHERE v.reportsTo = s.id AND v.active = 1 AND ${SQL_RECIBE('v')}) AS vendedores
        FROM users s
-      WHERE s.reportsTo = ? AND s.active = 1 AND s.role <> ?
+      WHERE s.reportsTo = ? AND s.active = 1 AND NOT (${SQL_RECIBE('s')})
       HAVING vendedores > 0
       ORDER BY s.id`,
-    [ROL_VENDEDOR, liderId, ROL_VENDEDOR]
+    [liderId]
   );
   return rows;
 }
@@ -217,12 +218,12 @@ async function getVendedoresDeEquipo(equipoId, conn = pool) {
          INNER JOIN tree t ON u.reportsTo = t.id
         WHERE u.active = 1
      )
-     SELECT DISTINCT u.id, u.name, u.role
+     SELECT DISTINCT u.id, u.name, u.role_id, 1 AS recibe_leads
        FROM users u
        INNER JOIN tree t ON u.id = t.id
-      WHERE u.active = 1 AND u.role = ?
+      WHERE u.active = 1 AND ${SQL_RECIBE('u')}
       ORDER BY u.id`,
-    [equipoId, ROL_VENDEDOR]
+    [equipoId]
   );
   const fuera = excluidos();
   return rows.filter((v) => !fuera.has(v.id));
@@ -404,7 +405,8 @@ async function invalidarPorUsuario(userId) {
 async function listar(equipoId) {
   await sincronizarEquipo(equipoId);
   const [rows] = await pool.query(
-    `SELECT d.*, u.name, u.email, u.role
+    `SELECT d.*, u.name, u.email, u.role_id, (${SQL_RECIBE('u')}) AS recibe_leads,
+            (SELECT r.nombre FROM roles r WHERE r.id = u.role_id) AS rol_nombre
        FROM distribucion_pesos d
        JOIN users u ON u.id = d.user_id
       WHERE d.scope = ? AND d.activo = 1
@@ -612,10 +614,10 @@ async function siguienteVendedor(equipoId, leadId = null, fuente = null) {
       camino.push({ scope, userId: elegido.user_id, peso: elegido.peso });
 
       // ¿El elegido es un vendedor, o un supervisor por el que hay que bajar?
-      const [[u]] = await conn.query(`SELECT role FROM users WHERE id = ?`, [
+      const [[u]] = await conn.query(`SELECT (${SQL_RECIBE('u')}) AS recibe FROM users u WHERE u.id = ?`, [
         elegido.user_id,
       ]);
-      if (!u || u.role === ROL_VENDEDOR) break;
+      if (!u || Number(u.recibe)) break;
 
       // Es un sub-equipo: se baja un nivel.
       const subCfg = await getConfigEquipo(elegido.user_id, conn);

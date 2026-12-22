@@ -7,8 +7,8 @@
  *
  * Quiénes entran:
  *   - dueño / admin: todos los vendedores activos
- *   - gerente / supervisor: los de su equipo
- *   - vendedor: los de su gerencia (el equipo del jefe de más arriba debajo
+ *   - alcance equipo: los de su equipo
+ *   - alcance propios: los de su gerencia (el equipo del jefe de más arriba debajo
  *     del dueño); si no tiene jefe, todos
  * Venta = etapa de tipo "ganada" del rubro; se cuenta en el mes del último
  * cambio de etapa. Leads = altas del mes. Sin `mes`: histórico.
@@ -16,6 +16,7 @@
 const express = require('express');
 const pool = require('../db');
 const acceso = require('../services/acceso');
+const roles = require('../services/roles');
 const { crmTenant } = require('../tenancy/settings');
 const { rangoMesUtc } = require('../tenancy/time');
 
@@ -23,22 +24,25 @@ const router = express.Router();
 const MES_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 async function vendedoresDelRanking(user) {
-  const [usuarios] = await pool.query('SELECT id, name, role, reportsTo, active FROM users');
+  const [usuarios] = await pool.query(
+    `SELECT u.id, u.name, u.role_id, u.reportsTo, u.active, (${roles.SQL_RECIBE('u')}) AS recibe,
+            (${roles.SQL_VE_TODO('u')}) AS ve_todo FROM users u`);
   const porId = new Map(usuarios.map((u) => [Number(u.id), u]));
   let raiz = null;
-  if (['gerente', 'supervisor'].includes(user.role)) raiz = Number(user.id);
-  if (user.role === 'vendedor') {
-    // Subir hasta el último jefe que no sea dueño/admin
+  const alcance = roles.alcanceDe(user);
+  if (alcance === 'equipo') raiz = Number(user.id);
+  if (alcance === 'propios') {
+    // Subir hasta el último jefe que no vea toda la cuenta (su gerencia)
     let actual = porId.get(Number(user.id));
     for (let i = 0; i < 20 && actual?.reportsTo; i++) {
       const jefe = porId.get(Number(actual.reportsTo));
-      if (!jefe || ['owner', 'director'].includes(jefe.role)) break;
+      if (!jefe || Number(jefe.ve_todo)) break;
       actual = jefe;
     }
     raiz = actual && Number(actual.id) !== Number(user.id) ? Number(actual.id) : null;
   }
   const dentro = raiz === null ? null : acceso.equipoDe(usuarios, raiz);
-  return usuarios.filter((u) => u.role === 'vendedor' && u.active && (dentro === null || dentro.has(Number(u.id))));
+  return usuarios.filter((u) => Number(u.recibe) && u.active && (dentro === null || dentro.has(Number(u.id))));
 }
 
 router.get('/', async (req, res) => {

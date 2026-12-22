@@ -35,11 +35,11 @@ async function esperarCorte(ts) {
 }
 const err = (status, msg) => Object.assign(new Error(msg), { status });
 
-const COLS = `u.id, u.name, u.email, u.role, u.reportsTo, u.active, u.telefono, u.bloqueado, u.debe_cambiar_clave,
+const COLS = `u.id, u.name, u.email, u.role, u.role_id, u.reportsTo, u.active, u.telefono, u.bloqueado, u.debe_cambiar_clave,
   (SELECT MAX(l.created_at) FROM user_logins l WHERE l.user_id = u.id) AS ultimo_ingreso`;
 
 const vista = (u) => u && ({
-  id: u.id, name: u.name, email: u.email, role: u.role, reportsTo: u.reportsTo ?? null,
+  id: u.id, name: u.name, email: u.email, role: u.role, role_id: u.role_id ?? null, reportsTo: u.reportsTo ?? null,
   active: !!u.active, bloqueado: !!u.bloqueado, debe_cambiar_clave: !!u.debe_cambiar_clave,
   telefono: u.telefono || null, ultimo_ingreso: u.ultimo_ingreso || null,
 });
@@ -47,7 +47,7 @@ const vista = (u) => u && ({
 async function listar() {
   const [rows] = await pool.query(
     `SELECT ${COLS} FROM users u WHERE u.email NOT LIKE '%@sistema.local'
-      ORDER BY u.active DESC, FIELD(u.role, 'owner', 'director', 'gerente', 'supervisor', 'vendedor'), u.name`);
+      ORDER BY u.active DESC, (SELECT r.orden FROM roles r WHERE r.id = u.role_id), u.name`);
   return rows.map(vista);
 }
 

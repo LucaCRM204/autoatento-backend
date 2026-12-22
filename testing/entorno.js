@@ -157,9 +157,9 @@ async function crearTenant(sufijo, { modulos = {}, tz = 'America/Argentina/Bueno
     const hash = await bcrypt.hash(PASSWORD, 8);
     const ins = async (sql, p) => (await db.execute(sql, p))[0].insertId;
     const owner = r.owner.id;
-    const sup = await ins("INSERT INTO users (name, email, password, role, reportsTo) VALUES (?, 'super@test.local', ?, 'supervisor', ?)", [`Super ${marca}`, hash, owner]);
-    const v1 = await ins("INSERT INTO users (name, email, password, role, reportsTo) VALUES (?, 'vend1@test.local', ?, 'vendedor', ?)", [`Vend1 ${marca}`, hash, sup]);
-    const v2 = await ins("INSERT INTO users (name, email, password, role, reportsTo) VALUES (?, 'vend2@test.local', ?, 'vendedor', ?)", [`Vend2 ${marca}`, hash, sup]);
+    const sup = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo) VALUES (?, 'super@test.local', ?, 'supervisor', 4, ?)", [`Super ${marca}`, hash, owner]);
+    const v1 = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo) VALUES (?, 'vend1@test.local', ?, 'vendedor', 5, ?)", [`Vend1 ${marca}`, hash, sup]);
+    const v2 = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo) VALUES (?, 'vend2@test.local', ?, 'vendedor', 5, ?)", [`Vend2 ${marca}`, hash, sup]);
     const lead = await ins(
       "INSERT INTO leads (nombre, telefono, modelo, marca, estado, fuente, assigned_to, created_by, assigned_at) VALUES (?, '1155550001', 'Modelo', 'fiat', 'contactado', 'community', ?, ?, NOW())",
       [`Lead ${marca}`, v1, owner]);

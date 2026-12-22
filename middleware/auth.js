@@ -8,11 +8,14 @@
  */
 
 const jwt = require('jsonwebtoken');
+const roles = require('../services/roles');
 
 /**
  * Middleware para verificar token JWT
  */
 const authenticateToken = async (req, res, next) => {
+  // Ya validado en este mismo pedido (ruta montada con auth + permiso): no repetir la consulta
+  if (req.user && req._autenticado) return next();
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
 
@@ -27,13 +30,9 @@ const authenticateToken = async (req, res, next) => {
     const pool = req.app.get('db');
     if (pool) {
       try {
-        const [users] = await pool.query(
-          'SELECT id, email, name, role, active, reportsTo, bloqueado, debe_cambiar_clave, UNIX_TIMESTAMP(sesiones_desde) AS sesiones_ts FROM users WHERE id = ? LIMIT 1',
-          [decoded.id || decoded.uid]
-        );
+        const user = await roles.cargarUsuario(pool, decoded.id || decoded.uid);
 
-        if (users.length > 0) {
-          const user = users[0];
+        if (user) {
 
           if (!user.active) {
             // 401: la sesión ya no sirve (el front cierra sesión y vuelve al login)
@@ -52,10 +51,11 @@ const authenticateToken = async (req, res, next) => {
             uid: user.id,
             email: user.email,
             name: user.name,
-            role: user.role,
             active: user.active,
-            reportsTo: user.reportsTo
+            reportsTo: user.reportsTo,
+            ...roles.sesionDe(user),
           };
+          req._autenticado = true;
         } else {
           return res.status(401).json({ ok: false, error: 'Tu usuario ya no existe en esta cuenta', codigo: 'usuario_inexistente' });
         }
@@ -77,81 +77,49 @@ const authenticateToken = async (req, res, next) => {
 };
 
 /**
- * Middleware para verificar roles
- * @param {string[]} allowedRoles - Roles permitidos
+ * Permiso por módulo y acción (roles editables: services/roles.js). Nunca por nombre de rol.
+ *   requirePermiso('leads', 'exportar')
+ *   requirePermiso('usuarios', ['crear', 'editar'])  -> alcanza con una
  */
-const requireRole = (allowedRoles) => {
+const requirePermiso = (modulo, acciones = 'ver') => {
+  const lista = Array.isArray(acciones) ? acciones : [acciones];
   return (req, res, next) => {
-    if (!req.user) {
-      return res.status(401).json({ ok: false, error: 'No autenticado' });
-    }
-
-    if (!allowedRoles.includes(req.user.role)) {
-      return res.status(403).json({
-        ok: false,
-        error: 'No tenés permisos para esta acción',
-        requiredRoles: allowedRoles,
-        yourRole: req.user.role
-      });
-    }
-
-    next();
+    if (!req.user) return res.status(401).json({ ok: false, error: 'No autenticado' });
+    if (lista.some((a) => roles.puede(req.user, modulo, a))) return next();
+    return res.status(403).json({ ok: false, error: 'No tenés permiso para esta acción', permiso: `${modulo}.${lista.join('|')}` });
   };
 };
 
 /**
- * Middleware para verificar que es el owner o tiene rol específico
+ * Permiso del módulo según el método: GET -> ver, POST -> crear, PUT/PATCH -> editar,
+ * DELETE -> eliminar (mapa para cambiar alguno). Para montar delante de un router entero.
  */
-const requireOwnerOrRole = (allowedRoles) => {
-  return (req, res, next) => {
-    if (!req.user) {
-      return res.status(401).json({ ok: false, error: 'No autenticado' });
-    }
-
-    if (req.user.role === 'owner') {
-      return next();
-    }
-
-    if (allowedRoles.includes(req.user.role)) {
-      return next();
-    }
-
-    return res.status(403).json({
-      ok: false,
-      error: 'No tenés permisos para esta acción'
-    });
-  };
+const permisoPorMetodo = (modulo, mapa = {}) => {
+  const m = { GET: 'ver', HEAD: 'ver', POST: 'crear', PUT: 'editar', PATCH: 'editar', DELETE: 'eliminar', ...mapa };
+  return (req, res, next) => requirePermiso(modulo, m[req.method] || 'ver')(req, res, next);
 };
 
-/**
- * Middleware para verificar que el usuario accede a sus propios recursos
- * o tiene rol de supervisor/gerente/etc
- */
+/** Solo el dueño (rol con ID fijo 1). */
+const requireOwner = (req, res, next) => {
+  if (!req.user) return res.status(401).json({ ok: false, error: 'No autenticado' });
+  if (roles.esOwner(req.user)) return next();
+  return res.status(403).json({ ok: false, error: 'Solo el dueño de la cuenta puede hacer esto' });
+};
+
+/** El propio usuario o alguien que puede ver usuarios. */
 const requireSelfOrSupervisor = (req, res, next) => {
   if (!req.user) {
     return res.status(401).json({ ok: false, error: 'No autenticado' });
   }
-
   const targetUserId = parseInt(req.params.userId || req.params.id);
-
-  if (req.user.id === targetUserId) {
-    return next();
-  }
-
-  const supervisorRoles = ['owner', 'director', 'gerente', 'supervisor'];
-  if (supervisorRoles.includes(req.user.role)) {
-    return next();
-  }
-
-  return res.status(403).json({
-    ok: false,
-    error: 'Solo podés acceder a tus propios recursos'
-  });
+  if (req.user.id === targetUserId || roles.puede(req.user, 'usuarios', 'ver')) return next();
+  return res.status(403).json({ ok: false, error: 'Solo podés acceder a tus propios recursos' });
 };
 
 module.exports = {
   authenticateToken,
-  requireRole,
-  requireOwnerOrRole,
+  requirePermiso,
+  permisoPorMetodo,
+  requireOwner,
   requireSelfOrSupervisor
 };

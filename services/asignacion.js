@@ -21,12 +21,13 @@ const pool = require('../db');
 const dist = require('./distribucion.service');
 const acceso = require('./acceso');
 
-const PRIORIDAD = { owner: 0, director: 1, gerente: 2, supervisor: 3, vendedor: 4 };
+const roles = require('./roles');
 
 /** Equipo de Distribución desde el que se reparte todo lo que entra, o null. */
 async function equipoRaiz() {
   const [equipos] = await pool.query(
-    `SELECT e.lider_id, u.role FROM distribucion_equipos e JOIN users u ON u.id = e.lider_id
+    `SELECT e.lider_id, (u.role_id = ${roles.OWNER_ID}) AS es_owner, COALESCE((SELECT r.orden FROM roles r WHERE r.id = u.role_id), 999) AS orden
+       FROM distribucion_equipos e JOIN users u ON u.id = e.lider_id
       WHERE e.activo = 1 AND u.active = 1`);
   if (!equipos.length) return null;
   const [usuarios] = await pool.query('SELECT id, reportsTo FROM users');
@@ -40,7 +41,8 @@ async function equipoRaiz() {
     }
     return true;
   });
-  raices.sort((a, b) => (PRIORIDAD[a.role] ?? 9) - (PRIORIDAD[b.role] ?? 9) || a.lider_id - b.lider_id);
+  // El de más arriba: el dueño, después por orden del rol
+  raices.sort((a, b) => Number(b.es_owner) - Number(a.es_owner) || Number(a.orden) - Number(b.orden) || a.lider_id - b.lider_id);
   return raices[0]?.lider_id ?? null;
 }
 
@@ -49,7 +51,7 @@ async function vendedoresDisponibles() {
   const [rows] = await pool.query(
     `SELECT u.id, u.name, COALESCE(u.lead_percentage, 0) AS pct
        FROM users u
-      WHERE u.role = 'vendedor' AND u.active = 1
+      WHERE ${roles.SQL_RECIBE('u')} AND u.active = 1
         AND NOT EXISTS (SELECT 1 FROM distribucion_pesos d WHERE d.user_id = u.id AND d.activo = 1 AND d.pausado = 1)
       ORDER BY u.id`);
   const fuera = dist.excluidos ? dist.excluidos() : new Set();
@@ -111,10 +113,8 @@ async function elegirVendedor({ fuente = null, leadId = null } = {}) {
 async function elegirConRespaldo(opts = {}) {
   const r = await elegirVendedor(opts);
   if (r.userId) return r;
-  const [[resp]] = await pool.query(
-    `SELECT id FROM users WHERE active = 1 AND role IN ('owner','director','gerente')
-      ORDER BY FIELD(role,'owner','director','gerente'), id LIMIT 1`);
-  return { userId: resp ? Number(resp.id) : null, motivo: 'sin vendedores: lo recibe el dueño' };
+  const resp = await roles.responsable(pool);
+  return { userId: resp, motivo: 'sin vendedores: lo recibe el dueño' };
 }
 
 /** Aviso al asignado (campanita + tiempo real) cuando un lead entra solo. */

@@ -60,10 +60,10 @@ async function cargarDatos(dbUrl, t, password) {
     const ins = async (sql, params) => (await c.execute(sql, params))[0].insertId;
 
     const [[owner]] = await c.query("SELECT id FROM users WHERE email = 'owner@demo.test'");
-    const gerente = await ins("INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, 'gerente@demo.test', ?, 'gerente', ?, 1)", [`Gerente ${M}`, hash, owner.id]);
-    const sup = await ins("INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, 'super@demo.test', ?, 'supervisor', ?, 1)", [`Supervisor ${M}`, hash, gerente]);
-    const v1 = await ins("INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, 'vend1@demo.test', ?, 'vendedor', ?, 1)", [`Vendedor ${M} Uno`, hash, sup]);
-    const v2 = await ins("INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, 'vend2@demo.test', ?, 'vendedor', ?, 1)", [`Vendedor ${M} Dos`, hash, sup]);
+    const gerente = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo, active) VALUES (?, 'gerente@demo.test', ?, 'gerente', 3, ?, 1)", [`Gerente ${M}`, hash, owner.id]);
+    const sup = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo, active) VALUES (?, 'super@demo.test', ?, 'supervisor', 4, ?, 1)", [`Supervisor ${M}`, hash, gerente]);
+    const v1 = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo, active) VALUES (?, 'vend1@demo.test', ?, 'vendedor', 5, ?, 1)", [`Vendedor ${M} Uno`, hash, sup]);
+    const v2 = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo, active) VALUES (?, 'vend2@demo.test', ?, 'vendedor', 5, ?, 1)", [`Vendedor ${M} Dos`, hash, sup]);
 
     const leads = [];
     for (const [i, [vend, estado, tel]] of [[v1, 'nuevo', '1155550001'], [v2, 'contactado', '1155550002'], [v1, 'interesado', '1155550003']].entries()) {

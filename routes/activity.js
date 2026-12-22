@@ -12,23 +12,14 @@ const router = express.Router();
 // El mismo de todo el CRM: valida en la base (dado de baja, bloqueado, sesiones cerradas)
 const { authenticateToken } = require('../middleware/auth');
 
-const requireRole = (allowedRoles) => {
-  return (req, res, next) => {
-    if (!req.user) {
-      return res.status(401).json({ ok: false, error: 'No autenticado' });
-    }
-    if (!allowedRoles.includes(req.user.role)) {
-      return res.status(403).json({ ok: false, error: 'Sin permisos' });
-    }
-    next();
-  };
-};
+const { requirePermiso } = require('../middleware/auth');
+const roles = require('../services/roles');
 
 /**
  * GET /api/activity/online
  * Obtener usuarios actualmente online
  */
-router.get('/online', authenticateToken, requireRole(['owner', 'director', 'gerente', 'supervisor']), async (req, res) => {
+router.get('/online', authenticateToken, requirePermiso('usuarios', 'ver'), async (req, res) => {
   try {
     const { getOnlineUsers } = require('../socket-server');
     const onlineUsers = getOnlineUsers();
@@ -48,7 +39,7 @@ router.get('/online', authenticateToken, requireRole(['owner', 'director', 'gere
  * GET /api/activity/report/:userId
  * Obtener reporte de actividad de un usuario
  */
-router.get('/report/:userId', authenticateToken, requireRole(['owner', 'director', 'gerente']), async (req, res) => {
+router.get('/report/:userId', authenticateToken, requirePermiso('reportes', 'ver'), async (req, res) => {
   try {
     const { userId } = req.params;
     const { period = 'day', date } = req.query;
@@ -114,7 +105,7 @@ router.get('/report/:userId', authenticateToken, requireRole(['owner', 'director
     }
 
     // Obtener info del usuario
-    const [[user]] = await pool.execute('SELECT id, name, role FROM users WHERE id = ?', [userId]);
+    const [[user]] = await pool.execute('SELECT u.id, u.name, u.role_id, (SELECT r.nombre FROM roles r WHERE r.id = u.role_id) AS rol_nombre FROM users u WHERE u.id = ?', [userId]);
 
     res.json({
       ok: true,
@@ -145,7 +136,7 @@ router.get('/report/:userId', authenticateToken, requireRole(['owner', 'director
  * GET /api/activity/team-report
  * Obtener reporte de todo el equipo
  */
-router.get('/team-report', authenticateToken, requireRole(['owner', 'director', 'gerente']), async (req, res) => {
+router.get('/team-report', authenticateToken, requirePermiso('reportes', 'ver'), async (req, res) => {
   try {
     const { period = 'day', date } = req.query;
     const pool = req.app.get('db');
@@ -175,16 +166,19 @@ router.get('/team-report', authenticateToken, requireRole(['owner', 'director', 
     let userCondition = '';
     let userParams = [];
 
-    if (currentUser.role !== 'owner') {
-      userCondition = 'AND (u.id = ? OR u.reportsTo = ?)';
-      userParams = [currentUser.id, currentUser.id];
+    // Según el alcance del rol: todos, su equipo (recursivo) o solo él
+    const visibles = await require('../services/acceso').idsVisibles(currentUser);
+    if (visibles !== null) {
+      userCondition = `AND u.id IN (${[...visibles].map(() => '?').join(',')})`;
+      userParams = [...visibles];
     }
 
     const [teamReport] = await pool.execute(`
       SELECT 
         u.id as user_id,
         u.name,
-        u.role,
+        u.role_id,
+        (SELECT r.nombre FROM roles r WHERE r.id = u.role_id) AS rol_nombre,
         COUNT(DISTINCT s.id) as session_count,
         COALESCE(SUM(s.duration_minutes), 0) as total_minutes,
         MIN(s.session_start) as first_login,
@@ -230,7 +224,7 @@ router.get('/team-report', authenticateToken, requireRole(['owner', 'director', 
  * GET /api/activity/lead-response-times
  * Tiempos de respuesta a leads por vendedor
  */
-router.get('/lead-response-times', authenticateToken, requireRole(['owner', 'director', 'gerente']), async (req, res) => {
+router.get('/lead-response-times', authenticateToken, requirePermiso('reportes', 'ver'), async (req, res) => {
   try {
     const { period = 'week' } = req.query;
     const pool = req.app.get('db');
@@ -264,7 +258,7 @@ router.get('/lead-response-times', authenticateToken, requireRole(['owner', 'dir
         SUM(CASE WHEN l.accepted_at IS NULL AND l.estado = 'nuevo' THEN 1 ELSE 0 END) as pending_leads
       FROM users u
       LEFT JOIN leads l ON l.assigned_to = u.id ${dateCondition}
-      WHERE u.role = 'vendedor' AND u.active = 1
+      WHERE ${roles.SQL_RECIBE('u')} AND u.active = 1
       GROUP BY u.id
       ORDER BY avg_response_minutes ASC
     `);
@@ -303,7 +297,7 @@ router.get('/lead-response-times', authenticateToken, requireRole(['owner', 'dir
  * GET /api/activity/reassignments
  * Historial de reasignaciones
  */
-router.get('/reassignments', authenticateToken, requireRole(['owner', 'director', 'gerente']), async (req, res) => {
+router.get('/reassignments', authenticateToken, requirePermiso('reportes', 'ver'), async (req, res) => {
   try {
     const { limit = 50 } = req.query;
     const pool = req.app.get('db');

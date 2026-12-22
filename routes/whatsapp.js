@@ -14,7 +14,7 @@
 const express = require('express');
 const axios = require('axios');
 const pool = require('../db');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, requirePermiso } = require('../middleware/auth');
 
 const { waBot } = require('../tenancy/settings');
 const wa = require('../services/waBot');
@@ -89,7 +89,7 @@ router.get('/estado', authenticateToken, async (req, res) => {
       res.set('Cache-Control', 'no-store');
       return res.json({
         ok: true, resumen, conectadas: e.estado === 'conectado' ? 1 : 0, total: e.registrado ? 1 : 0, falta_key: false, bot: 'pymeatenta',
-        ...(['owner', 'dueño', 'director', 'gerente'].includes(req.user.role)
+        ...(require('../services/roles').puede(req.user, 'whatsapp', 'editar')
           ? { sesiones: e.registrado ? [{ nombre: 'Bot de WhatsApp', telefono: e.telefono, estado: e.estado, bot_activo: true, actualizado: e.desde }] : [] }
           : {}),
       });
@@ -100,7 +100,7 @@ router.get('/estado', authenticateToken, async (req, res) => {
     if (!e.url) resumen = 'sin_configurar';
     else if (e.alcanzable === false) resumen = 'sin_respuesta';
     else resumen = conectadas ? 'conectado' : 'desconectado';
-    const gestor = ['owner', 'dueño', 'director', 'gerente'].includes(req.user.role);
+    const gestor = require('../services/roles').puede(req.user, 'whatsapp', 'editar');
     res.set('Cache-Control', 'no-store');
     res.json({
       ok: true,
@@ -144,7 +144,7 @@ router.get('/media/:token', async (req, res) => {
   }
 });
 
-router.get('/leads/:leadId', authenticateToken, async (req, res) => {
+router.get('/leads/:leadId', authenticateToken, requirePermiso('whatsapp', 'ver'), async (req, res) => {
   try {
     const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
     if (error) return responderError(res, error);
@@ -232,7 +232,7 @@ async function enviarPorBotPymeatenta(req, res, lead, extra) {
 }
 
 // POST texto
-router.post('/leads/:leadId/send', authenticateToken, async (req, res) => {
+router.post('/leads/:leadId/send', authenticateToken, requirePermiso('whatsapp', 'crear'), async (req, res) => {
   const texto = String(req.body?.message || '').trim();
   if (!texto) return res.status(400).json({ ok: false, error: 'El mensaje está vacío' });
   if (texto.length > 4000) return res.status(400).json({ ok: false, error: 'Mensaje demasiado largo' });
@@ -240,7 +240,7 @@ router.post('/leads/:leadId/send', authenticateToken, async (req, res) => {
 });
 
 // POST imagen (base64)
-router.post('/leads/:leadId/send-image', authenticateToken, async (req, res) => {
+router.post('/leads/:leadId/send-image', authenticateToken, requirePermiso('whatsapp', 'crear'), async (req, res) => {
   const { base64, mimetype, caption } = req.body || {};
   if (!base64 || !/^image\/(jpeg|png|webp)$/.test(mimetype || '')) {
     return res.status(400).json({ ok: false, error: 'Mandá una imagen JPG, PNG o WEBP' });
@@ -249,7 +249,7 @@ router.post('/leads/:leadId/send-image', authenticateToken, async (req, res) => 
 });
 
 // POST tomar la charla (el bot se calla) o devolvérsela al bot
-router.post('/leads/:leadId/takeover', authenticateToken, async (req, res) => {
+router.post('/leads/:leadId/takeover', authenticateToken, requirePermiso('whatsapp', 'crear'), async (req, res) => {
   try {
     const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
     if (error) return responderError(res, error);

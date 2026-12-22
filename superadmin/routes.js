@@ -457,15 +457,21 @@ router.post('/tenants/:id/invitar', h(async (req, res) => {
   const t = await tenantVivo(req.params.id);
   const email = String(req.body?.email || '').trim().toLowerCase();
   const name = String(req.body?.name || req.body?.nombre || '').trim() || email.split('@')[0];
-  const role = req.body?.role || 'owner';
+  // Rol por id fijo (role_id) o por la clave técnica vieja (role); por defecto, dueño
+  const CLAVES = { owner: 1, director: 2, admin: 2, gerente: 3, supervisor: 4, vendedor: 5, scoring: 6, administracion: 7 };
+  const roleId = Number(req.body?.role_id) || CLAVES[req.body?.role || 'owner'] || null;
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ ok: false, error: 'Email inválido' });
-  if (!['owner', 'director', 'gerente', 'supervisor', 'vendedor'].includes(role)) return res.status(400).json({ ok: false, error: 'Rol inválido' });
+  if (!roleId) return res.status(400).json({ ok: false, error: 'Rol inválido' });
+  const role = roleId;
   const r = await runWithTenant(t, async () => {
     const [[existe]] = await db.execute('SELECT id, name, email, active FROM users WHERE LOWER(email) = ?', [email]);
     let user = existe;
     if (!user) {
       const hash = await require('bcrypt').hash(require('crypto').randomBytes(24).toString('base64url'), 10);
-      const [ins] = await db.execute('INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, ?, ?, ?, NULL, 1)', [name, email, hash, role]);
+      const rolesSvc = require('../services/roles');
+      const rol = await rolesSvc.porId(db, roleId);
+      if (!rol) throw Object.assign(new Error('Rol inválido'), { status: 400 });
+      const [ins] = await db.execute('INSERT INTO users (name, email, password, role, role_id, reportsTo, active) VALUES (?, ?, ?, ?, ?, NULL, 1)', [name, email, hash, rolesSvc.legacyDe(rol), rol.id]);
       user = { id: ins.insertId, name, email, active: 1 };
     } else if (!user.active) {
       const e = new Error('Ese usuario existe y está desactivado: reactivalo desde el CRM');
@@ -486,14 +492,14 @@ router.post('/tenants/:id/impersonar', h(async (req, res) => {
   const user = await runWithTenant(t, async () => {
     const [rows] = userId
       ? await db.execute('SELECT id, name, email, role, active, reportsTo FROM users WHERE id = ? AND active = 1', [userId])
-      : await db.query("SELECT id, name, email, role, active, reportsTo FROM users WHERE role = 'owner' AND active = 1 ORDER BY id LIMIT 1");
+      : await db.query('SELECT id, name, email, role, role_id, active, reportsTo FROM users WHERE role_id = 1 AND active = 1 ORDER BY id LIMIT 1');
     return rows[0] || null;
   });
   if (!user) return res.status(404).json({ ok: false, error: userId ? 'Usuario inexistente o inactivo' : 'El tenant no tiene un owner activo' });
 
   // Mismo formato que el login del CRM + imp (quién entró) y vencimiento corto.
   const token = jwt.sign(
-    { uid: user.id, role: user.role, id: user.id, email: user.email, active: user.active, tid: t.id, imp: { sid: req.superadmin.id, email: req.superadmin.email } },
+    { uid: user.id, id: user.id, email: user.email, active: user.active, tid: t.id, imp: { sid: req.superadmin.id, email: req.superadmin.email } },
     process.env.JWT_SECRET,
     { expiresIn: '1h' });
   await auditar(req, 'impersonar', t.id, { slug: t.slug, user_id: user.id, user_email: user.email, motivo: req.body?.motivo || null });

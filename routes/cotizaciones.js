@@ -1,6 +1,7 @@
 const router = require('express').Router();
 const pool = require('../db');
 const { authenticateToken } = require('../middleware/auth');
+const roles = require('../services/roles');
 const acceso = require('../services/acceso');
 
 // ========================================
@@ -139,7 +140,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
     const cotizacion = cotizaciones[0];
 
     // Solo el creador o admin pueden eliminar
-    if (cotizacion.created_by !== req.user.id && !['owner', 'director'].includes(req.user.role)) {
+    if (cotizacion.created_by !== req.user.id && !roles.puede(req.user, 'presupuestos', 'eliminar')) {
       return res.status(403).json({ error: 'No tienes permiso para eliminar esta cotización' });
     }
 
@@ -161,12 +162,11 @@ router.get('/stats', authenticateToken, async (req, res) => {
     const params = [];
 
     // Filtrar según rol
-    if (req.user.role === 'vendedor') {
-      whereClause = 'WHERE c.created_by = ?';
-      params.push(req.user.id);
-    } else if (['supervisor', 'gerente'].includes(req.user.role)) {
-      whereClause = 'WHERE u.reportsTo = ?';
-      params.push(req.user.id);
+    // Según el alcance del rol: todos, su equipo o lo suyo
+    const visibles = await acceso.idsVisibles(req.user);
+    if (visibles !== null) {
+      whereClause = `WHERE c.created_by IN (${[...visibles].map(() => '?').join(',')})`;
+      params.push(...visibles);
     }
 
     const [stats] = await pool.execute(

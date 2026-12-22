@@ -38,8 +38,8 @@ async function main() {
   try {
     const hash = await bcrypt.hash(E.PASSWORD, 8);
     const ins = async (sql, p) => (await db.execute(sql, p))[0].insertId;
-    const director = await ins("INSERT INTO users (name, email, password, role, reportsTo) VALUES ('Diana Directora', 'director@test.local', ?, 'director', ?)", [hash, T.ids.owner]);
-    const gerente = await ins("INSERT INTO users (name, email, password, role, reportsTo) VALUES ('Gustavo Gerente', 'gerente@test.local', ?, 'gerente', ?)", [hash, director]);
+    const director = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo) VALUES ('Diana Directora', 'director@test.local', ?, 'director', 2, ?)", [hash, T.ids.owner]);
+    const gerente = await ins("INSERT INTO users (name, email, password, role, role_id, reportsTo) VALUES ('Gustavo Gerente', 'gerente@test.local', ?, 'gerente', 3, ?)", [hash, director]);
     await db.execute('UPDATE users SET reportsTo = ?, name = ? WHERE id = ?', [gerente, 'Sofía Supervisora', T.ids.sup]);
     await db.execute('UPDATE users SET name = ? WHERE id = ?', ['Valeria Vendedora', T.ids.v1]);
     await db.execute('UPDATE users SET name = ? WHERE id = ?', ['Víctor Vendedor', T.ids.v2]);

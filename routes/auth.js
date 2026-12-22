@@ -6,6 +6,7 @@ const { cookieName } = require('../tenancy/middleware');
 const { crearLimite } = require('../utils/limite');
 const cuentas = require('../services/cuentas');
 const accesos = require('../services/accesos');
+const roles = require('../services/roles');
 const waCasa = require('../services/waCasa');
 const { registrar: registrarAuditoria } = require('../superadmin/audit');
 const router = express.Router();
@@ -32,13 +33,11 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'invalid_token' });
   }
   try {
-    const [[u]] = await pool.execute(
-      'SELECT id, email, name, role, active, debe_cambiar_clave, bloqueado, UNIX_TIMESTAMP(sesiones_desde) AS sesiones_ts FROM users WHERE id = ?',
-      [decoded.id || decoded.uid]);
+    const u = await roles.cargarUsuario(pool, decoded.id || decoded.uid);
     if (!u || !u.active) return res.status(401).json({ error: 'Tu usuario fue dado de baja', codigo: 'usuario_inactivo' });
     const problema = accesos.problemaSesion(u, decoded);
     if (problema) return res.status(401).json({ ok: false, ...problema });
-    req.user = { ...decoded, id: u.id, uid: u.id, email: u.email, name: u.name, role: u.role, active: u.active, debe_cambiar_clave: !!u.debe_cambiar_clave };
+    req.user = { ...decoded, id: u.id, uid: u.id, email: u.email, name: u.name, active: u.active, reportsTo: u.reportsTo, debe_cambiar_clave: !!u.debe_cambiar_clave, ...roles.sesionDe(u) };
     next();
   } catch (e) {
     console.error('[auth] requireAuth:', e.message);
@@ -49,7 +48,7 @@ async function requireAuth(req, res, next) {
 function firmarSesion(req, res, user) {
   const token = jwt.sign(
     // tid: tenant de la sesión (se valida en cada request y en el handshake del socket)
-    { uid: user.id, role: user.role, id: user.id, email: user.email, active: user.active, tid: req.tenant.id },
+    { uid: user.id, id: user.id, email: user.email, active: user.active, tid: req.tenant.id },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
   );
@@ -97,6 +96,7 @@ router.post('/login', async (req, res) => {
     // Si le acaban de cerrar las sesiones (o cambió la clave) en este mismo segundo, esperar el corte
     await accesos.esperarCorte(user.sesiones_ts);
     const token = firmarSesion(req, res, user);
+    const conRol = await roles.cargarUsuario(pool, user.id);
 
     // Registro de login para el uso mensual (usuarios activos). Si la tabla
     // todavía no existe (tenant sin migrar) no frena el login.
@@ -111,9 +111,9 @@ router.post('/login', async (req, res) => {
         id: user.id,
         email: user.email,
         name: user.name || user.email.split('@')[0],
-        role: user.role,
         active: user.active,
-        reportsTo: user.reportsTo || null
+        reportsTo: user.reportsTo || null,
+        ...roles.sesionDe(conRol),
       }
     });
 
@@ -127,7 +127,14 @@ router.post('/login', async (req, res) => {
 router.get('/me', requireAuth, (req, res) => {
   res.json({
     id: req.user.uid,
+    name: req.user.name,
     role: req.user.role,
+    role_id: req.user.role_id,
+    rol: req.user.rol,
+    alcance: req.user.alcance,
+    recibe_leads: req.user.recibe_leads,
+    permisos: req.user.permisos,
+    reportsTo: req.user.reportsTo ?? null,
     email: req.user.email,
     active: req.user.active,
     debe_cambiar_clave: !!req.user.debe_cambiar_clave,

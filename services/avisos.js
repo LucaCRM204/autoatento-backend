@@ -54,7 +54,7 @@ async function avisarDuenos(tenant, { tipo, mensaje, titulo }) {
   return runWithTenant(tenant, async () => {
     const pool = require('../db');
     const acceso = require('./acceso');
-    const [duenos] = await pool.query("SELECT id FROM users WHERE active = 1 AND role IN ('owner','director')");
+    const duenos = (await require('./roles').idsVenTodo(pool)).map((id) => ({ id }));
     for (const u of duenos) {
       const [r] = await pool.execute('INSERT INTO alertas (user_id, type, message) VALUES (?, ?, ?)', [u.id, tipo, mensaje]);
       acceso.emitNotificacion({

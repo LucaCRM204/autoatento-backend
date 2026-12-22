@@ -12,7 +12,8 @@ const express = require('express');
 const acceso = require('../services/acceso');
 const { crmTenant } = require('../tenancy/settings');
 
-const GESTIONAN = ['owner', 'director', 'gerente', 'supervisor'];
+const { puede } = require('../services/roles');
+const gestiona = (u) => puede(u, 'metas', 'editar');
 const MES_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 module.exports = (pool) => {
@@ -100,7 +101,7 @@ module.exports = (pool) => {
   });
 
   router.post('/', async (req, res) => {
-    if (!GESTIONAN.includes(req.user.role)) return res.status(403).json({ error: 'Solo dueño, admin, gerente o supervisor pueden cargar metas' });
+    if (!gestiona(req.user)) return res.status(403).json({ error: 'Tu rol no tiene permiso para cargar metas' });
     const { vendedor_id, mes, meta_ventas, meta_leads } = req.body || {};
     if (!vendedor_id || !mes) return res.status(400).json({ error: 'Elegí el vendedor y el mes' });
     if (!MES_RE.test(mes)) return res.status(400).json({ error: 'Mes inválido (AAAA-MM)' });
@@ -119,7 +120,7 @@ module.exports = (pool) => {
   });
 
   router.put('/:id', async (req, res) => {
-    if (!GESTIONAN.includes(req.user.role)) return res.status(403).json({ error: 'Solo dueño, admin, gerente o supervisor pueden editar metas' });
+    if (!gestiona(req.user)) return res.status(403).json({ error: 'Tu rol no tiene permiso para editar metas' });
     const [[existing]] = await pool.execute('SELECT id, vendedor_id FROM metas WHERE id = ?', [req.params.id]);
     if (!existing) return res.status(404).json({ error: 'Meta no encontrada' });
     if (!(await enEquipo(req.user, existing.vendedor_id))) return res.status(403).json({ error: 'Ese vendedor no es de tu equipo' });
@@ -147,7 +148,7 @@ module.exports = (pool) => {
   });
 
   router.delete('/:id', async (req, res) => {
-    if (!GESTIONAN.includes(req.user.role)) return res.status(403).json({ error: 'Solo dueño, admin, gerente o supervisor pueden borrar metas' });
+    if (!gestiona(req.user)) return res.status(403).json({ error: 'Tu rol no tiene permiso para borrar metas' });
     const [[existing]] = await pool.execute('SELECT id, vendedor_id FROM metas WHERE id = ?', [req.params.id]);
     if (!existing) return res.status(404).json({ error: 'Meta no encontrada' });
     if (!(await enEquipo(req.user, existing.vendedor_id))) return res.status(403).json({ error: 'Ese vendedor no es de tu equipo' });

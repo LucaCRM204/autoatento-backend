@@ -22,14 +22,13 @@ const { actualizarTenant } = require('../tenancy/provision');
 const { auditarUsuario } = require('../superadmin/audit');
 const { getControlPool } = require('../tenancy/control');
 
-const ADMIN = ['owner', 'director'];
 const entrenamiento = require('../rubros/entrenamiento');
 const rubros = require('../rubros');
 const CAMPOS_NEGOCIO = entrenamiento.CAMPOS;
 const MAX_NEGOCIO = 4000;
 
 router.use(authenticateToken, (req, res, next) => {
-  if (!ADMIN.includes(req.user?.role)) return res.status(403).json({ ok: false, error: 'Solo el dueño o un admin pueden ver esto' });
+  if (!require('../services/roles').puede(req.user, 'configuracion', 'editar')) return res.status(403).json({ ok: false, error: 'Tu rol no tiene permiso para ver esto' });
   next();
 });
 

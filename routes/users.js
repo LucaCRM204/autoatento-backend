@@ -6,13 +6,13 @@
  * (incluso un vendedor) podía crear dueños, cambiar roles o borrar usuarios. Ahora:
  *
  *   GET     /            cualquier usuario logueado (sin contraseñas)
- *   POST    /            dueño, admin (director) o gerente
- *                        { name, email, role, reportsTo, password? }
+ *   POST    /            permiso usuarios.crear
+ *                        { name, email, role_id, reportsTo, password? }
  *                        sin password -> se manda invitación por email
  *   POST    /:id/invitar reenvía la invitación / link para elegir contraseña
- *   PUT     /:id         gestores según su alcance; cada uno puede cambiar
+ *   PUT     /:id         usuarios.editar según su alcance; cada uno puede cambiar
  *                        su propio nombre y contraseña
- *   DELETE  /:id         dueño o admin (nunca a sí mismo ni al último dueño)
+ *   DELETE  /:id         usuarios.eliminar (nunca a sí mismo ni al último dueño)
  *
  * Accesos (mismo alcance que editar; las contraseñas no se ven nunca, se manda un link):
  *   POST    /:id/link              link para elegir contraseña (un solo uso, 24 h)
@@ -22,11 +22,12 @@
  *   POST    /:id/cerrar-sesiones   invalida todos sus ingresos
  *   PUT     /:id/telefono          { telefono } (cada uno puede cargar el suyo)
  *
- * Alcance:
- *   - owner (dueño): todo.
- *   - director (admin): todo menos crear, editar o borrar dueños.
- *   - gerente: solo supervisores y vendedores de su equipo (que le reportan
- *     directo o a través de un supervisor suyo).
+ * Alcance (roles editables, services/roles.js; nunca por nombre de rol):
+ *   - dueño (rol fijo 1): todo.
+ *   - el resto, con el permiso de usuarios que corresponda y según el alcance de su rol:
+ *     "todos" -> cualquier usuario; "equipo" -> los que cuelgan de él; "propios" -> nadie.
+ *   - nadie da un rol con permisos o alcance que no tiene, ni el rol de dueño (solo un dueño),
+ *     ni toca a un dueño si no es dueño, ni se cambia su propio rol.
  */
 const express = require('express');
 const crypto = require('crypto');
@@ -40,9 +41,12 @@ const { auditarUsuario } = require('../superadmin/audit');
 const accesos = require('../services/accesos');
 const router = express.Router();
 
-const ROLES = ['owner', 'director', 'gerente', 'supervisor', 'vendedor'];
+const roles = require('../services/roles');
+const { emitTenant, emitTenantUser } = require('../tenancy/realtime');
 const MIN_PASSWORD = 8;
-const esDueno = (u) => u.role === 'owner' || u.role === 'dueño';
+const esDueno = (u) => roles.esOwner(u);
+// Clave técnica vieja (scripts, API anterior) -> id fijo. La clave no es el nombre visible.
+const CLAVE_VIEJA = { owner: 1, 'dueño': 1, director: 2, admin: 2, gerente: 3, supervisor: 4, vendedor: 5, scoring: 6, administracion: 7 };
 
 function err(status, msg) {
   const e = new Error(msg);
@@ -57,55 +61,72 @@ const responder = (fn) => (req, res) => fn(req, res).catch((e) => {
   res.status(500).json({ ok: false, error: 'No se pudo completar la operación' });
 });
 
-/** Ids del equipo de un gerente (supervisores y vendedores debajo de él). */
-async function equipoDe(liderId) {
-  const [rows] = await pool.query('SELECT id, reportsTo FROM users');
-  const hijos = new Map();
-  for (const r of rows) {
-    if (!hijos.has(r.reportsTo)) hijos.set(r.reportsTo, []);
-    hijos.get(r.reportsTo).push(r.id);
-  }
-  const out = new Set();
-  const pila = [...(hijos.get(liderId) || [])];
-  while (pila.length) {
-    const id = pila.pop();
-    if (out.has(id)) continue;
-    out.add(id);
-    pila.push(...(hijos.get(id) || []));
-  }
-  return out;
+/** Rol pedido en el body: role_id (o la clave vieja en `role`, por compatibilidad). */
+async function rolPedido(b, actualId = null) {
+  let id = b.role_id ?? null;
+  if (id == null && b.role != null) id = CLAVE_VIEJA[String(b.role)] ?? null;
+  if (id == null) id = actualId;
+  if (id == null) return null;
+  const rol = await roles.porId(pool, id);
+  if (!rol) throw err(400, 'Rol inválido');
+  return rol;
 }
 
-/** ¿El actor puede gestionar (crear/editar) a un usuario con este rol y jefe? */
-async function puedeGestionar(actor, { role, reportsTo, id = null }) {
-  if (esDueno(actor)) return true;
-  if (actor.role === 'director') return !['owner', 'dueño'].includes(role);
-  if (actor.role === 'gerente') {
-    if (!['supervisor', 'vendedor'].includes(role)) return false;
-    const equipo = await equipoDe(actor.id);
-    if (id !== null && !equipo.has(Number(id))) return false;
-    return reportsTo == null ? false : Number(reportsTo) === Number(actor.id) || equipo.has(Number(reportsTo));
+/** ¿El actor puede gestionar (crear/editar) a un usuario con este rol y jefe? Devuelve el motivo si no. */
+async function motivoNoGestiona(actor, { rol, reportsTo, id = null, rolActualId = null }) {
+  if (esDueno(actor)) return null;
+  if (rol && !rol.activo) return 'Ese rol está desactivado';
+  if (Number(rolActualId) === roles.OWNER_ID) return 'Solo un dueño puede editar a un dueño';
+  if (rol) {
+    const falta = roles.faltaParaDar(actor, rol);
+    if (falta) return falta;
   }
-  return false;
+  const alcance = roles.alcanceDe(actor);
+  if (alcance === 'todos') return null;
+  if (alcance === 'propios') return 'Tu rol no gestiona usuarios';
+  const [lista] = await pool.query('SELECT id, reportsTo FROM users');
+  const equipo = require('../services/acceso').equipoDe(lista, actor.id);
+  equipo.delete(Number(actor.id));
+  if (id !== null && !equipo.has(Number(id))) return 'Ese usuario no es de tu equipo';
+  if (reportsTo == null || !(Number(reportsTo) === Number(actor.id) || equipo.has(Number(reportsTo)))) return 'Tiene que quedar dentro de tu equipo';
+  return null;
+}
+async function exigir(actor, datos) {
+  const m = await motivoNoGestiona(actor, datos);
+  if (m) throw err(403, m);
+}
+const sobreUsuario = (u) => ({ rol: null, reportsTo: u.reportsTo, id: u.id, rolActualId: u.role_id });
+
+async function quedaOtroDueno(excluirId, { soloDesbloqueados = false } = {}) {
+  const [[{ n }]] = await pool.query(
+    `SELECT COUNT(*) AS n FROM users WHERE role_id = ${roles.OWNER_ID} AND active = 1 ${soloDesbloqueados ? 'AND COALESCE(bloqueado, 0) = 0' : ''} AND id <> ?`, [excluirId]);
+  return Number(n) > 0;
 }
 
-function validarDatos({ name, email, role, password }, { nuevo }) {
+/** Avisa en vivo: la lista de usuarios cambió y, al afectado, que recargue sus permisos. */
+function avisarCambio(userId = null) {
+  try {
+    emitTenant('usuarios:actualizados', { userId });
+    if (userId) emitTenantUser(userId, 'permisos:actualizados', { userId });
+  } catch (_) { /* sin socket no se corta la respuesta */ }
+}
+
+function validarDatos({ name, email, password }, { nuevo }) {
   if (nuevo || name !== undefined) {
     if (!String(name || '').trim() || String(name).length > 100) throw err(400, 'El nombre es obligatorio (máx. 100 caracteres)');
   }
   if (nuevo || email !== undefined) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim())) throw err(400, 'Email inválido');
   }
-  if (nuevo || role !== undefined) {
-    if (!ROLES.includes(role)) throw err(400, `Rol inválido (${ROLES.join(', ')})`);
-  }
   if (password !== undefined && password !== null && password !== '' && String(password).length < MIN_PASSWORD) {
     throw err(400, `La contraseña tiene que tener al menos ${MIN_PASSWORD} caracteres`);
   }
 }
 
-const COLS = 'id, name, email, role, reportsTo, active, created_at, updated_at';
-const fila = async (id) => (await pool.query(`SELECT ${COLS} FROM users WHERE id = ?`, [id]))[0][0] || null;
+const COLS = `u.id, u.name, u.email, u.role, u.role_id, r.nombre AS rol_nombre, r.color AS rol_color,
+  COALESCE(r.alcance, 'propios') AS rol_alcance, COALESCE(r.recibe_leads, 0) AS recibe_leads, u.reportsTo, u.active, u.created_at, u.updated_at`;
+const DESDE = 'FROM users u LEFT JOIN roles r ON r.id = u.role_id';
+const fila = async (id) => (await pool.query(`SELECT ${COLS} ${DESDE} WHERE u.id = ?`, [id]))[0][0] || null;
 /** Usuario con su estado de acceso (lo que devuelven alta y edición a los gestores). */
 async function filaGestor(id) {
   const u = await fila(id);
@@ -116,10 +137,10 @@ async function filaGestor(id) {
 
 // GET /users  → lista usuarios
 // Todos ven la lista (nombres y jerarquía para asignar y filtrar), pero el
-// email solo lo ven dueño/admin/gerente, y el resto solo el suyo y el de su equipo.
+// email solo lo ven quienes gestionan usuarios, y el resto solo el suyo y el de su equipo.
 router.get('/', responder(async (req, res) => {
-  const [rows] = await pool.query(`SELECT ${COLS} FROM users ORDER BY id ASC`);
-  if (['owner', 'dueño', 'director', 'gerente'].includes(req.user.role)) {
+  const [rows] = await pool.query(`SELECT ${COLS} ${DESDE} ORDER BY u.id ASC`);
+  if (roles.puede(req.user, 'usuarios', 'editar') || roles.puede(req.user, 'usuarios', 'crear')) {
     // Gestores: también estado de acceso (bloqueado, cambio obligado, teléfono, último ingreso)
     const acc = new Map((await accesos.listar()).map((u) => [Number(u.id), u]));
     return res.json(rows.map((u) => {
@@ -133,19 +154,20 @@ router.get('/', responder(async (req, res) => {
 
 // POST /users  → crear usuario (con contraseña o invitación por email)
 router.post('/', responder(async (req, res) => {
+  if (!roles.puede(req.user, 'usuarios', 'crear')) throw err(403, 'Tu rol no tiene permiso para crear usuarios');
   const b = req.body || {};
-  const role = b.role || 'vendedor';
-  const reportsTo = role === 'owner' ? null : (b.reportsTo ?? null);
-  validarDatos({ ...b, role }, { nuevo: true });
-  if (!(await puedeGestionar(req.user, { role, reportsTo }))) throw err(403, 'No tenés permisos para crear un usuario con ese rol o en ese equipo');
+  const rol = await rolPedido(b, roles.IDS.vendedor);
+  const reportsTo = rol.id === roles.OWNER_ID ? null : (b.reportsTo ?? null);
+  validarDatos(b, { nuevo: true });
+  await exigir(req.user, { rol, reportsTo });
 
   const invitar = !b.password;
   // Sin contraseña: una aleatoria que nadie conoce hasta que use el link de la invitación
   const password = invitar ? crypto.randomBytes(24).toString('base64url') : String(b.password);
   const hashed = await bcrypt.hash(password, 10);
   const [r] = await pool.query(
-    'INSERT INTO users (name, email, password, role, reportsTo, active) VALUES (?, ?, ?, ?, ?, ?)',
-    [String(b.name).trim(), String(b.email).trim().toLowerCase(), hashed, role, reportsTo, b.active === 0 || b.active === false ? 0 : 1]);
+    'INSERT INTO users (name, email, password, role, role_id, reportsTo, active) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [String(b.name).trim(), String(b.email).trim().toLowerCase(), hashed, roles.legacyDe(rol), rol.id, reportsTo, b.active === 0 || b.active === false ? 0 : 1]);
 
   // Contraseña puesta por quien lo creó: provisoria, la cambia en el primer ingreso
   if (!invitar) await pool.query('UPDATE users SET debe_cambiar_clave = 1 WHERE id = ?', [r.insertId]);
@@ -160,7 +182,8 @@ router.post('/', responder(async (req, res) => {
     const inv = await cuentas.enviarInvitacion(req.tenant, creado, { invitadoPor: req.user, ip: req.ip });
     invitacion = cuentas.paraPanel(inv);
   }
-  await auditarUsuario(req, 'crear_usuario', { usuario_id: creado.id, email: creado.email, role, invitacion: !!invitar });
+  await auditarUsuario(req, 'crear_usuario', { usuario_id: creado.id, email: creado.email, rol_id: rol.id, rol: rol.nombre, invitacion: !!invitar });
+  avisarCambio();
   res.status(201).json({ ...creado, invitacion });
 }));
 
@@ -168,7 +191,8 @@ router.post('/', responder(async (req, res) => {
 router.post('/:id/invitar', responder(async (req, res) => {
   const u = await fila(req.params.id);
   if (!u) throw err(404, 'Usuario inexistente');
-  if (!(await puedeGestionar(req.user, { role: u.role, reportsTo: u.reportsTo, id: u.id }))) throw err(403, 'No tenés permisos sobre este usuario');
+  if (!roles.puede(req.user, 'usuarios', 'editar') && !roles.puede(req.user, 'usuarios', 'crear')) throw err(403, 'Tu rol no gestiona usuarios');
+  await exigir(req.user, sobreUsuario(u));
   if (!u.active) throw err(400, 'El usuario está desactivado');
   const inv = await cuentas.enviarInvitacion(req.tenant, u, { invitadoPor: req.user, ip: req.ip });
   await auditarUsuario(req, 'invitar_usuario', { usuario_id: u.id, email: u.email });
@@ -180,7 +204,8 @@ router.post('/:id/invitar', responder(async (req, res) => {
 router.post('/:id/recuperar', responder(async (req, res) => {
   const u = await fila(req.params.id);
   if (!u) throw err(404, 'Usuario inexistente');
-  if (!(await puedeGestionar(req.user, { role: u.role, reportsTo: u.reportsTo, id: u.id }))) throw err(403, 'No tenés permisos sobre este usuario');
+  if (!roles.puede(req.user, 'usuarios', 'editar') && !roles.puede(req.user, 'usuarios', 'crear')) throw err(403, 'Tu rol no gestiona usuarios');
+  await exigir(req.user, sobreUsuario(u));
   if (!u.active) throw err(400, 'El usuario está desactivado');
   const r = await cuentas.enviarReset(req.tenant, u, { ip: req.ip });
   await auditarUsuario(req, 'link_recuperacion', { usuario_id: u.id, email: u.email });
@@ -196,7 +221,11 @@ async function objetivo(req, { propio = false } = {}) {
     if (!propio) throw err(400, 'Sobre tu propio usuario no podés hacer esto');
     return u;
   }
-  if (!(await puedeGestionar(req.user, { role: u.role, reportsTo: u.reportsTo, id: u.id }))) throw err(403, 'No tenés permisos sobre este usuario');
+  if (!roles.puede(req.user, 'usuarios', 'editar')) throw err(403, 'Tu rol no tiene permiso para editar usuarios');
+  const [[conRol]] = await pool.query('SELECT role_id FROM users WHERE id = ?', [id]);
+  await exigir(req.user, { ...sobreUsuario(u), rolActualId: conRol?.role_id });
+  if (!roles.puede(req.user, 'usuarios', 'editar') && !roles.puede(req.user, 'usuarios', 'crear')) throw err(403, 'Tu rol no gestiona usuarios');
+  await exigir(req.user, sobreUsuario(u));
   return u;
 }
 
@@ -226,9 +255,7 @@ router.post('/:id/bloquear', responder(async (req, res) => {
   const u = await objetivo(req);
   const activo = req.body?.activo !== false;
   if (activo && esDueno(u)) {
-    const [[{ n }]] = await pool.query(
-      "SELECT COUNT(*) AS n FROM users WHERE role IN ('owner','dueño') AND active = 1 AND COALESCE(bloqueado, 0) = 0 AND id <> ?", [u.id]);
-    if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño que pueda entrar');
+    if (!(await quedaOtroDueno(u.id, { soloDesbloqueados: true }))) throw err(400, 'La cuenta tiene que tener al menos un dueño que pueda entrar');
   }
   await accesos.bloquear(u, activo);
   await auditarUsuario(req, activo ? 'bloquear_usuario' : 'desbloquear_usuario', { usuario_id: u.id, email: u.email });
@@ -261,7 +288,10 @@ router.put('/:id', responder(async (req, res) => {
   // true/1, "3"/3 y null/"" son lo mismo (el front manda el usuario completo)
   const norm = (f, v) => (f === 'active' ? (v ? 1 : 0) : f === 'reportsTo' ? (v === null || v === undefined || v === '' ? null : Number(v)) : String(v ?? '').trim().toLowerCase());
   const cambia = (f) => f in b && norm(f, b[f]) !== norm(f, actual[f]);
-  const sensibles = ['role', 'reportsTo', 'active', 'email'].filter(cambia);
+  // El rol se pide por role_id (o la clave vieja en `role`); se compara por id
+  const rolNuevo = ('role_id' in b || 'role' in b) ? await rolPedido(b, actual.role_id) : null;
+  const cambiaRol = !!rolNuevo && Number(rolNuevo.id) !== Number(actual.role_id);
+  const sensibles = [...(cambiaRol ? ['rol'] : []), ...['reportsTo', 'active', 'email'].filter(cambia)];
 
   if (propio) {
     // Cada uno puede cambiar su nombre y su contraseña. Para lo demás hace
@@ -270,27 +300,32 @@ router.put('/:id', responder(async (req, res) => {
     const prohibidos = sensibles.filter((f) => !(f === 'email' && esDueno(req.user)));
     if (prohibidos.length) throw err(403, 'No podés cambiar tu propio rol, equipo o estado');
   } else {
-    const destino = { role: b.role ?? actual.role, reportsTo: 'reportsTo' in b ? b.reportsTo : actual.reportsTo, id };
-    const sobreActual = await puedeGestionar(req.user, { role: actual.role, reportsTo: actual.reportsTo, id });
-    const sobreDestino = await puedeGestionar(req.user, destino);
-    if (!sobreActual || !sobreDestino) throw err(403, 'No tenés permisos sobre este usuario');
+    if (!roles.puede(req.user, 'usuarios', 'editar')) throw err(403, 'Tu rol no tiene permiso para editar usuarios');
+    const reportsToDestino = 'reportsTo' in b ? b.reportsTo : actual.reportsTo;
+    await exigir(req.user, { rol: null, reportsTo: actual.reportsTo, id, rolActualId: actual.role_id });
+    await exigir(req.user, { rol: cambiaRol ? rolNuevo : null, reportsTo: reportsToDestino, id, rolActualId: actual.role_id });
   }
 
   // No dejar la cuenta sin dueño activo
-  if (esDueno(actual) && (cambia('role') || (cambia('active') && !Number(b.active)))) {
-    const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role IN ('owner','dueño') AND active = 1 AND id <> ?", [id]);
-    if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
+  if (esDueno(actual) && (cambiaRol || (cambia('active') && !Number(b.active)))) {
+    if (!(await quedaOtroDueno(id))) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
   }
 
   const sets = [];
   const vals = [];
-  for (const f of ['name', 'email', 'role', 'reportsTo', 'active']) {
+  const rolFinalId = cambiaRol ? rolNuevo.id : Number(actual.role_id);
+  for (const f of ['name', 'email', 'reportsTo', 'active']) {
     if (!(f in b)) continue;
     sets.push(`${f} = ?`);
     if (f === 'email') vals.push(String(b.email).trim().toLowerCase());
     else if (f === 'active') vals.push(b.active ? 1 : 0);
-    else if (f === 'reportsTo') vals.push((b.role ?? actual.role) === 'owner' ? null : b.reportsTo ?? null);
-    else vals.push(f === 'name' ? String(b.name).trim() : b[f]);
+    else if (f === 'reportsTo') vals.push(rolFinalId === roles.OWNER_ID ? null : b.reportsTo ?? null);
+    else vals.push(String(b.name).trim());
+  }
+  if (cambiaRol) {
+    sets.push('role_id = ?', 'role = ?');
+    vals.push(rolNuevo.id, roles.legacyDe(rolNuevo));
+    if (rolNuevo.id === roles.OWNER_ID && !('reportsTo' in b)) sets.push('reportsTo = NULL');
   }
   if (b.password) {
     sets.push('password = ?');
@@ -314,12 +349,16 @@ router.put('/:id', responder(async (req, res) => {
 
   // Si lo desactivaron, lo reactivaron o lo cambiaron de equipo,
   // sale/entra del reparto en el acto y los demás se reacomodan.
-  if (sensibles.some((f) => ['active', 'reportsTo', 'role'].includes(f))) {
+  if (sensibles.some((f) => ['active', 'reportsTo', 'rol'].includes(f))) {
     try { await dist.invalidarPorUsuario(id); }
     catch (e) { console.error('[USERS UPDATE] resync distribucion:', e.message); }
   }
   if (sensibles.length || b.password) {
-    await auditarUsuario(req, 'editar_usuario', { usuario_id: id, campos: [...sensibles, ...(b.password ? ['password'] : [])] });
+    await auditarUsuario(req, 'editar_usuario', {
+      usuario_id: id, campos: [...sensibles, ...(b.password ? ['password'] : [])],
+      ...(cambiaRol ? { rol_antes: actual.role_id, rol_despues: rolNuevo.id, rol: rolNuevo.nombre } : {}),
+    });
+    avisarCambio(id);
   }
   res.json(await filaGestor(id));
 }));
@@ -328,7 +367,8 @@ router.put('/:id', responder(async (req, res) => {
 router.get('/:id/baja', responder(async (req, res) => {
   const u = await fila(Number(req.params.id));
   if (!u) throw err(404, 'Usuario inexistente');
-  if (!(await puedeGestionar(req.user, u))) throw err(403, 'No tenés permisos sobre este usuario');
+  if (!roles.puede(req.user, 'usuarios', 'editar')) throw err(403, 'Tu rol no tiene permiso para dar de baja usuarios');
+  await exigir(req.user, sobreUsuario(u));
   res.json({ ok: true, ...(await bajas.previsualizar(u.id)) });
 }));
 
@@ -338,30 +378,26 @@ router.post('/:id/baja', responder(async (req, res) => {
   const u = await fila(id);
   if (!u) throw err(404, 'Usuario inexistente');
   if (id === Number(req.user.id)) throw err(400, 'No podés darte de baja a vos mismo');
-  if (!(await puedeGestionar(req.user, u))) throw err(403, 'No tenés permisos sobre este usuario');
+  if (!roles.puede(req.user, 'usuarios', 'editar')) throw err(403, 'Tu rol no tiene permiso para dar de baja usuarios');
+  await exigir(req.user, sobreUsuario(u));
   if (!u.active) throw err(409, 'El usuario ya estaba dado de baja');
-  if (esDueno(u)) {
-    const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role IN ('owner','dueño') AND active = 1 AND id <> ?", [id]);
-    if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
-  }
+  if (esDueno(u) && !(await quedaOtroDueno(id))) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
   const r = await bajas.darDeBaja(u, req.user);
   disconnectTenantUser(id);
   await auditarUsuario(req, 'baja_usuario', { usuario_id: id, email: u.email, ...r });
+  avisarCambio();
   res.json({ ok: true, ...r, usuario: await fila(id) });
 }));
 
-// DELETE /users/:id  → eliminar usuario (dueño o admin)
+// DELETE /users/:id  → eliminar usuario (permiso usuarios.eliminar)
 router.delete('/:id', responder(async (req, res) => {
   const id = Number(req.params.id);
-  if (!esDueno(req.user) && req.user.role !== 'director') throw err(403, 'Solo el dueño o un admin pueden eliminar usuarios');
+  if (!roles.puede(req.user, 'usuarios', 'eliminar')) throw err(403, 'Tu rol no tiene permiso para eliminar usuarios');
   if (id === Number(req.user.id)) throw err(400, 'No podés eliminarte a vos mismo');
   const prev = await fila(id);
   if (!prev) throw err(404, 'Usuario inexistente');
-  if (esDueno(prev) && !esDueno(req.user)) throw err(403, 'Solo un dueño puede eliminar a otro dueño');
-  if (esDueno(prev)) {
-    const [[{ n }]] = await pool.query("SELECT COUNT(*) AS n FROM users WHERE role IN ('owner','dueño') AND active = 1 AND id <> ?", [id]);
-    if (!n) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
-  }
+  await exigir(req.user, sobreUsuario(prev));
+  if (esDueno(prev) && !(await quedaOtroDueno(id))) throw err(400, 'La cuenta tiene que tener al menos un dueño activo');
 
   // Antes de borrarlo, sus leads abiertos y su equipo pasan a otros (igual que la baja)
   if (prev.active) await bajas.darDeBaja(prev, req.user);
@@ -373,7 +409,8 @@ router.delete('/:id', responder(async (req, res) => {
     try { await dist.sincronizarEquipo(prev.reportsTo); }
     catch (e) { console.error('[USERS DELETE] resync distribucion:', e.message); }
   }
-  await auditarUsuario(req, 'eliminar_usuario', { usuario_id: id, email: prev.email, role: prev.role });
+  await auditarUsuario(req, 'eliminar_usuario', { usuario_id: id, email: prev.email, rol_id: prev.role_id, rol: prev.rol_nombre });
+  avisarCambio();
   res.json({ ok: true });
 }));
 

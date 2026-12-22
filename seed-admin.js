@@ -38,7 +38,7 @@ const { closeControlPool } = require('./tenancy/control');
       console.log(`✅ [${slug}] Contraseña actualizada para ${email}`);
     } else {
       await conn.execute(
-        "INSERT INTO users (name, email, password, role, active) VALUES (?, ?, ?, 'owner', 1)",
+        "INSERT INTO users (name, email, password, role, role_id, active) VALUES (?, ?, ?, 'owner', 1, 1)",
         [name, email, hash]
       );
       console.log(`✅ [${slug}] Usuario owner creado: ${email}`);

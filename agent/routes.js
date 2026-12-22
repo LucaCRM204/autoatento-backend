@@ -3,23 +3,25 @@
  * AGENTE IA — API DEL PANEL  (/api/agent)
  * ============================================
  * Bandeja de acciones, aprobaciones, corridas, configuración y disparo
- * manual. Acceso: owner, director y gerente. Configuración: owner y director.
+ * manual. Acceso por permisos del rol (agente_ia.ver / aprobar / editar).
  */
 const router = require('express').Router();
-const { authenticateToken, requireRole } = require('../middleware/auth');
+const { authenticateToken, requirePermiso } = require('../middleware/auth');
 const config = require('./config');
 const tools = require('./tools');
 const llm = require('./llm');
 const { enqueue } = require('./scanner');
 
-const VEN = ['owner', 'director', 'gerente'];
-const ADMIN = ['owner', 'director'];
+// Ver la bandeja y aprobar: agente_ia.ver / agente_ia.aprobar; configurar: agente_ia.editar
+const VEN = requirePermiso('agente_ia', 'ver');
+const APRUEBA = requirePermiso('agente_ia', 'aprobar');
+const ADMIN = requirePermiso('agente_ia', 'editar');
 const ESTADOS_ACCION = ['pending', 'executed', 'approved', 'rejected', 'failed'];
 const parse = (v) => { if (v == null || typeof v === 'object') return v; try { return JSON.parse(v); } catch { return v; } };
 
 router.use(authenticateToken);
 
-router.get('/status', requireRole(VEN), async (req, res) => {
+router.get('/status', VEN, async (req, res) => {
   try {
     const pool = req.app.get('db');
     const [[c]] = await pool.query(
@@ -39,7 +41,7 @@ router.get('/status', requireRole(VEN), async (req, res) => {
   }
 });
 
-router.get('/actions', requireRole(VEN), async (req, res) => {
+router.get('/actions', VEN, async (req, res) => {
   try {
     const pool = req.app.get('db');
     const status = ESTADOS_ACCION.includes(req.query.status) ? req.query.status : null;
@@ -74,7 +76,7 @@ router.get('/actions', requireRole(VEN), async (req, res) => {
   }
 });
 
-router.post('/actions/:id/approve', requireRole(VEN), async (req, res) => {
+router.post('/actions/:id/approve', APRUEBA, async (req, res) => {
   try {
     const r = await tools.approveAction(parseInt(req.params.id), req.user.id);
     res.status(r.ok ? 200 : 409).json(r);
@@ -84,7 +86,7 @@ router.post('/actions/:id/approve', requireRole(VEN), async (req, res) => {
   }
 });
 
-router.post('/actions/:id/reject', requireRole(VEN), async (req, res) => {
+router.post('/actions/:id/reject', APRUEBA, async (req, res) => {
   try {
     const r = await tools.rejectAction(parseInt(req.params.id), req.user.id, req.body?.motivo);
     res.status(r.ok ? 200 : 409).json(r);
@@ -99,7 +101,7 @@ router.post('/actions/:id/reject', requireRole(VEN), async (req, res) => {
  * (nota, recordatorio, historial, reasignación, alerta, WhatsApp). No confía
  * en lo que dice el agente: lee la base.
  */
-router.get('/actions/:id/evidencia', requireRole(VEN), async (req, res) => {
+router.get('/actions/:id/evidencia', VEN, async (req, res) => {
   try {
     const pool = req.app.get('db');
     const [[a]] = await pool.execute(
@@ -196,7 +198,7 @@ router.get('/actions/:id/evidencia', requireRole(VEN), async (req, res) => {
   }
 });
 
-router.get('/runs', requireRole(VEN), async (req, res) => {
+router.get('/runs', VEN, async (req, res) => {
   try {
     const pool = req.app.get('db');
     const leadId = parseInt(req.query.lead_id) || null;
@@ -215,7 +217,7 @@ router.get('/runs', requireRole(VEN), async (req, res) => {
   }
 });
 
-router.get('/runs/:id', requireRole(ADMIN), async (req, res) => {
+router.get('/runs/:id', ADMIN, async (req, res) => {
   try {
     const pool = req.app.get('db');
     const [[run]] = await pool.execute('SELECT * FROM agent_runs WHERE id = ?', [parseInt(req.params.id)]);
@@ -227,7 +229,7 @@ router.get('/runs/:id', requireRole(ADMIN), async (req, res) => {
   }
 });
 
-router.get('/config', requireRole(VEN), async (_req, res) => {
+router.get('/config', VEN, async (_req, res) => {
   try {
     res.json({ ok: true, config: await config.get(), defaults: config.DEFAULTS });
   } catch (e) {
@@ -236,7 +238,7 @@ router.get('/config', requireRole(VEN), async (_req, res) => {
   }
 });
 
-router.put('/config', requireRole(ADMIN), async (req, res) => {
+router.put('/config', ADMIN, async (req, res) => {
   try {
     // Prender o apagar la IA lo decide el superadmin (panel > tenant > IA). El dueño elige
     // cómo trabaja el agente: modo sombra (todo con aprobación) o automático.
@@ -252,7 +254,7 @@ router.put('/config', requireRole(ADMIN), async (req, res) => {
   }
 });
 
-router.post('/run', requireRole(VEN), async (req, res) => {
+router.post('/run', ADMIN, async (req, res) => {
   try {
     const pool = req.app.get('db');
     const leadId = parseInt(req.body?.lead_id);
@@ -270,7 +272,7 @@ router.post('/run', requireRole(VEN), async (req, res) => {
   }
 });
 
-router.get('/events', requireRole(ADMIN), async (req, res) => {
+router.get('/events', ADMIN, async (req, res) => {
   try {
     const pool = req.app.get('db');
     const limit = Math.min(parseInt(req.query.limit) || 50, 200);
