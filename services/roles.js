@@ -60,7 +60,7 @@ const DEFAULTS = [
   { id: 4, clave: 'supervisor', nombre: 'Supervisor', color: '#059669', orden: 4, alcance: 'equipo', recibe_leads: 0, depende_de: 3, permisos: P({
     leads: ['ver', 'crear', 'editar', 'exportar', 'reasignar'], reparto: ['ver', 'editar'],
     seguimiento: ['ver', 'crear', 'editar', 'eliminar', 'reasignar'], whatsapp: ['ver', 'crear'],
-    presupuestos: ['ver', 'crear', 'editar'], scoring: ['ver'], metas: ['ver', 'editar'], usuarios: ['ver'],
+    presupuestos: ['ver', 'crear', 'editar'], scoring: ['ver'], metas: ['ver', 'editar'],
   }) },
   { id: 5, clave: 'vendedor', nombre: 'Vendedor', color: '#D97706', orden: 5, alcance: 'propios', recibe_leads: 1, depende_de: 4, permisos: P({
     leads: ['ver', 'crear', 'editar'], seguimiento: ['ver', 'crear', 'editar', 'eliminar'], whatsapp: ['ver', 'crear'],
