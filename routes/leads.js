@@ -421,14 +421,14 @@ router.post('/', authenticateToken, requirePermiso('leads', 'crear'), async (req
     const assignedTo = finalAssignedTo;
     console.log(`📅 Lead asignado directamente a vendedor ${assignedTo || 'ninguno'}`);
 
-    // Anti-duplicado: verificar si ya existe un lead con este teléfono en los últimos 5 minutos
+    // Doble clic: el mismo usuario cargando el mismo lead (teléfono y nombre) en los últimos 5 minutos
     const cleanTel = telefono.replace(/\D/g, '').slice(-10);
     const [recentDuplicates] = await pool.execute(
       `SELECT id, nombre, created_at FROM leads 
        WHERE REPLACE(REPLACE(REPLACE(telefono, '+', ''), '-', ''), ' ', '') LIKE ? 
-       AND created_at >= DATE_SUB(NOW(), INTERVAL 5 MINUTE)
+       AND created_at >= DATE_SUB(NOW(), INTERVAL 5 MINUTE) AND created_by = ? AND nombre = ?
        LIMIT 1`,
-      [`%${cleanTel}`]
+      [`%${cleanTel}`, req.user.id, nombre]
     );
 
     if (recentDuplicates.length > 0) {
@@ -438,6 +438,27 @@ router.post('/', authenticateToken, requirePermiso('leads', 'crear'), async (req
         message: `Ya existe un lead con este teléfono creado hace menos de 5 minutos (Lead #${recentDuplicates[0].id}: ${recentDuplicates[0].nombre})`,
         existingLeadId: recentDuplicates[0].id
       });
+    }
+
+    // Duplicados: si el teléfono ya está cargado (cualquier fecha), se avisa y se carga solo si confirma
+    if (req.body.forzar_duplicado !== true && cleanTel.length >= 8) {
+      const [previos] = await pool.execute(
+        `SELECT l.id, l.nombre, l.estado, l.assigned_to, l.created_at, u.name AS asignado
+           FROM leads l LEFT JOIN users u ON u.id = l.assigned_to
+          WHERE REPLACE(REPLACE(REPLACE(l.telefono, '+', ''), '-', ''), ' ', '') LIKE ?
+          ORDER BY l.id DESC LIMIT 5`,
+        [`%${cleanTel}`]);
+      if (previos.length) {
+        const ids = await acceso.idsVisibles(req.user);
+        return res.status(409).json({
+          error: 'Ya hay un lead con ese teléfono',
+          duplicado: true,
+          existentes: previos.map((p) => {
+            const visible = ids === null || p.assigned_to == null || ids.has(Number(p.assigned_to));
+            return { id: p.id, visible, nombre: visible ? p.nombre : null, estado: p.estado, asignado: p.asignado || null, created_at: p.created_at };
+          }),
+        });
+      }
     }
 
     // Crear el lead con asignación directa

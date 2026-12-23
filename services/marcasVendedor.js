@@ -37,11 +37,12 @@ function normalizar(marca) {
   const k = limpio(marca);
   if (!k) return null;
   const ids = new Set(marcas().map((m) => m.id));
-  if (ids.has(k)) return k;
+  // Primero las categorías: "chery" cuenta como "chinos" aunque la cuenta también tenga la marca suelta
   const cats = tenantConfig('marcas_categorias');
   if (cats && typeof cats === 'object') {
     for (const [cat, lista] of Object.entries(cats)) if (Array.isArray(lista) && lista.map(limpio).includes(k)) return limpio(cat);
   }
+  if (ids.has(k)) return k;
   const alias = ALIAS_BASE[k];
   return alias && ids.has(alias) ? alias : null;
 }

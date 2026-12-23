@@ -125,6 +125,8 @@ app.use('/api/leads', (req, res, next) => {
 
 // Ficha del lead y reporte de publicidad: antes del router de leads (si no, GET /:id se come /reporte-publicidad)
 app.use('/api/leads', require('./routes/fichaLead'));
+// Importar leads desde Excel / CSV (antes del router de leads)
+app.use('/api/leads/importar', authenticateToken, require('./routes/importarLeads'));
 app.use('/api/leads', leadsRouter);
 // Rutas de módulos activables: 403 si el módulo está apagado para el tenant
 app.use('/api/presupuestos', requireModulo('presupuestos'), require('./routes/presupuestos'));
