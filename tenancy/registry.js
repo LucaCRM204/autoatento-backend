@@ -197,7 +197,7 @@ function publicView(tenant) {
     branding,
     modulos: tenant.modulos,
     config,
-    crm: require('../rubros').configCrmPublica(tenant.config),
+    crm: require('../rubros').configCrmPublica(tenant.config, { scoring: !!tenant.modulos?.scoring }),
     // Marca de la plataforma (Alluma CRM) y link al sitio público (SITIO_URL)
     plataforma: require('../marca').publica(),
   };

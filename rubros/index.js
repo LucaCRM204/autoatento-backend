@@ -26,8 +26,17 @@
 const COLORES = ['gris', 'azul', 'celeste', 'turquesa', 'verde', 'lima', 'amarillo', 'ambar', 'naranja', 'rojo', 'rosa', 'violeta', 'indigo', 'marron', 'negro'];
 
 const TIPOS_ETAPA = ['abierta', 'ganada', 'perdida', 'invalida'];
-/** Etapas que ya no existen (eran del scoring). Se filtran aunque el tenant las tenga guardadas. */
-const ETAPAS_RETIRADAS = ['rechazado_supervisor'];
+/** Etapas que el tenant no puede guardar a mano: son del scoring y solo existen con el módulo prendido. */
+const ETAPAS_RETIRADAS = ['rechazado_supervisor', 'rechazado_scoring'];
+/**
+ * Etapas protegidas del scoring (módulo "scoring"): las pone solo el flujo de scoring cuando una
+ * venta se rechaza. Cuentan como cerradas (perdida). Nadie las elige a mano y para sacar un lead
+ * de ahí hace falta el permiso scoring.reasignar.
+ */
+const ETAPAS_PROTEGIDAS = [
+  { key: 'rechazado_supervisor', label: 'Rechazado por supervisor', color: 'rojo', tipo: 'perdida', protegida: true },
+  { key: 'rechazado_scoring', label: 'Rechazado por scoring', color: 'rosa', tipo: 'perdida', protegida: true },
+];
 const ETAPAS_SISTEMA = { nuevo: 'abierta', vendido: 'ganada', perdido: 'perdida' };
 const TIPOS_CAMPO = ['texto', 'texto_largo', 'numero', 'moneda', 'fecha', 'select', 'si_no', 'telefono', 'email'];
 /** Columnas existentes de leads que un campo puede usar (el resto va a leads.campos JSON). */
@@ -320,7 +329,7 @@ function plantilla(rubro) {
 }
 
 /** Config efectiva del CRM de un tenant: plantilla del rubro + lo que guardó el tenant. */
-function configCrm(tenantConfig = {}) {
+function configCrm(tenantConfig = {}, { scoring = false } = {}) {
   const rubro = RUBROS[tenantConfig.rubro] ? tenantConfig.rubro : RUBRO_DEFAULT;
   const base = RUBROS[rubro];
   const propia = (tenantConfig.crm && typeof tenantConfig.crm === 'object') ? tenantConfig.crm : {};
@@ -330,6 +339,7 @@ function configCrm(tenantConfig = {}) {
   }
   // vocabulario y roles: se completan con la plantilla si el tenant guardó solo algunas claves
   out.etapas = (out.etapas || []).filter((e) => !ETAPAS_RETIRADAS.includes(e.key) && e.tipo !== 'bloqueada');
+  if (scoring) out.etapas = [...out.etapas, ...ETAPAS_PROTEGIDAS.map((e) => ({ ...e }))];
   out.vocabulario = { ...base.vocabulario, ...(propia.vocabulario || {}) };
   out.roles = { ...base.roles, ...(propia.roles || {}) };
   out.personalizado = SECCIONES.filter((s) => propia[s] !== undefined);
@@ -337,8 +347,8 @@ function configCrm(tenantConfig = {}) {
 }
 
 /** Lo que va al endpoint público (sin prompts). */
-function configCrmPublica(tenantConfig) {
-  const c = configCrm(tenantConfig);
+function configCrmPublica(tenantConfig, opts) {
+  const c = configCrm(tenantConfig, opts);
   for (const s of SECCIONES_PRIVADAS) delete c[s];
   return c;
 }
@@ -495,6 +505,6 @@ function etapasPorTipo(crm, ...tipos) {
 }
 
 module.exports = {
-  RUBROS, RUBRO_DEFAULT, COLORES, TIPOS_ETAPA, TIPOS_CAMPO, COLUMNAS_LEAD, SECCIONES, SECCIONES_PRIVADAS, ETAPAS_SISTEMA,
+  RUBROS, RUBRO_DEFAULT, COLORES, TIPOS_ETAPA, TIPOS_CAMPO, COLUMNAS_LEAD, SECCIONES, SECCIONES_PRIVADAS, ETAPAS_SISTEMA, ETAPAS_PROTEGIDAS,
   listaRubros, plantilla, modulosRubro, fuenteEntrada, configCrm, configCrmPublica, mergeCrm, completar, etapasPorTipo,
 };

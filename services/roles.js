@@ -25,7 +25,8 @@ const MODULOS = [
   { key: 'whatsapp', nombre: 'WhatsApp', acciones: ['ver', 'crear', 'editar', 'eliminar'] },
   { key: 'agente_ia', nombre: 'Agente IA', acciones: ['ver', 'editar', 'aprobar'] },
   { key: 'presupuestos', nombre: 'Presupuestos', acciones: ['ver', 'crear', 'editar', 'eliminar', 'aprobar'] },
-  { key: 'scoring', nombre: 'Scoring', acciones: ['ver', 'crear', 'editar', 'aprobar'] },
+  { key: 'scoring', nombre: 'Scoring de ventas', acciones: ['ver', 'crear', 'editar', 'eliminar', 'reasignar', 'aprobar'] },
+  { key: 'scoring_pagos', nombre: 'Scoring: pagos', acciones: ['ver', 'editar'] },
   { key: 'metas', nombre: 'Metas', acciones: ['ver', 'editar'] },
   { key: 'reportes', nombre: 'Reportes', acciones: ['ver', 'exportar'] },
   { key: 'usuarios', nombre: 'Usuarios', acciones: ['ver', 'crear', 'editar', 'eliminar'] },
@@ -40,7 +41,10 @@ const AYUDA_ACCIONES = {
   'whatsapp.crear': 'Mandar mensajes', 'whatsapp.editar': 'Conectar y repartir números', 'whatsapp.eliminar': 'Desconectar números',
   'agente_ia.editar': 'Configurar el agente', 'agente_ia.aprobar': 'Aprobar lo que propone',
   'leads.reasignar': 'Reasignar leads (uno o varios)', 'seguimiento.reasignar': 'Asignar tareas a otros',
-  'presupuestos.aprobar': 'Aprobar presupuestos', 'scoring.aprobar': 'Aprobar o rechazar scoring',
+  'presupuestos.aprobar': 'Aprobar presupuestos',
+  'scoring.crear': 'Cargar ventas', 'scoring.aprobar': 'Autorizar o rechazar ventas de su equipo',
+  'scoring.editar': 'Tomar ventas y avanzarlas', 'scoring.reasignar': 'Jefe de scoring: ver todas, cualquier estado, reactivar leads rechazados',
+  'scoring.eliminar': 'Borrar ventas', 'scoring_pagos.editar': 'Seña, finalizada, cargada y montos',
   'reparto.editar': 'Pausar vendedores y cambiar el reparto',
 };
 
@@ -54,25 +58,25 @@ const DEFAULTS = [
   { id: 3, clave: 'gerente', nombre: 'Gerente', color: '#0891B2', orden: 3, alcance: 'equipo', recibe_leads: 0, depende_de: 2, permisos: P({
     leads: ['ver', 'crear', 'editar', 'exportar', 'reasignar'], reparto: ['ver', 'editar'],
     seguimiento: ['ver', 'crear', 'editar', 'eliminar', 'reasignar'], whatsapp: ['ver', 'crear', 'editar'],
-    agente_ia: ['ver', 'aprobar'], presupuestos: ['ver', 'crear', 'editar', 'eliminar', 'aprobar'], scoring: ['ver'],
+    agente_ia: ['ver', 'aprobar'], presupuestos: ['ver', 'crear', 'editar', 'eliminar', 'aprobar'], scoring: ['ver', 'crear', 'aprobar'],
     metas: ['ver', 'editar'], reportes: ['ver', 'exportar'], usuarios: ['ver', 'crear', 'editar'],
   }) },
   { id: 4, clave: 'supervisor', nombre: 'Supervisor', color: '#059669', orden: 4, alcance: 'equipo', recibe_leads: 0, depende_de: 3, permisos: P({
     leads: ['ver', 'crear', 'editar', 'exportar', 'reasignar'], reparto: ['ver', 'editar'],
     seguimiento: ['ver', 'crear', 'editar', 'eliminar', 'reasignar'], whatsapp: ['ver', 'crear'],
-    presupuestos: ['ver', 'crear', 'editar'], scoring: ['ver'], metas: ['ver', 'editar'],
+    presupuestos: ['ver', 'crear', 'editar'], scoring: ['ver', 'crear', 'aprobar'], metas: ['ver', 'editar'],
   }) },
   { id: 5, clave: 'vendedor', nombre: 'Vendedor', color: '#D97706', orden: 5, alcance: 'propios', recibe_leads: 1, depende_de: 4, permisos: P({
     leads: ['ver', 'crear', 'editar'], seguimiento: ['ver', 'crear', 'editar', 'eliminar'], whatsapp: ['ver', 'crear'],
-    presupuestos: ['ver', 'crear', 'editar'], metas: ['ver'],
+    presupuestos: ['ver', 'crear', 'editar'], scoring: ['ver', 'crear'], metas: ['ver'],
   }) },
   { id: 6, clave: 'scoring', nombre: 'Scoring', color: '#DB2777', orden: 6, alcance: 'todos', recibe_leads: 0, depende_de: 2, permisos: P({
     leads: ['ver', 'editar'], seguimiento: ['ver', 'crear', 'editar'], presupuestos: ['ver'],
-    scoring: ['ver', 'crear', 'editar', 'aprobar'],
+    scoring: ['ver', 'editar'],
   }) },
   { id: 7, clave: 'administracion', nombre: 'Administración', color: '#475569', orden: 7, alcance: 'todos', recibe_leads: 0, depende_de: 2, permisos: P({
     leads: ['ver', 'exportar'], seguimiento: ['ver', 'crear', 'editar'], presupuestos: ['ver'],
-    metas: ['ver'], reportes: ['ver', 'exportar'],
+    scoring: ['ver'], scoring_pagos: ['ver', 'editar'], metas: ['ver'], reportes: ['ver', 'exportar'],
   }) },
 ];
 

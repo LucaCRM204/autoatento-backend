@@ -24,6 +24,9 @@ const DEFAULTS = {
   whatsapp_automatico: '0', // 1 = en modo auto, los WhatsApp a clientes salen sin aprobación
   max_acciones_corrida: '2',
   instrucciones_extra: '',
+  // Etapas que el agente no toca (ni notas, ni recordatorios, ni reasignar, ni WhatsApp, ni cambio de etapa).
+  // Las etapas protegidas del scoring se suman siempre (ver protegidos()).
+  estados_protegidos: '',
 };
 
 const VALIDATORS = {
@@ -38,6 +41,7 @@ const VALIDATORS = {
   whatsapp_automatico: (v) => ['0', '1', 'true', 'false'].includes(v),
   max_acciones_corrida: (v) => Number.isInteger(+v) && +v >= 1 && +v <= 5,
   instrucciones_extra: (v) => typeof v === 'string' && v.length <= 2000,
+  estados_protegidos: (v) => typeof v === 'string' && /^[a-z0-9_,]*$/i.test(v) && v.length <= 500,
 };
 
 // Multi-tenant: pool es el proxy (base del tenant actual) y la caché es por tenant.
@@ -81,6 +85,7 @@ function parse(raw) {
     whatsapp_automatico: raw.whatsapp_automatico === '1' || raw.whatsapp_automatico === 'true',
     max_acciones_corrida: +raw.max_acciones_corrida,
     instrucciones_extra: raw.instrucciones_extra || '',
+    estados_protegidos: String(raw.estados_protegidos || '').split(',').map((s) => s.trim()).filter(Boolean),
   };
 }
 
@@ -130,4 +135,11 @@ function enHorario(cfg) {
   return cfg.dias_laborales.includes(n.weekday) && n.hour >= cfg.horario_inicio && n.hour < cfg.horario_fin;
 }
 
-module.exports = { init, get, set, getCursor, setCursor, nowArg, enHorario, DEFAULTS };
+/** Etapas que el agente no toca: las que eligió el dueño + las protegidas del scoring. */
+function protegidos(cfg) {
+  const crm = require('../tenancy/settings').crmTenant();
+  const delScoring = (crm.etapas || []).filter((e) => e.protegida).map((e) => e.key);
+  return [...new Set([...(cfg?.estados_protegidos || []), ...delScoring])];
+}
+
+module.exports = { init, get, set, getCursor, setCursor, nowArg, enHorario, protegidos, DEFAULTS };

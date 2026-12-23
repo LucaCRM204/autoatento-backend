@@ -14,7 +14,7 @@ const MODULOS = {
   asignar_tareas: { default: true, nombre: 'Asignar tareas' },
   multi_marca: { default: false, nombre: 'Multi marca' },
   motos: { default: false, nombre: 'Motos' },
-  scoring: { default: false, nombre: 'Scoring de leads' },
+  scoring: { default: false, nombre: 'Scoring de ventas' },
   // Atiendex: agenda de turnos + bot recepcionista. crm_ventas = embudo de ventas (leads, metas,
   // equipo...): un tenant solo Atiendex lo tiene apagado y ve únicamente lo suyo.
   agenda: { default: false, nombre: 'Agenda de turnos (Atiendex)' },

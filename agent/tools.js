@@ -27,7 +27,8 @@ const prueba = require('../services/prueba');
 
 // Estados del embudo del tenant (rubros/index.js + config.crm.etapas).
 // El agente puede mover a cualquier etapa del rubro.
-const ESTADOS_AGENTE = () => etapasTenant('abierta', 'ganada', 'perdida', 'invalida');
+const ESTADOS_AGENTE = () => (crmTenant().etapas || [])
+  .filter((e) => ['abierta', 'ganada', 'perdida', 'invalida'].includes(e.tipo) && !e.protegida).map((e) => e.key);
 const ESTADOS_TODOS = () => etapasTenant();
 /** Cerrados: ganada, perdida e inválida (siempre incluye los de sistema). */
 const ESTADOS_CERRADOS_TENANT = () => [...new Set(['vendido', 'perdido', ...etapasTenant('ganada', 'perdida', 'invalida')])];
@@ -54,6 +55,14 @@ async function getLeadRow(id) {
     [id]
   );
   return rows[0] || null;
+}
+
+/** Leads en estados protegidos (config.estados_protegidos + etapas del scoring): el agente no los modifica. */
+async function asegurarNoProtegido(lead, destino = null) {
+  if (!lead) return;
+  const prot = config.protegidos(await config.get());
+  if (prot.includes(lead.estado)) fail(`El lead #${lead.id} está en "${lead.estado}": es un estado protegido, el agente no lo toca`);
+  if (destino && prot.includes(destino)) fail(`"${destino}" es un estado protegido: el agente no mueve leads ahí`);
 }
 
 async function logHistory(leadId, field, oldVal, newVal) {
@@ -231,7 +240,9 @@ const TOOLS = [
     async run({ lead_id, texto }) {
       const t = String(texto || '').trim();
       if (!t) fail('La nota está vacía');
-      if (!(await getLeadRow(lead_id))) fail(`No existe el lead #${lead_id}`);
+      const leadNota = await getLeadRow(lead_id);
+      if (!leadNota) fail(`No existe el lead #${lead_id}`);
+      await asegurarNoProtegido(leadNota);
       const [r] = await ctx.pool.execute(
         'INSERT INTO notas_internas (lead_id, texto, usuario, user_id, timestamp) VALUES (?, ?, ?, ?, NOW())',
         [lead_id, `🤖 ${t.slice(0, 600)}`, ctx.agentUser.name, ctx.agentUser.id]);
@@ -259,6 +270,7 @@ const TOOLS = [
       if (`${fecha} ${hora}` <= ahora.iso) fail(`La fecha tiene que ser posterior a ${ahora.iso} (hora local)`);
       const lead = await getLeadRow(lead_id);
       if (!lead) fail(`No existe el lead #${lead_id}`);
+      await asegurarNoProtegido(lead);
       const [dup] = await ctx.pool.execute(
         'SELECT id FROM recordatorios WHERE lead_id = ? AND completado = 0 AND fecha = ? LIMIT 1', [lead_id, fecha]);
       if (dup.length) fail(`El lead ya tiene un recordatorio pendiente para ${fecha} (#${dup[0].id})`);
@@ -310,6 +322,7 @@ const TOOLS = [
       const lead = await getLeadRow(lead_id);
       if (!lead) fail(`No existe el lead #${lead_id}`);
       if (lead.estado === estado) return { ok: true, sin_cambios: true };
+      await asegurarNoProtegido(lead, estado);
       await ctx.pool.execute('UPDATE leads SET estado = ?, last_status_change = NOW() WHERE id = ?', [estado, lead_id]);
       await logHistory(lead_id, 'Estado', lead.estado, estado);
       await ctx.pool.execute(
@@ -337,6 +350,7 @@ const TOOLS = [
       const lead = await getLeadRow(lead_id);
       if (!lead) fail(`No existe el lead #${lead_id}`);
       if (ESTADOS_CERRADOS_TENANT().includes(lead.estado)) fail(`El lead está en "${lead.estado}", no se reasigna`);
+      await asegurarNoProtegido(lead);
       if (lead.assigned_to === to_user_id) return { ok: true, sin_cambios: true };
       const [u] = await ctx.pool.execute(
         `SELECT u.id, u.name FROM users u WHERE u.id = ? AND ${require('../services/roles').SQL_RECIBE('u')} AND u.active = 1`, [to_user_id]);
@@ -386,6 +400,7 @@ TOOLS.push({
     const lead = await getLeadRow(lead_id);
     if (!lead) fail(`No existe el lead #${lead_id}`);
     if (ESTADOS_CERRADOS_TENANT().includes(lead.estado)) fail(`El lead está en "${lead.estado}": no se le escribe`);
+    await asegurarNoProtegido(lead);
 
     const tel = digits(lead.telefono).slice(-10);
     const [ult] = await ctx.pool.execute(

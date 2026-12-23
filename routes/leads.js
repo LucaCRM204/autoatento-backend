@@ -376,7 +376,7 @@ router.post('/', authenticateToken, requirePermiso('leads', 'crear'), async (req
         details: Object.fromEntries(faltan.map((f) => [f, 'requerido'])),
       });
     }
-    if (!crm.etapas.some((e) => e.key === estado)) {
+    if (!crm.etapas.some((e) => e.key === estado && !e.protegida)) {
       return res.status(400).json({ error: `Etapa inválida: "${estado}"` });
     }
 
@@ -749,6 +749,16 @@ router.put('/:id', authenticateToken, requirePermiso('leads', 'editar'), async (
     const crm = crmTenant();
     if (updates.estado && updates.estado !== leadActual.estado && !crm.etapas.some((e) => e.key === updates.estado)) {
       return res.status(400).json({ error: `Etapa inválida: "${updates.estado}"` });
+    }
+    // Etapas protegidas del scoring: solo las pone el flujo de scoring; sacar un lead de ahí pide scoring.reasignar
+    if (updates.estado && updates.estado !== leadActual.estado) {
+      const prot = new Set(crm.etapas.filter((e) => e.protegida).map((e) => e.key));
+      if (prot.has(updates.estado)) {
+        return res.status(400).json({ error: 'Esa etapa la pone el scoring cuando rechaza una venta; no se elige a mano' });
+      }
+      if (prot.has(leadActual.estado) && !roles.puede(req.user, 'scoring', 'reasignar')) {
+        return res.status(403).json({ error: 'Este lead fue rechazado en scoring. Solo quien maneja el scoring puede reactivarlo' });
+      }
     }
     let camposNuevos;
     try {

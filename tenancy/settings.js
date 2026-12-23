@@ -104,7 +104,7 @@ function tenantNombre(tenant = currentTenant()) {
  * etapas, campos, etiquetas, fuentes, vocabulario, plantillas y prompts.
  */
 function crmTenant(tenant = currentTenant()) {
-  return require('../rubros').configCrm(tenant?.config || {});
+  return require('../rubros').configCrm(tenant?.config || {}, { scoring: !!tenant?.modulos?.scoring });
 }
 
 /** Claves de etapas del tenant, opcionalmente filtradas por tipo (abierta, ganada, perdida, invalida, bloqueada). */

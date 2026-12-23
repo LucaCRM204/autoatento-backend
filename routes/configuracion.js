@@ -34,7 +34,8 @@ async function tenantFresco(req) {
 }
 
 function vista(req, tenant) {
-  const crm = esAdmin(req) ? rubros.configCrm(tenant.config) : rubros.configCrmPublica(tenant.config);
+  const op = { scoring: !!tenant.modulos?.scoring };
+  const crm = esAdmin(req) ? rubros.configCrm(tenant.config, op) : rubros.configCrmPublica(tenant.config, op);
   const marca = registry.publicView(tenant).branding;
   return {
     ok: true,

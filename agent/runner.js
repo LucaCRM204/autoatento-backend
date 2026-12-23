@@ -85,14 +85,16 @@ Reglas:
 - Notas y alertas en español rioplatense, cortas, concretas y accionables. Nada de saludos ni relleno.
 - No inventes precios ni promociones: si los necesitás, ${precios}.
 - No marques un lead como perdido o vendido por tu cuenta, salvo que un gerente lo pida en una instrucción manual.
+- Leads en ${config.protegidos(cfg).join(', ') || 'ningún estado'} no se tocan: ni notas, ni recordatorios, ni reasignar, ni WhatsApp, ni cambio de estado.
 - No reasignes si el vendedor actual tuvo actividad en el lead en las últimas horas (notas o WhatsApp con sent_by "vendedor").
 - send_whatsapp: solo si el lead ya chateó por WhatsApp, máximo uno por análisis, 2-3 líneas, tono natural de ${empresa}, retomando lo que consultó. Sin precios inventados (${precios}), sin firmar como una persona y, si te preguntan, no digas que sos humano.
 - Siempre terminá llamando a finish con un resumen de una o dos oraciones.${cfg.instrucciones_extra ? `\n\nInstrucciones del dueño:\n${cfg.instrucciones_extra}` : ''}`;
 }
 
 /** Algunos eventos dejan de tener sentido si el lead cambió mientras esperaban en la cola. */
-function sigueVigente(type, payload, lead) {
+function sigueVigente(type, payload, lead, cfg) {
   if (!lead) return 'El lead ya no existe';
+  if (cfg && config.protegidos(cfg).includes(lead.estado)) return `El lead está en "${lead.estado}" (estado protegido): el agente no lo toca`;
   if (prueba.esLeadPrueba(lead)) return 'Lead de prueba: el agente no hace nada';
   if (type === 'lead.sla_nuevo' && lead.estado !== 'nuevo') return `El lead ya pasó a "${lead.estado}"`;
   if (type === 'lead.sla_nuevo' && payload.assigned_to && lead.vendedor?.id !== payload.assigned_to) return 'El lead ya fue reasignado';
@@ -110,7 +112,7 @@ async function run(event) {
   const payload = (typeof event.payload === 'string' ? JSON.parse(event.payload || '{}') : event.payload) || {};
   if (event.lead_id && (await prueba.estadoLead(event.lead_id)) === 'prueba') return { status: 'skipped', reason: 'Lead de prueba: el agente no hace nada' };
   const contexto = await tools.getLeadContext(event.lead_id).catch(() => null);
-  const motivoSkip = sigueVigente(event.type, payload, contexto?.lead);
+  const motivoSkip = sigueVigente(event.type, payload, contexto?.lead, await config.get());
   if (motivoSkip) return { status: 'skipped', reason: motivoSkip };
 
   const describir = EVENTOS[event.type];

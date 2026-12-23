@@ -1,7 +1,7 @@
 /**
  * ============================================
  * SERVER.JS — SANDO CALL (CRM multi-tenant)
- * Con WebSockets en tiempo real, sin módulo de scoring
+ * Con WebSockets en tiempo real
  * + Agente IA (carpeta agent/): eventos, bandeja de aprobación y MCP
  *
  * Multi-tenant: una base por tenant. Cada request a /api resuelve su tenant
@@ -128,6 +128,8 @@ app.use('/api/leads', require('./routes/fichaLead'));
 app.use('/api/leads', leadsRouter);
 // Rutas de módulos activables: 403 si el módulo está apagado para el tenant
 app.use('/api/presupuestos', requireModulo('presupuestos'), require('./routes/presupuestos'));
+// Scoring de ventas (venta -> autorización -> scoring -> pagos), por permisos del rol
+app.use('/api/scoring', ventas, requireModulo('scoring'), authenticateToken, require('./routes/scoring'));
 app.use('/api/webhooks', require('./routes/webhooks')); // whatsapp-bot y zapier-formularios (emiten sockets internamente)
 app.use('/api/activity', activityRouter);
 // metas y users no tenían auth: ahora piden token (el front ya lo manda)
