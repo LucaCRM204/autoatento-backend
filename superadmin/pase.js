@@ -84,7 +84,7 @@ const confirmar = (req, slug) => {
   if (String(req.body?.confirmacion || '').trim().toLowerCase() !== slug) throw err(`Para confirmar, escribí el nombre del CRM de destino: ${slug}`);
 };
 
-router.get('/pase/origenes', h(async (_req, res) => res.json({ ok: true, origenes: await origen.listar(), destinos: await destinos(), desde: origen.haceMeses(), cerrados: origen.CERRADOS, en_trabajo: origen.EN_TRABAJO })));
+router.get('/pase/origenes', h(async (_req, res) => res.json({ ok: true, origenes: await origen.listar(), destinos: await destinos(), desde: origen.haceMeses(), cerrados: origen.CERRADOS, en_trabajo: origen.PASAN })));
 
 router.get('/pase/origenes/:clave/equipos', h(async (req, res) => {
   const desde = req.query.desde ? String(req.query.desde) : origen.haceMeses();

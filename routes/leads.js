@@ -33,6 +33,7 @@ const { marcaPermitida, marcaDefault, normMarca, crmTenant } = require('../tenan
 const { fuenteEntrada } = require('../rubros');
 const camposLead = require('../utils/camposLead');
 const acceso = require('../services/acceso');
+const { esVendido, alCambiarEtapa } = require('../services/vendido');
 const prueba = require('../services/prueba');
 
 // Importar funciones del socket server
@@ -479,6 +480,7 @@ router.post('/', authenticateToken, requirePermiso('leads', 'crear'), async (req
     const leadId = result.insertId;
     const [rows] = await pool.execute('SELECT * FROM leads WHERE id = ?', [leadId]);
     const lead = rows[0];
+    if (alCambiarEtapa(null, estado).length) await pool.execute(`UPDATE leads SET ${alCambiarEtapa(null, estado).join(', ')} WHERE id = ?`, [leadId]);
 
     // Notificar al vendedor asignado (los leads de prueba no avisan a nadie)
     if (assignedTo && io && !prueba.esLeadPrueba(lead)) {
@@ -596,6 +598,9 @@ router.post('/:id/reject', authenticateToken, async (req, res) => {
     if (lead.current_offer_to !== userId) {
       return res.status(403).json({ error: 'Este lead no está disponible para vos' });
     }
+
+    // Un vendido no sigue dando vueltas entre vendedores
+    if (esVendido(lead)) return res.status(400).json({ error: 'Este lead ya está vendido' });
 
     // Registrar rechazo
     try {
@@ -854,7 +859,7 @@ router.put('/:id', authenticateToken, requirePermiso('leads', 'editar'), async (
     }
 
     // Fecha del último cambio de etapa (filtros por fecha, metas y reportes)
-    if (updates.estado && updates.estado !== leadActual.estado) setClause.push('last_status_change = NOW()');
+    if (updates.estado && updates.estado !== leadActual.estado) setClause.push('last_status_change = NOW()', ...alCambiarEtapa(leadActual.estado, updates.estado));
 
     // "Para atender" (derivado por el bot): se limpia al marcarlo atendido o al moverlo de etapa
     const atendido = updates.atender_humano === false || updates.atender_humano === 0 ||

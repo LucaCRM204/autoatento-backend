@@ -23,6 +23,7 @@ const express = require('express');
 const pool = require('../db');
 const svc = require('../services/entradas');
 const acceso = require('../services/acceso');
+const { esVendido } = require('../services/vendido');
 const asignacion = require('../services/asignacion');
 const prueba = require('../services/prueba');
 const { crmTenant } = require('../tenancy/settings');
@@ -162,6 +163,7 @@ intake.post('/:entrada([a-z0-9][a-z0-9-]{1,58})/actualizar', async (req, res) =>
     if (!leadId) return res.status(400).json({ ok: false, error: 'Falta leadId' });
     const [[lead]] = await pool.query('SELECT * FROM leads WHERE id = ?', [leadId]);
     if (!lead) return res.status(404).json({ ok: false, error: 'Lead inexistente' });
+    if (esVendido(lead)) return res.json({ ok: true, leadId, sinCambios: true, vendido: true }); // el bot no toca un vendido
     const cambios = {};
     if (txt(b.nombre, 120)) cambios.nombre = txt(b.nombre, 120);
     if (txt(b.modelo, 100)) cambios.modelo = txt(b.modelo, 100);

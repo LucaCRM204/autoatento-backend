@@ -26,6 +26,7 @@ const multer = require('multer');
 const pool = require('../db');
 const roles = require('../services/roles');
 const acceso = require('../services/acceso');
+const { alCambiarEtapa } = require('../services/vendido');
 const { emitTenant, emitTenantUser } = require('../tenancy/realtime');
 const { rebindTenant } = require('../tenancy/middleware');
 
@@ -97,7 +98,7 @@ const avisar = (ventaId, extra = {}) => emitTenant('scoring:actualizado', { vent
 async function rechazarLead(leadId, etapa, motivo, user) {
   const [[lead]] = await pool.query('SELECT * FROM leads WHERE id = ?', [leadId]);
   if (!lead || lead.estado === etapa) return;
-  await pool.query('UPDATE leads SET estado = ?, last_status_change = NOW() WHERE id = ?', [etapa, leadId]);
+  await pool.query(`UPDATE leads SET ${['estado = ?', 'last_status_change = NOW()', ...alCambiarEtapa(lead.estado, etapa)].join(', ')} WHERE id = ?`, [etapa, leadId]);
   await pool.query(
     'INSERT INTO lead_history (lead_id, action, field_name, old_value, new_value, user_id, user_name) VALUES (?, ?, ?, ?, ?, ?, ?)',
     [leadId, 'cambio', 'Estado', lead.estado, etapa, user.id, user.name || 'Scoring']);
@@ -134,7 +135,7 @@ async function visibilidad(user, a = 'v') {
   const conds = [];
   const params = [];
   if (puede(user, 'editar')) {
-    conds.push(`${a}.scoring_user_id = ? OR (${a}.estado = 'ingresada' AND ${a}.scoring_user_id IS NULL)`);
+    conds.push(`${a}.scoring_user_id = ? OR (${a}.estado NOT IN ('pendiente_supervisor', 'rechazada') AND ${a}.scoring_user_id IS NULL)`);
     params.push(user.id);
   }
   if (puede(user, 'ver', 'scoring_pagos')) conds.push(`${a}.estado IN (${ESTADOS_PAGOS.map(() => '?').join(',')})`), params.push(...ESTADOS_PAGOS);
@@ -456,7 +457,8 @@ router.put('/:id(\\d+)/estado', async (req, res) => {
   }
   let ok = jefe;
   if (!ok && ESTADOS_SCORING.includes(nuevo_estado)) {
-    ok = puede(u, 'editar') && Number(venta.scoring_user_id) === Number(u.id);
+    // Sin nadie a cargo (la tomó alguien que no está en este CRM): la sigue quien la mueva
+    ok = puede(u, 'editar') && (!venta.scoring_user_id || Number(venta.scoring_user_id) === Number(u.id));
   }
   if (!ok && ['seña', 'finalizada', 'cargada_concesionario'].includes(nuevo_estado)) ok = puede(u, 'editar', 'scoring_pagos');
   if (!ok) return fail(res, 403, 'No tenés permiso para este cambio de estado');
@@ -480,7 +482,7 @@ router.put('/:id(\\d+)/estado', async (req, res) => {
   if (nuevo_estado === ESTADOS.FINALIZADA) sets.push('cobranza_completada_at = NOW()', 'finalizado_at = NOW()');
   if (nuevo_estado === ESTADOS.CARGADA) sets.push('cargada_concesionario_at = NOW()', 'cargado_concesionario_at = NOW()');
   if (['seña', 'finalizada', 'cargada_concesionario'].includes(nuevo_estado) && !venta.cobranza_user_id) { sets.push('cobranza_user_id = ?'); params.push(u.id); }
-  if (jefe && nuevo_estado === ESTADOS.ASIGNADA && !venta.scoring_user_id) { sets.push('scoring_user_id = ?', 'tomada_scoring_at = NOW()'); params.push(u.id); }
+  if (!venta.scoring_user_id && (nuevo_estado === ESTADOS.ASIGNADA ? jefe : !jefe && ESTADOS_SCORING.includes(nuevo_estado))) { sets.push('scoring_user_id = ?', 'tomada_scoring_at = NOW()'); params.push(u.id); }
   await pool.query(`UPDATE ventas_scoring SET ${sets.join(', ')} WHERE id = ?`, [...params, venta.id]);
 
   if (nuevo_estado === ESTADOS.OBSERVADA) {

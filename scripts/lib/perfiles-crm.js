@@ -7,6 +7,7 @@
  *   scoring       el CRM usa scoring: las etapas rechazado_supervisor / rechazado_scoring quedan
  *                 (protegidas); si no, pasan a 'perdido' como hizo la migración 010
  *   marca         marca forzada (Peugeot: sus webhooks guardaban 'fiat' por un bug) o default si viene vacía
+ *   tablas        tablas del CRM viejo que se llaman distinto: { nombreAca: { de, columnas: { aca: alla }, valores } }
  *   recibeLeads   el CRM tiene users.recibe_leads: 0 -> users.pausado_reparto = 1
  *   entradas      webhooks del CRM viejo que pasan a entradas_leads (mismo identificador que la ruta vieja;
  *                 se crean desactivadas y con una clave al azar que nadie conoce: en el pase se genera
@@ -117,7 +118,14 @@ const PERFILES = {
   alra: {
     nombre: 'ALRA', slug: 'alra',
     rolesOrigen: { ...ROLES_BASE, jefe_scoring: 100 }, rolesPropios: [JEFE_SCORING], scoring: true, recibeLeads: true,
-    marca: { default: 'vw' },
+    marca: { default: 'vw' }, deducirMarca: 'vw', marcaPrimero: 'vw', // sus leads no tienen marca: la dice el modelo
+    // ALRA guarda lo mismo en tablas con otro nombre. `tareas` no pasa: son avisos que arma solo su sistema
+    tablas: {
+      notas_internas: { de: 'lead_notas_internas', columnas: { timestamp: 'created_at' } },
+      call_logs: { de: 'llamadas', columnas: { telefono: 'lead_telefono' },
+        valores: { resultado: { no_contesta: 'no_atiende', agenda_visita: 'interesado', otro: 'contactado' } } },
+      tareas_asignadas: { de: null },
+    },
     entradas: [],
     config: { marcas: ['vw'], marca_default: 'vw', rubro: 'concesionaria', timezone: 'America/Argentina/Buenos_Aires' },
     modulos: { crm_ventas: true, whatsapp_bot: true, chat_whatsapp: true, presupuestos: true, metas: true, ranking: true, asignar_tareas: true, scoring: true },

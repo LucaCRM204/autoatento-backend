@@ -10,8 +10,9 @@ const { PERFILES } = require('../../scripts/lib/perfiles-crm');
 const err = (m, status = 400) => Object.assign(new Error(m), { status });
 /** Estados que no son "en trabajo" (por defecto no pasan). */
 const CERRADOS = ['perdido', 'numero_invalido', 'vendido', 'rechazado_supervisor', 'rechazado_scoring'];
-/** Los únicos estados que pasan por defecto (pedido del 2026-12-23), de los últimos MESES meses. */
 const EN_TRABAJO = ['nuevo', 'contactado', 'interesado', 'negociacion'];
+/** Los únicos estados que pasan por defecto (filtro definitivo del 2026-12-23), de leads de los últimos MESES meses. */
+const PASAN = [...EN_TRABAJO, 'vendido'];
 const MESES = 2;
 const LIDERES = [3, 4];
 
@@ -108,8 +109,9 @@ function haceMeses(n = MESES, hoy = new Date()) {
 async function equipos(c, p, { desde = haceMeses() } = {}) {
   const us = await usuarios(c, p);
   const por = new Map(us.map((u) => [u.id, u]));
+  const conMarca = (await c.query("SHOW COLUMNS FROM leads LIKE 'marca'"))[0].length > 0;
   const [ls] = await c.query(
-    'SELECT assigned_to a, estado e, marca, modelo, COUNT(*) n FROM leads WHERE created_at >= ? AND assigned_to IS NOT NULL GROUP BY 1, 2, 3, 4', [desde]);
+    `SELECT assigned_to a, estado e, ${conMarca ? 'marca' : 'NULL AS marca'}, modelo, COUNT(*) n FROM leads WHERE created_at >= ? AND assigned_to IS NOT NULL GROUP BY 1, 2, 3, 4`, [desde]);
   const { real } = require('./marcas');
   const cuenta = new Map();
   for (const r of ls) {
@@ -152,8 +154,8 @@ async function equipos(c, p, { desde = haceMeses() } = {}) {
     const gerente = cabeza.rol_id === 3 ? cabeza : subir(cabeza, (j) => j.rol_id === 3);
     const marcas = {};
     for (const u of lista) for (const [m, n] of Object.entries(cuenta.get(u.id)?.marcas || {})) marcas[m] = (marcas[m] || 0) + n;
-    const inactivos = tipo === 'suelto' ? [] : us.filter((u) => !u.active && u.reportsTo === cabeza.id && cuenta.get(u.id)?.trabajo)
-      .map((u) => ({ id: u.id, name: u.name, leads: cuenta.get(u.id).trabajo }));
+    const inactivos = tipo === 'suelto' ? [] : us.filter((u) => !u.active && u.reportsTo === cabeza.id && (cuenta.get(u.id)?.trabajo || cuenta.get(u.id)?.vendidos))
+      .map((u) => ({ id: u.id, name: u.name, leads: cuenta.get(u.id).trabajo, vendidos: cuenta.get(u.id).vendidos }));
     const inac = (x) => (x ? `${x.name}${x.active ? '' : ' (inactivo)'}` : '');
     const usuariosV = lista.map(vista);
     return {
@@ -165,4 +167,4 @@ async function equipos(c, p, { desde = haceMeses() } = {}) {
   }).sort((a, b) => String(a.gerente).localeCompare(b.gerente) || (a.supervisor ? 1 : 0) - (b.supervisor ? 1 : 0) || a.nombre.localeCompare(b.nombre));
 }
 
-module.exports = { conectar, perfil, guardar, listar, leer, usuarios, equipos, haceMeses, hayTabla, CERRADOS, EN_TRABAJO, MESES, err };
+module.exports = { conectar, perfil, guardar, listar, leer, usuarios, equipos, haceMeses, hayTabla, CERRADOS, EN_TRABAJO, PASAN, MESES, err };

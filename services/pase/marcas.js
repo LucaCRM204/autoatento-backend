@@ -13,13 +13,17 @@ const MODELOS = [
   ['jetour', /jetour/], ['haval', /haval|jolion/], ['gwm', /\bgwm\b|great wall|\bpoer\b/], ['byd', /\bbyd\b/], ['jac', /\bjac\b/],
   ['peugeot', /peugeot|peugeor|\b(208|2008|308|3008|408|5008)\b|partner|\bexpert\b|boxer/],
   ['fiat', /\bfiat\b|cronos?\b|\btoro\b|titano|\bmo[bv]i\b|\bargo\b|\bpulse\b|fasta?back|strada|fiorino|\bpalio\b|\bsiena\b/],
+  ['mg', /\bmg\b/], ['kia', /\basia\b|\bkia\b/],
   ['renault', /renault|kwid|sandero|\blogan\b|duster|kangoo|alaskan|\boroch\b|boreal|stepway/],
   ['vw', /\bvw\b|volks|amarok|\btera\b|t[ -]?cr?oss|t-croos|nivus|\bpolo\b|virtus|taos|sa[vb]eiro|\bgol\b|vento|suran|tiguan|\bup!?\b|\bbora\b|\bfox\b/],
 ];
 
-function porModelo(modelo) {
+const DE = new Map(MODELOS);
+/** primero: marca que gana si el modelo la nombra (en ALRA "amarok 2008" es una Amarok, no un Peugeot 2008). */
+function porModelo(modelo, primero = null) {
   const m = limpio(modelo).replace(/_/g, ' ');
   if (!m) return null;
+  if (primero && DE.get(primero)?.test(m)) return primero;
   for (const [marca, re] of MODELOS) if (re.test(m)) return marca;
   return null;
 }
@@ -32,7 +36,7 @@ function real(lead, { perfil = {}, marcasVendedor = null } = {}) {
   if (perfil.marca?.forzada) return { marca: perfil.marca.forzada, como: 'forzada' };
   const declarada = limpio(lead.marca) || perfil.marca?.default || null;
   if (!perfil.deducirMarca) return { marca: declarada, como: 'declarada' };
-  const m = porModelo(lead.modelo);
+  const m = porModelo(lead.modelo, perfil.marcaPrimero);
   if (m) return { marca: m, como: 'modelo' };
   if (declarada && declarada !== perfil.deducirMarca) return { marca: declarada, como: 'declarada' };
   if (!marcasVendedor || !marcasVendedor.length || marcasVendedor.includes(perfil.deducirMarca)) return { marca: declarada, como: 'declarada' };

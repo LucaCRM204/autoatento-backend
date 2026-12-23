@@ -117,7 +117,7 @@ describe('pase de equipos', () => {
     assert.deepEqual(v.leads.por_marca.map((x) => x.k).sort(), ['baic', 'fiat', 'peugeot']);
     assert.deepEqual(v.no_pasan.marca.detalle, [{ vendedor: 'Ana', marca: 'vw', n: 1 }]);
     assert.equal(v.no_pasan.dudosos.n, 1);
-    assert.deepEqual(v.sin_vendedor_activo, { n: 1, pasan: false, como: 'no', sin_equipo: 0, reparto: [], detalle: [{ vendedor: 'Ido', n: 1 }] });
+    assert.deepEqual(v.sin_vendedor_activo, { n: 1, pasan: false, como: 'no', sin_equipo: 0, reparto: [], vendidos: 0, detalle: [{ vendedor: 'Ido', n: 1 }] });
     assert.equal(v.depende_de.pendiente, true);
     const w = await vista(pB);
     assert.deepEqual(w.leads.por_marca, [{ k: 'motos', n: 2 }]);
@@ -245,14 +245,21 @@ describe('pase de equipos', () => {
   it('leads de inactivos por turnos como rellamado, rol cambiado, usuarios bloqueados y estados por defecto', async () => {
     const mas = async (n) => { for (let i = 0; i < n; i++) await enV("INSERT INTO leads (nombre, marca, modelo, estado, fuente, notas, assigned_to, created_at) VALUES (?, 'fiat', 'Cronos', 'interesado', 'facebook', 'nota vieja', ?, '2026-11-05 10:00:00')", [`Inac ${Date.now()}${i}`, ids.ido]); };
     await mas(4);
+    // Venta de un vendedor inactivo, con su fecha en el historial; la de Beto no tiene historial
+    const { insertId: vi } = await enV("INSERT INTO leads (nombre, marca, modelo, estado, assigned_to, created_at) VALUES ('Venta de Ido', 'fiat', 'Toro', 'vendido', ?, '2026-11-05 10:00:00')", [ids.ido]);
+    await enV("INSERT INTO lead_history (lead_id, action, field_name, old_value, new_value, user_id, user_name, created_at) VALUES (?, 'cambio', 'Estado', 'negociacion', 'vendido', ?, 'Ido', '2026-11-09 15:00:00')", [vi, ids.ido]);
+    await enV("UPDATE leads SET last_status_change = '2026-11-08 12:00:00' WHERE nombre = 'Vendido'");
     const id = await cargar({ cabeza_id: ids.sup, nombre: 'turnos', destino_slug: N2.slug, usuarios: [ids.sup, ids.a, ids.b], opciones: { desde: '2020-01-01', inactivos: 'repartir', bloqueados: true, roles: { [ids.sup]: 2 } } });
     const v = await vista(id);
     assert.equal(v.usuarios.find((u) => u.id === ids.sup).rol_id, 2);
-    assert.ok(!v.leads.por_estado.some((x) => ['perdido', 'vendido', 'numero_invalido'].includes(x.k)));
-    assert.deepEqual(v.sin_vendedor_activo.reparto.map((x) => x.n).sort(), [2, 3]);
+    assert.ok(!v.leads.por_estado.some((x) => ['perdido', 'numero_invalido'].includes(x.k)));
+    assert.equal(v.leads.vendidos, 2); assert.equal(v.sin_vendedor_activo.vendidos, 1);
+    assert.deepEqual(v.sin_vendedor_activo.reparto.map((x) => x.n).sort(), [2, 3]); // el vendido no entra en la rueda
     let p = await correr(id, N2);
     assert.equal(p.estado, 'pasado', JSON.stringify(p.resultado));
     const deInac = () => E.enBase(N2, "SELECT l.id, l.estado, l.fuente, l.notas, u.name FROM leads l JOIN users u ON u.id = l.assigned_to WHERE l.nombre LIKE 'Inac%' OR l.nombre = 'De inactivo' ORDER BY l.id");
+    const ventas = await E.enBase(N2, "SELECT l.estado, u.email, l.vendido_por, DATE_FORMAT(l.vendido_at, '%Y-%m-%d') d FROM leads l JOIN users u ON u.id = l.assigned_to WHERE l.nombre IN ('Vendido', 'Venta de Ido') ORDER BY l.nombre");
+    assert.deepEqual(ventas.map((x) => Object.values(x)), [['vendido', 'Beto', 'Beto', '2026-11-08'], ['vendido', 'Sup.Uno', 'Ido', '2026-11-09']]);
     const antes = await deInac();
     assert.equal(antes.length, 5);
     assert.ok(antes.every((l) => l.estado === 'rellamado')); assert.ok(antes.slice(1).every((l) => l.fuente === 'facebook' && l.notas === 'nota vieja'));
@@ -266,6 +273,25 @@ describe('pase de equipos', () => {
     assert.equal(p.resultado.leads.creados, 1);
     assert.equal((await llamar('post', `/${id}/deshacer`).send({ confirmacion: N2.slug })).status, 200);
     assert.equal((await llamar('delete', `/${id}`)).status, 200);
+  });
+
+  it('un equipo se queda con lo suyo y los leads de sus inactivos van a los vendedores de los otros equipos', async () => {
+    const op = { desde: '2020-01-01', inactivos: 'repartir' };
+    const otro = await cargar({ cabeza_id: ids.ger, nombre: 'otros', destino_slug: N2.slug, usuarios: [ids.ger, ids.b, ids.c], opciones: op });
+    const solo = await cargar({ cabeza_id: ids.sup, nombre: 'solo Ana', destino_slug: N2.slug, usuarios: [ids.sup, ids.a], opciones: { ...op, repartir_en: 'crm' } });
+    const v = await vista(solo);
+    assert.deepEqual(v.sin_vendedor_activo.reparto.map((x) => x.vendedor).sort(), ['Beto', 'Caro']);
+    assert.equal((await correr(solo, N2)).estado, 'error'); // primero tienen que estar los que reciben
+    const r = await llamar('post', `/destino/${N2.slug}/ejecutar`).send({ confirmacion: N2.slug });
+    assert.ok(r.body.pases.indexOf(otro) < r.body.pases.indexOf(solo), JSON.stringify(r.body));
+    const p = await E.esperar(async () => { const x = await uno(solo); return ['pasado', 'error'].includes(x.estado) && x.pasado_at ? x : null; }, { cada: 100, ms: 20000 });
+    assert.equal(p?.estado, 'pasado', JSON.stringify(await uno(solo)));
+    const q = await E.enBase(N2, "SELECT u.email, l.estado, COUNT(*) n FROM leads l JOIN users u ON u.id = l.assigned_to WHERE l.nombre LIKE 'Inac%' OR l.nombre IN ('De inactivo', 'Venta de Ido') GROUP BY 1, 2 ORDER BY 1");
+    assert.deepEqual(q.map((x) => [x.email, x.estado, Number(x.n)]), [['Beto', 'rellamado', 3], ['caro', 'rellamado', 3], ['Sup.Uno', 'vendido', 1]]);
+    for (const id of [solo, otro, pB]) {
+      assert.equal((await llamar('post', `/${id}/deshacer`).send({ confirmacion: N2.slug, forzar: true })).status, 200);
+      if (id !== pB) assert.equal((await llamar('delete', `/${id}`)).status, 200);
+    }
   });
 
   it('Excel: baja con todos los equipos, se lee completo y marca lo que no entiende', async () => {

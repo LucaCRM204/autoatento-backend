@@ -21,6 +21,7 @@ const { emitTenant } = require('../tenancy/realtime');
 const { waBot, etapasTenant, crmTenant } = require('../tenancy/settings');
 const agentState = require('./state');
 const prueba = require('../services/prueba');
+const { esVendido, alCambiarEtapa } = require('../services/vendido');
 
 // Bot de WhatsApp del tenant (tenants.config.wa_bot_url / wa_bot_key, ver
 // tenancy/settings.waBot). Ver src/routes/agent.js del bot.
@@ -61,6 +62,7 @@ async function getLeadRow(id) {
 async function asegurarNoProtegido(lead, destino = null) {
   if (!lead) return;
   const prot = config.protegidos(await config.get());
+  if (esVendido(lead)) fail(`El lead #${lead.id} ya está vendido: el agente no lo toca`);
   if (prot.includes(lead.estado)) fail(`El lead #${lead.id} está en "${lead.estado}": es un estado protegido, el agente no lo toca`);
   if (destino && prot.includes(destino)) fail(`"${destino}" es un estado protegido: el agente no mueve leads ahí`);
 }
@@ -323,7 +325,7 @@ const TOOLS = [
       if (!lead) fail(`No existe el lead #${lead_id}`);
       if (lead.estado === estado) return { ok: true, sin_cambios: true };
       await asegurarNoProtegido(lead, estado);
-      await ctx.pool.execute('UPDATE leads SET estado = ?, last_status_change = NOW() WHERE id = ?', [estado, lead_id]);
+      await ctx.pool.execute(`UPDATE leads SET ${['estado = ?', 'last_status_change = NOW()', ...alCambiarEtapa(lead.estado, estado)].join(', ')} WHERE id = ?`, [estado, lead_id]);
       await logHistory(lead_id, 'Estado', lead.estado, estado);
       await ctx.pool.execute(
         'INSERT INTO notas_internas (lead_id, texto, usuario, user_id, timestamp) VALUES (?, ?, ?, ?, NOW())',

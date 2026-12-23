@@ -42,7 +42,7 @@ const MOTIVOS = {
 async function asignar(lead) {
   if (lead?.assigned_to) {
     const [[u]] = await pool.execute('SELECT id FROM users WHERE id = ? AND active = 1', [lead.assigned_to]);
-    if (u) return { id: u.id, nuevo: false };
+    if (u || require('./vendido').esVendido(lead)) return { id: lead.assigned_to, nuevo: false }; // un vendido no se reasigna solo
   }
   const { asignarVendedor } = require('../routes/webhooks');
   let id = await asignarVendedor(lead?.id || null, 'derivacion');

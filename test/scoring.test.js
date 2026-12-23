@@ -270,4 +270,29 @@ describe('scoring de ventas', () => {
       assert.ok(tools.ESTADOS.includes('contactado'));
     });
   });
+
+  it('vendido: guarda la fecha y quién vendió, y ni el agente ni el bot lo tocan', async () => {
+    const { insertId: id } = await E.enBase(A, "INSERT INTO leads (nombre, telefono, estado, assigned_to) VALUES ('Compró', '1133334444', 'negociacion', ?)", [A.ids.v1]);
+    const ver = async () => (await E.enBase(A, 'SELECT l.*, u.name AS de FROM leads l LEFT JOIN users u ON u.id = l.assigned_to WHERE l.id = ?', [id]))[0];
+    assert.equal((await ow('put', `/api/leads/${id}`).send({ estado: 'vendido' })).status, 200);
+    let l = await ver();
+    assert.equal(l.vendido_por, l.de); assert.ok(l.vendido_at);
+    // Pasarlo a otra persona no cambia quién vendió
+    const quien = l.vendido_por;
+    assert.equal((await ow('put', `/api/leads/${id}`).send({ vendedor: A.ids.v2 })).status, 200);
+    l = await ver(); assert.equal(Number(l.assigned_to), A.ids.v2); assert.equal(l.vendido_por, quien);
+    const { runWithTenant } = require('../tenancy/context');
+    const t = await require('../tenancy/registry').getBySlug(A.slug);
+    await E.enBase(A, 'UPDATE users SET active = 0 WHERE id = ?', [A.ids.v2]);
+    await runWithTenant(t, async () => {
+      const { esVendido } = require('../services/vendido');
+      assert.equal(esVendido({ estado: 'vendido' }), true); assert.equal(esVendido({ estado: 'nuevo' }), false);
+      const r = await require('../services/derivacion').derivarAHumano({ telefono: '1133334444', motivo: 'pedido_cliente' });
+      assert.equal(Number(r.lead.assigned_to), A.ids.v2); assert.equal(r.lead.estado, 'vendido'); // no se reasigna solo
+    });
+    await E.enBase(A, 'UPDATE users SET active = 1 WHERE id = ?', [A.ids.v2]);
+    // Si se cae la venta, los datos de la venta se limpian
+    assert.equal((await ow('put', `/api/leads/${id}`).send({ estado: 'perdido' })).status, 200);
+    l = await ver(); assert.equal(l.vendido_por, null); assert.equal(l.vendido_at, null);
+  });
 });

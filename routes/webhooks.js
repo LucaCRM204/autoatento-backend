@@ -41,6 +41,7 @@ const pool = require('../db');
 const intakeAuth = require('../middleware/intakeAuth');
 const dist = require('../services/distribucion.service');
 const acceso = require('../services/acceso');
+const { esVendido } = require('../services/vendido');
 const { requireModulo } = require('../tenancy/middleware');
 const { tenantConfig, resolverMarca, crmTenant } = require('../tenancy/settings');
 const { fuenteEntrada, completar } = require('../rubros');
@@ -625,6 +626,8 @@ router.post('/wa-mensaje', requireModulo('whatsapp_bot'), intakeAuth, async (req
       }
     }
     const estado = await waBot.estadoCharla(b.telefono, { reanudarHoras });
+    // A un cliente que ya compró lo atiende una persona
+    if (!estado.pausado && g.lead_id && esVendido((await pool.execute('SELECT estado FROM leads WHERE id = ?', [g.lead_id]))[0][0])) Object.assign(estado, { pausado: true, pausa_motivo: 'vendido' });
     if (estado.reanudado) console.log(`[wa-mensaje] ${req.tenant.slug}: el bot volvió a atender un chat pausado (pasaron ${cfgCasa.reanudar_horas} h sin respuesta)`);
     // Número de Alluma CRM: quién escribe (cliente con sus cuentas, prospecto o el dueño)
     const contacto = esCasa && direccion === 'in' && !g.duplicado
@@ -645,6 +648,7 @@ router.post('/wa-lead', requireModulo('whatsapp_bot'), intakeAuth, async (req, r
     const lead = await waBot.leadDe(b.telefono);
     if (!lead) return res.status(404).json({ ok: false, lead_id: null, error: 'Todavía no hay lead con ese teléfono' });
     const [[actual]] = await pool.execute('SELECT * FROM leads WHERE id = ?', [lead.id]);
+    if (esVendido(actual)) return res.json({ ok: true, lead_id: lead.id, cambios: [], vendido: true }); // el bot no toca un vendido
     const cambios = {};
     const etiquetas = (crmTenant(req.tenant).etiquetas || []).map((e) => e.key);
     if (b.etiqueta && etiquetas.includes(b.etiqueta) && b.etiqueta !== actual.etiqueta) cambios.etiqueta = b.etiqueta;

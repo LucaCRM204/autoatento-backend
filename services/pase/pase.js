@@ -17,7 +17,7 @@ const { limpio } = require('../marcasVendedor');
 const origen = require('./origen');
 const { real, trabaja } = require('./marcas');
 
-const { err, EN_TRABAJO } = origen;
+const { err, PASAN } = origen;
 const LOTE = 500;
 const SISTEMA = 'crm-anterior@sistema.local';
 const q = (s) => `\`${String(s).replace(/`/g, '``')}\``;
@@ -60,11 +60,13 @@ async function abrirDestino(t) {
 /**
  * inactivos: qué hacer con los leads de vendedores inactivos: 'no' | 'supervisor' | 'repartir' (por turnos entre
  *   los vendedores activos del mismo equipo, en estado rellamado; conservan fuente, notas e historial).
+ *   Los vendidos no se reparten: siguen vendidos, a cargo del supervisor, con el nombre de quien vendió.
+ * repartir_en: 'equipo' | 'crm' (entre los vendedores de los OTROS equipos de ese CRM viejo que pasan al mismo destino).
  * roles: { idUsuarioViejo: role_id } para quien cambia de rol en el CRM nuevo. bloqueados: nadie entra hasta desbloquearlos.
  */
 const opcionesDe = (p) => ({ desde: p.opciones?.desde || origen.haceMeses(), estados: Array.isArray(p.opciones?.estados) ? p.opciones.estados : null,
   dudosas: !!p.opciones?.dudosas, inactivos: ['supervisor', 'repartir'].includes(p.opciones?.inactivos) ? p.opciones.inactivos : 'no', repetidos: p.opciones?.repetidos === 'saltear' ? 'saltear' : 'pasar',
-  bloqueados: !!p.opciones?.bloqueados,
+  bloqueados: !!p.opciones?.bloqueados, repartir_en: p.opciones?.repartir_en === 'crm' ? 'crm' : 'equipo',
   roles: Object.fromEntries(Object.entries(p.opciones?.roles || {}).filter(([k, v]) => p.usuarios?.map(Number).includes(Number(k)) && Number(v) > 0).map(([k, v]) => [k, Number(v)])) });
 
 // ---------- lectura común (vista previa y ejecución) ----------
@@ -87,14 +89,29 @@ async function reunir(src, dst, perfil, p, t) {
   const sinLider = new Set(vendedores.map((u) => u.reportsTo).filter((j) => j && !ids.has(j) && porId.get(j) && !porId.get(j).active));
   const inactivos = todos.filter((u) => !u.active && !u.sistema && (ids.has(u.reportsTo) || (op.inactivos === 'repartir' && (sinLider.has(u.reportsTo) || sinLider.has(u.id)))));
   const idsInactivos = new Set(inactivos.map((u) => u.id));
-  const equipoDe = (v) => { const l = vendedores.filter((u) => u.reportsTo === v.reportsTo); return l.length ? l : vendedores.filter((u) => u.reportsTo === v.id); };
+  const delCrm = [];
+  if (op.inactivos === 'repartir' && op.repartir_en === 'crm') {
+    const otros = await lista('destino_slug = ? AND origen = ? AND id <> ?', [p.destino_slug, p.origen, p.id || 0]);
+    for (const o of otros) for (const id of o.usuarios.map(Number)) {
+      const u = porId.get(id);
+      if (u && u.active && !u.sistema && (opcionesDe(o).roles[id] || u.rol_id) === 5 && !ids.has(id) && !delCrm.includes(u)) delCrm.push(u);
+    }
+    delCrm.sort((a, b) => a.id - b.id);
+  }
+  /** A cargo de quién queda un vendido de un vendedor inactivo: su supervisor o, si no pasa, el que sigue para arriba. */
+  const aCargo = (v) => {
+    const vistos = new Set();
+    for (let j = porId.get(v.reportsTo); j && !vistos.has(j.id); j = porId.get(j.reportsTo)) { if (ids.has(j.id)) return j.id; vistos.add(j.id); }
+    return null; // el jefe del equipo en el CRM nuevo
+  };
+  const equipoDe = (v) => { if (op.repartir_en === 'crm') return delCrm; const l = vendedores.filter((u) => u.reportsTo === v.reportsTo); return l.length ? l : vendedores.filter((u) => u.reportsTo === v.id); };
   const mapaLeads = await mapaDe(dst, p.origen, 'leads');
   const deEste = [...mapaLeads].filter(([, m]) => m.pase_id === p.id).map(([id]) => Number(id));
 
   const duenos = [...ids, ...inactivos.map((u) => u.id)];
   const leads = [];
   if (duenos.length) {
-    const estados = op.estados || EN_TRABAJO;
+    const estados = op.estados || PASAN;
     const cond = estados.length ? `(estado IN (?)${estados.includes('nuevo') ? ' OR estado IS NULL' : ''})` : '1 = 0';
     const [r] = await src.query(`SELECT * FROM leads WHERE assigned_to IN (?) AND created_at >= ? AND ${cond} ORDER BY id`,
       estados.length ? [duenos, op.desde, estados] : [duenos, op.desde]);
@@ -124,10 +141,21 @@ async function reunir(src, dst, perfil, p, t) {
     const eq = equipoDe(v);
     const ya = dueno.get(String(id));
     if (!eq.length || eq.some((u) => u.id === ya)) return ya || null;
-    const k = eq[0].reportsTo; const n = turnos.get(k) || 0;
+    const k = op.repartir_en === 'crm' ? 'crm' : eq[0].reportsTo; const n = turnos.get(k) || 0;
     turnos.set(k, n + 1);
     return eq[n % eq.length].id;
   };
+
+  // Fecha de la venta: la del scoring; si no, cuándo pasó a vendido según el historial; si no, el último cambio de estado
+  const ventas = new Map();
+  for (const g of trozos(leads.filter((l) => l.estado === 'vendido').map((l) => Number(l.id)))) {
+    const [h] = await src.query("SELECT lead_id, MAX(created_at) f FROM lead_history WHERE lead_id IN (?) AND field_name = 'Estado' AND new_value = 'vendido' GROUP BY lead_id", [g]);
+    for (const x of h) ventas.set(Number(x.lead_id), String(x.f).slice(0, 19));
+    if (await origen.hayTabla(src, 'ventas_scoring')) {
+      const [s] = await src.query('SELECT lead_id, MAX(fecha_venta) f FROM ventas_scoring WHERE lead_id IN (?) AND fecha_venta IS NOT NULL GROUP BY lead_id', [g]);
+      for (const x of s) ventas.set(Number(x.lead_id), `${String(x.f).slice(0, 10)} 12:00:00`); // al mediodía: el mismo día en cualquier huso
+    }
+  }
 
   const r = { pasan: [], noTrabaja: [], dudosos: [], deInactivos: [], repetidos: [], sinEquipo: [] };
   for (const l of leads) {
@@ -135,16 +163,19 @@ async function reunir(src, dst, perfil, p, t) {
     const inactivo = !ids.has(v.id);
     const m = real(l, { perfil, marcasVendedor: v.marcas });
     const x = { ...l, id: Number(l.id), vendedor: v, marcaReal: m.marca, como: m.como, asignar: inactivo ? v.reportsTo : v.id };
+    const vendido = l.estado === 'vendido';
+    if (vendido) { x.vendido_at = ventas.get(x.id) || l.last_status_change || l.updated_at || l.created_at; x.vendido_por = nombreDe(p, v); }
     const ya = mapaLeads.has(String(x.id));
     if (!ya) {
       if (m.como === 'dudosa' && !op.dudosas) { r.dudosos.push(x); continue; }
       if (m.como !== 'dudosa' && !trabaja(t.config, m.marca)) { r.noTrabaja.push(x); continue; }
       if (inactivo) { r.deInactivos.push(x); if (op.inactivos === 'no') continue; }
-      if (inactivo && op.inactivos === 'repartir' && !equipoDe(v).length) { r.sinEquipo.push(x); continue; }
+      if (inactivo && !vendido && op.inactivos === 'repartir' && !equipoDe(v).length) { r.sinEquipo.push(x); continue; }
       const k = tel10(l.telefono);
       if (k && telsDestino.has(k)) { r.repetidos.push(x); if (op.repetidos === 'saltear') continue; }
     }
-    if (inactivo && op.inactivos === 'repartir') { x.asignar = turno(v, x.id); x.estado = 'rellamado'; if (!x.asignar) { r.sinEquipo.push(x); continue; } }
+    if (inactivo && vendido) x.asignar = aCargo(v);
+    else if (inactivo && op.inactivos === 'repartir') { x.asignar = turno(v, x.id); x.estado = 'rellamado'; if (!x.asignar) { r.sinEquipo.push(x); continue; } }
     if (m.como === 'dudosa') x.marcaReal = null;
     r.pasan.push(x);
   }
@@ -214,13 +245,14 @@ async function analizar(p, { guardar = true } = {}) {
       return {
         usuarios, depende_de: { nombre: jefe.nombre, pendiente: !!jefe.falta, pase_id: jefe.pase_id || null },
         leads: {
-          total: d.pasan.length, nuevos: d.pasan.length - yaPasados, ya_pasados: yaPasados,
+          total: d.pasan.length, vendidos: d.pasan.filter((l) => l.estado === 'vendido').length, nuevos: d.pasan.length - yaPasados, ya_pasados: yaPasados,
           por_estado: agrupar(d.pasan, (l) => l.estado || 'nuevo'), por_marca: agrupar(d.pasan, (l) => l.marcaReal || 'sin marca'),
           marca_deducida: d.pasan.filter((l) => ['modelo', 'vendedor'].includes(l.como) && limpio(l.marca) !== l.marcaReal).length,
         },
         no_pasan: { marca: { n: d.noTrabaja.length, detalle: porVendedorMarca(d.noTrabaja) }, dudosos: { n: d.dudosos.length, detalle: porVendedorMarca(d.dudosos) } },
         sin_vendedor_activo: { n: d.deInactivos.length, pasan: d.op.inactivos !== 'no', como: d.op.inactivos, sin_equipo: d.sinEquipo.length,
-          reparto: d.op.inactivos === 'repartir' ? agrupar(d.pasan.filter((l) => !d.ids.has(l.vendedor.id)), (l) => nombreDe(p, d.porId.get(l.asignar))).map((x) => ({ vendedor: x.k, n: x.n })) : [], detalle: agrupar(d.deInactivos, (l) => l.vendedor.name).map((x) => ({ vendedor: x.k, n: x.n })) },
+          reparto: d.op.inactivos === 'repartir' ? agrupar(d.pasan.filter((l) => !d.ids.has(l.vendedor.id) && l.estado !== 'vendido'), (l) => nombreDe(p, d.porId.get(l.asignar))).map((x) => ({ vendedor: x.k, n: x.n })) : [], vendidos: d.pasan.filter((l) => !d.ids.has(l.vendedor.id) && l.estado === 'vendido').length,
+          detalle: agrupar(d.deInactivos, (l) => l.vendedor.name).map((x) => ({ vendedor: x.k, n: x.n })) },
         telefonos_repetidos: { n: d.repetidos.length, pasan: d.op.repetidos === 'pasar' },
         opciones: d.op, problemas: [...new Set(problemas)], avisos: [...new Set(avisos)],
       };
@@ -314,6 +346,10 @@ async function copiar(src, dst, perfil, p, t) {
     }
   }
   const nuevoId = (id) => (id == null ? null : mapaU.get(String(id))?.destino_id ?? null);
+  // Quien no pasó desde este CRM pero ya está en el nuevo con el mismo usuario de ingreso (ej. scoring que vino de otro CRM)
+  const [todosD] = await dst.query("SELECT id, email FROM users WHERE role_id <> 1 AND email NOT LIKE '%@sistema.local'");
+  const porIngreso = new Map(todosD.map((u) => [String(u.email).toLowerCase(), Number(u.id)]));
+  const autor = (id) => nuevoId(id) ?? (id == null ? null : porIngreso.get(String(d.porId.get(Number(id))?.email || '').toLowerCase()) ?? null);
   let sistemaId = null;
   const sistema = async () => {
     if (sistemaId) return sistemaId;
@@ -329,8 +365,10 @@ async function copiar(src, dst, perfil, p, t) {
   const datosLead = (l) => {
     const { id, vendedor, marcaReal, como, asignar, created_by, estado, ...f } = l; // eslint-disable-line no-unused-vars
     return { ...f, marca: marcaReal, estado: !conScoring && ['rechazado_supervisor', 'rechazado_scoring'].includes(estado) ? 'perdido' : estado || 'nuevo',
-      nombre: f.nombre ?? '', assigned_to: nuevoId(asignar), created_by: nuevoId(created_by), current_offer_to: null, pending_acceptance: 0, acceptance_expires_at: null, acceptance_attempts: null };
+      nombre: f.nombre ?? '', assigned_to: nuevoId(asignar) ?? (estado === 'vendido' ? jefe.id : null), created_by: nuevoId(created_by), current_offer_to: null, pending_acceptance: 0, acceptance_expires_at: null, acceptance_attempts: null };
   };
+  const sinDueno = d.pasan.filter((l) => l.asignar && !nuevoId(l.asignar));
+  if (sinDueno.length) throw err(`Primero hay que pasar a ${nombreDe(p, d.porId.get(sinDueno[0].asignar))}: recibe leads de este equipo`, 409);
   const crear = []; const revisar = [];
   for (const l of d.pasan) (d.mapaLeads.has(String(l.id)) ? revisar : crear).push(l);
   const filas = crear.map((l) => { const datos = datosLead(l); return { id: l.id, datos, huella: huella(datos) }; });
@@ -355,7 +393,7 @@ async function copiar(src, dst, perfil, p, t) {
       if (!datos.marca) datos.marca = a.marca;
       const h = huella(datos);
       if (h === m.huella) { res.leads.sin_cambios++; continue; }
-      const cs = [...HUELLA, 'last_status_change', 'updated_at'].filter((c) => colsLead.includes(c) && datos[c] !== undefined);
+      const cs = [...HUELLA, 'last_status_change', 'updated_at', 'vendido_at', 'vendido_por'].filter((c) => colsLead.includes(c) && datos[c] !== undefined);
       await dst.query(`UPDATE leads SET ${cs.map((c) => `${q(c)} = ?`).join(', ')} WHERE id = ?`, [...cs.map((c) => datos[c]), m.destino_id]);
       await dst.query("UPDATE pase_mapa SET huella = ? WHERE origen = ? AND tabla = 'leads' AND origen_id = ?", [h, p.origen, String(l.id)]);
       res.leads.actualizados++;
@@ -367,11 +405,17 @@ async function copiar(src, dst, perfil, p, t) {
   const porLead = new Map(leadsVivos.map((l) => [l.id, l]));
   const esperado = {};
   const traer = async (h, padres, colPadre, destinoDe) => {
-    if (!await origen.hayTabla(src, h.tabla) || !await origen.hayTabla(dst, h.tabla)) return [];
+    const alias = perfil.tablas?.[h.tabla] || {};
+    const deTabla = alias.de === undefined ? h.tabla : alias.de;
+    if (!deTabla || !await origen.hayTabla(src, deTabla) || !await origen.hayTabla(dst, h.tabla)) return [];
     const ya = await mapaDe(dst, p.origen, h.tabla);
     const todas = [];
     for (const g of trozos(padres)) {
-      const [r] = await src.query(`SELECT * FROM ${q(h.tabla)} WHERE ${q(colPadre)} IN (?) ORDER BY id`, [g]);
+      const [r] = await src.query(`SELECT * FROM ${q(deTabla)} WHERE ${q(colPadre)} IN (?) ORDER BY id`, [g]);
+      for (const x of r) {
+        for (const [aca, alla] of Object.entries(alias.columnas || {})) x[aca] = x[alla];
+        for (const [c, m] of Object.entries(alias.valores || {})) x[c] = m[x[c]] || x[c];
+      }
       todas.push(...r);
     }
     esperado[h.tabla] = todas.map((r) => String(r.id));
@@ -383,7 +427,9 @@ async function copiar(src, dst, perfil, p, t) {
       f[colPadre] = destinoDe(r);
       for (const [c, si] of Object.entries(h.usuario || {})) {
         if (r[c] === undefined) continue;
-        f[c] = nuevoId(r[c]) ?? (r[c] == null && si === null ? null : si === 'sistema' ? await sistema() : si === 'asignado' && lead ? nuevoId(lead.asignar) : null);
+        f[c] = autor(r[c]) ?? (r[c] == null && si === null ? null : si === 'sistema' ? await sistema() : si === 'asignado' && lead ? nuevoId(lead.asignar) ?? jefe.id : null);
+        // Si quien lo escribió no está en el CRM nuevo, su nombre queda en el texto
+        if (h.firmar && r[c] != null && !autor(r[c]) && si === 'sistema' && d.porId.get(Number(r[c]))) f[h.firmar] = `${d.porId.get(Number(r[c])).name}: ${f[h.firmar] ?? ''}`;
       }
       if (h.ajuste) h.ajuste(f, r);
       nuevas.push({ id, datos: f });
@@ -406,8 +452,8 @@ async function copiar(src, dst, perfil, p, t) {
   if (ventas.length) {
     const mv = await mapaDe(dst, p.origen, 'ventas_scoring');
     const idsV = ventas.map((v) => v.id);
-    await traer({ tabla: 'scoring_notas', usuario: { user_id: 'sistema' } }, idsV, 'venta_id', (x) => mv.get(String(x.venta_id)).destino_id);
-    await traer({ tabla: 'scoring_mensajes', usuario: { remitente_id: 'sistema', destinatario_id: null } }, idsV, 'venta_id', (x) => mv.get(String(x.venta_id)).destino_id);
+    await traer({ tabla: 'scoring_notas', firmar: 'mensaje', usuario: { user_id: 'sistema' } }, idsV, 'venta_id', (x) => mv.get(String(x.venta_id)).destino_id);
+    await traer({ tabla: 'scoring_mensajes', firmar: 'mensaje', usuario: { remitente_id: 'sistema', destinatario_id: null } }, idsV, 'venta_id', (x) => mv.get(String(x.venta_id)).destino_id);
   }
   // Un recordatorio cumplido en el CRM viejo después del primer pase queda cumplido acá
   const repetidosRec = await mapaDe(dst, p.origen, 'recordatorios');
@@ -523,19 +569,20 @@ async function copiar(src, dst, perfil, p, t) {
     for (const l of g) {
       const a = porD.get(mapaL.get(String(l.id))); const b = datosLead(l);
       if (!b.marca) b.marca = a?.marca ?? null;
-      if (a && huella(a) === huella(b) && ['created_at', 'last_status_change', 'assigned_at', 'fecha'].every((c) => b[c] === undefined || String(a[c]) === String(b[c]))) iguales++;
+      if (a && huella(a) === huella(b) && ['created_at', 'last_status_change', 'assigned_at', 'fecha', 'vendido_at', 'vendido_por'].every((c) => b[c] === undefined || String(a[c]) === String(b[c]))) iguales++;
     }
   }
   comparar('Leads iguales campo por campo', sinTocar.length, iguales);
   for (const [tabla, col] of [['notas_internas', 'timestamp'], ['lead_history', 'created_at'], ['recordatorios', 'created_at'], ['wa_messages', 'created_at']]) {
     if (!esperado[tabla]?.length) continue;
-    const suma = async (c, ids) => { let n = 0; for (const g of trozos(ids, 1000)) n += Number((await c.query(`SELECT COALESCE(SUM(UNIX_TIMESTAMP(${q(col)})), 0) n FROM ${q(tabla)} WHERE id IN (?)`, [g]))[0][0].n); return n; };
+    const alias = perfil.tablas?.[tabla];
+    const suma = async (c, ids, t = tabla, k = col) => { let n = 0; for (const g of trozos(ids, 1000)) n += Number((await c.query(`SELECT COALESCE(SUM(UNIX_TIMESTAMP(${q(k)})), 0) n FROM ${q(t)} WHERE id IN (?)`, [g]))[0][0].n); return n; };
     const m = await mapaDe(dst, p.origen, tabla);
     // Se suman las fechas de los dos lados: si alguna cambió en el pase, no da igual
-    comparar(`Fechas de ${NOMBRES[tabla].toLowerCase()}`, await suma(src, esperado[tabla]), await suma(dst, esperado[tabla].map((id) => m.get(id)?.destino_id).filter(Boolean)));
+    comparar(`Fechas de ${NOMBRES[tabla].toLowerCase()}`, await suma(src, esperado[tabla], alias?.de || tabla, alias?.columnas?.[col] || col), await suma(dst, esperado[tabla].map((id) => m.get(id)?.destino_id).filter(Boolean)));
   }
   const porV = await ver('assigned_to');
-  for (const x of agrupar(sinTocar, (l) => l.asignar)) comparar(`Leads de ${nombreDe(p, d.porId.get(x.k))}`, x.n, porV.get(String(nuevoId(x.k))) || 0);
+  for (const x of agrupar(sinTocar.filter((l) => l.asignar), (l) => l.asignar)) comparar(`Leads de ${nombreDe(p, d.porId.get(x.k))}`, x.n, porV.get(String(nuevoId(x.k))) || 0);
   const porE = await ver('estado');
   for (const x of agrupar(sinTocar, (l) => datosLead(l).estado)) comparar(`Leads en ${x.k}`, x.n, porE.get(x.k) || 0);
   res.totales = totales;
@@ -647,6 +694,8 @@ function ordenar(pases) {
   const ir = (p) => {
     if (visto.has(p.id)) return;
     visto.add(p.id);
+    // Reparte entre los vendedores de los demás equipos: ya tienen que estar
+    if (p.opciones?.repartir_en === 'crm') pases.filter((x) => x.origen === p.origen && x.opciones?.repartir_en !== 'crm').forEach(ir);
     if (p.depende_de?.tipo === 'origen') { const j = trae(p.depende_de.origen || p.origen, p.depende_de.id); if (j) ir(j); }
     out.push(p);
   };
