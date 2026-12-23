@@ -93,6 +93,11 @@ async function estadoBot() {
     const [rows] = await db.query('SELECT id AS user_id, supervisor_name, phone, status, bot_enabled, updated_at FROM wa_sessions ORDER BY id');
     out.sesiones = rows;
   }
+  // Los bots de Fiat y Peugeot anotan sus números en wa_instances
+  if (await tablaExiste('wa_instances')) {
+    const [rows] = await db.query('SELECT supervisor_id AS user_id, supervisor_name, phone, status, 1 AS bot_enabled, updated_at FROM wa_instances ORDER BY supervisor_id');
+    out.sesiones = [...out.sesiones, ...rows];
+  }
   if (url) {
     try {
       const r = await axios.get(url, { timeout: 3000, validateStatus: () => true });

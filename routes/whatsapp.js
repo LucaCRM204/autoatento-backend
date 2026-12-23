@@ -189,7 +189,7 @@ async function enviarPorBot(req, res, extra) {
 
   const { phone, session } = await charlaDelLead(lead);
   // Si ya chatearon, se responde desde el mismo número; si no, desde el del vendedor asignado
-  const userId = session ? parseInt(String(session).replace('user_', ''), 10) : lead.assigned_to;
+  const userId = wa.usuarioDeSesion(session) || lead.assigned_to;
   if (!userId) return res.status(409).json({ ok: false, error: 'El lead no tiene vendedor asignado' });
 
   try {
@@ -263,7 +263,7 @@ router.post('/leads/:leadId/send-audio', authenticateToken, requirePermiso('what
   const bot = waBot();
   if (bot.tipo !== 'propio' || !bot.url) return res.status(409).json({ ok: false, error: 'Este número de WhatsApp no permite mandar audios desde el CRM' });
   const { phone, session } = await charlaDelLead(lead);
-  const sessionId = session || (lead.assigned_to ? `user_${lead.assigned_to}` : '');
+  const sessionId = (wa.usuarioDeSesion(session) && session) || (lead.assigned_to ? `user_${lead.assigned_to}` : '');
   if (!sessionId) return res.status(409).json({ ok: false, error: 'El lead no tiene vendedor asignado' });
   try {
     const qs = new URLSearchParams({ phone: phone || telefonoWhatsApp(lead.telefono), sessionId });

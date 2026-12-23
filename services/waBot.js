@@ -78,10 +78,18 @@ function baseApi(req) {
 
 /** 'wa-media:<token>' -> link absoluto (el token es el permiso: 160 bits al azar). */
 function linkMedia(req, mediaUrl, slug = currentTenant()?.slug) {
+  // Los bots propios guardan sus archivos ellos y anotan la ruta (/media/...)
+  if (/^\/media\/[\w.-]+$/.test(String(mediaUrl || ''))) {
+    const b = waBot();
+    return b.tipo === 'propio' && b.url ? `${b.url}${mediaUrl}` : mediaUrl;
+  }
   const m = /^wa-media:([a-f0-9]{40})$/.exec(String(mediaUrl || ''));
   if (!m) return mediaUrl;
   return `${baseApi(req)}/t/${slug}/whatsapp/media/${m[1]}`;
 }
+
+/** Id del usuario dueño del número a partir de la sesión del bot (user_22, sup_507, ger_21); null si es de otro CRM. */
+const usuarioDeSesion = (s) => Number(/^(?:user|sup|ger)_(\d+)$/.exec(String(s || ''))?.[1]) || null;
 
 const conLinks = (req, mensajes) => mensajes.map((m) => (m.media_url ? { ...m, media_url: linkMedia(req, m.media_url) } : m));
 
@@ -223,7 +231,7 @@ async function marcarBaja(telefono) {
 }
 
 module.exports = {
-  SESION, usaBotPymeatenta, llamarBot, estadoConexion, guardarMedia, linkMedia, conLinks, baseApi,
+  SESION, usaBotPymeatenta, llamarBot, estadoConexion, guardarMedia, linkMedia, conLinks, usuarioDeSesion, baseApi,
   leadDe, conversacion, asegurarConversacion, pausar, pausarPorClave, guardarMensaje, historial, estadoCharla, escribioAlguna, marcarBaja,
   reanudarSiCorresponde, datosDe,
 };

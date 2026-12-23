@@ -405,11 +405,11 @@ TOOLS.push({
     const tel = digits(lead.telefono).slice(-10);
     const [ult] = await ctx.pool.execute(
       `SELECT phone, session_id FROM wa_messages
-        WHERE (lead_id = ? OR phone LIKE ?) AND session_id LIKE 'user\\_%'
+        WHERE (lead_id = ? OR phone LIKE ?) AND session_id REGEXP '^(user|sup|ger)_[0-9]+$'
         ORDER BY id DESC LIMIT 1`, [lead_id, `%${tel}`]);
     if (!ult.length) fail('El lead no tiene charla de WhatsApp: no se le escribe en frío');
     const { phone, session_id } = ult[0];
-    const userId = parseInt(String(session_id).replace('user_', ''), 10);
+    const userId = require('../services/waBot').usuarioDeSesion(session_id);
 
     const [rec] = await ctx.pool.execute(
       `SELECT COUNT(*) AS n FROM wa_messages WHERE phone = ? AND sent_by = 'agente' AND created_at > NOW() - INTERVAL 48 HOUR`, [phone]);
