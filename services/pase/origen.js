@@ -10,6 +10,9 @@ const { PERFILES } = require('../../scripts/lib/perfiles-crm');
 const err = (m, status = 400) => Object.assign(new Error(m), { status });
 /** Estados que no son "en trabajo" (por defecto no pasan). */
 const CERRADOS = ['perdido', 'numero_invalido', 'vendido', 'rechazado_supervisor', 'rechazado_scoring'];
+/** Los únicos estados que pasan por defecto (pedido del 2026-12-23), de los últimos MESES meses. */
+const EN_TRABAJO = ['nuevo', 'contactado', 'interesado', 'negociacion'];
+const MESES = 2;
 const LIDERES = [3, 4];
 
 async function conectar(url, { soloLectura = false } = {}) {
@@ -89,8 +92,8 @@ async function usuarios(c, p) {
   }));
 }
 
-/** Fecha por defecto: hace 3 meses (YYYY-MM-DD). */
-function haceMeses(n = 3, hoy = new Date()) {
+/** Fecha por defecto: hace 2 meses (YYYY-MM-DD). */
+function haceMeses(n = MESES, hoy = new Date()) {
   const d = new Date(Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth() - n, 1));
   const ultimo = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
   d.setUTCDate(Math.min(hoy.getUTCDate(), ultimo));
@@ -114,7 +117,7 @@ async function equipos(c, p, { desde = haceMeses() } = {}) {
     if (!cuenta.has(id)) cuenta.set(id, { trabajo: 0, vendidos: 0, marcas: {} });
     const x = cuenta.get(id); const n = Number(r.n);
     if (r.e === 'vendido') x.vendidos += n;
-    if (CERRADOS.includes(r.e)) continue;
+    if (!EN_TRABAJO.includes(r.e || 'nuevo')) continue;
     x.trabajo += n;
     const m = real(r, { perfil: p, marcasVendedor: por.get(id)?.marcas });
     const k = m.como === 'dudosa' ? 'sin definir' : m.marca || 'sin definir';
@@ -162,4 +165,4 @@ async function equipos(c, p, { desde = haceMeses() } = {}) {
   }).sort((a, b) => String(a.gerente).localeCompare(b.gerente) || (a.supervisor ? 1 : 0) - (b.supervisor ? 1 : 0) || a.nombre.localeCompare(b.nombre));
 }
 
-module.exports = { conectar, perfil, guardar, listar, leer, usuarios, equipos, haceMeses, hayTabla, CERRADOS, err };
+module.exports = { conectar, perfil, guardar, listar, leer, usuarios, equipos, haceMeses, hayTabla, CERRADOS, EN_TRABAJO, MESES, err };

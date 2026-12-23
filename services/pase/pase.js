@@ -17,7 +17,7 @@ const { limpio } = require('../marcasVendedor');
 const origen = require('./origen');
 const { real, trabaja } = require('./marcas');
 
-const { err, CERRADOS } = origen;
+const { err, EN_TRABAJO } = origen;
 const LOTE = 500;
 const SISTEMA = 'crm-anterior@sistema.local';
 const q = (s) => `\`${String(s).replace(/`/g, '``')}\``;
@@ -57,8 +57,15 @@ async function abrirDestino(t) {
   return c;
 }
 
+/**
+ * inactivos: qué hacer con los leads de vendedores inactivos: 'no' | 'supervisor' | 'repartir' (por turnos entre
+ *   los vendedores activos del mismo equipo, en estado rellamado; conservan fuente, notas e historial).
+ * roles: { idUsuarioViejo: role_id } para quien cambia de rol en el CRM nuevo. bloqueados: nadie entra hasta desbloquearlos.
+ */
 const opcionesDe = (p) => ({ desde: p.opciones?.desde || origen.haceMeses(), estados: Array.isArray(p.opciones?.estados) ? p.opciones.estados : null,
-  dudosas: !!p.opciones?.dudosas, inactivos: p.opciones?.inactivos === 'supervisor' ? 'supervisor' : 'no', repetidos: p.opciones?.repetidos === 'saltear' ? 'saltear' : 'pasar' });
+  dudosas: !!p.opciones?.dudosas, inactivos: ['supervisor', 'repartir'].includes(p.opciones?.inactivos) ? p.opciones.inactivos : 'no', repetidos: p.opciones?.repetidos === 'saltear' ? 'saltear' : 'pasar',
+  bloqueados: !!p.opciones?.bloqueados,
+  roles: Object.fromEntries(Object.entries(p.opciones?.roles || {}).filter(([k, v]) => p.usuarios?.map(Number).includes(Number(k)) && Number(v) > 0).map(([k, v]) => [k, Number(v)])) });
 
 // ---------- lectura común (vista previa y ejecución) ----------
 async function mapaDe(dst, org, tabla) {
@@ -72,26 +79,32 @@ async function reunir(src, dst, perfil, p, t) {
   const todos = await origen.usuarios(src, perfil);
   const porId = new Map(todos.map((u) => [u.id, u]));
   const elegidos = p.usuarios.map((id) => porId.get(Number(id))).filter(Boolean);
-  const pasan = elegidos.filter((u) => u.active && !u.sistema);
+  const pasan = elegidos.filter((u) => u.active && !u.sistema).map((u) => (op.roles[u.id] ? { ...u, rol_id: op.roles[u.id] } : u));
   const ids = new Set(pasan.map((u) => u.id));
   // Vendedores inactivos de los equipos que pasan: sus leads no tienen vendedor activo
-  const inactivos = todos.filter((u) => !u.active && !u.sistema && ids.has(u.reportsTo));
+  // (también los de un equipo cuyo supervisor está inactivo, si acá pasan los vendedores que le quedan)
+  const vendedores = pasan.filter((u) => u.rol_id === 5);
+  const sinLider = new Set(vendedores.map((u) => u.reportsTo).filter((j) => j && !ids.has(j) && porId.get(j) && !porId.get(j).active));
+  const inactivos = todos.filter((u) => !u.active && !u.sistema && (ids.has(u.reportsTo) || (op.inactivos === 'repartir' && (sinLider.has(u.reportsTo) || sinLider.has(u.id)))));
+  const idsInactivos = new Set(inactivos.map((u) => u.id));
+  const equipoDe = (v) => { const l = vendedores.filter((u) => u.reportsTo === v.reportsTo); return l.length ? l : vendedores.filter((u) => u.reportsTo === v.id); };
   const mapaLeads = await mapaDe(dst, p.origen, 'leads');
   const deEste = [...mapaLeads].filter(([, m]) => m.pase_id === p.id).map(([id]) => Number(id));
 
   const duenos = [...ids, ...inactivos.map((u) => u.id)];
   const leads = [];
   if (duenos.length) {
-    const cond = op.estados ? (op.estados.length ? 'estado IN (?)' : '1 = 0') : '(estado IS NULL OR estado NOT IN (?))';
+    const estados = op.estados || EN_TRABAJO;
+    const cond = estados.length ? `(estado IN (?)${estados.includes('nuevo') ? ' OR estado IS NULL' : ''})` : '1 = 0';
     const [r] = await src.query(`SELECT * FROM leads WHERE assigned_to IN (?) AND created_at >= ? AND ${cond} ORDER BY id`,
-      op.estados && !op.estados.length ? [duenos, op.desde] : [duenos, op.desde, op.estados || CERRADOS]);
+      estados.length ? [duenos, op.desde, estados] : [duenos, op.desde]);
     leads.push(...r);
   }
   // Los que ya pasó este pase siguen contando aunque hayan cambiado de estado en el CRM viejo
   const vistos = new Set(leads.map((l) => Number(l.id)));
   for (const l of trozos(deEste.filter((id) => !vistos.has(id)))) {
     const [r] = await src.query('SELECT * FROM leads WHERE id IN (?)', [l]);
-    leads.push(...r.filter((x) => ids.has(Number(x.assigned_to)) || (op.inactivos === 'supervisor' && porId.get(Number(x.assigned_to)) && ids.has(porId.get(Number(x.assigned_to)).reportsTo))));
+    leads.push(...r.filter((x) => ids.has(Number(x.assigned_to)) || (op.inactivos !== 'no' && idsInactivos.has(Number(x.assigned_to)))));
   }
 
   const [telsD] = await dst.query('SELECT id, nombre, telefono FROM leads WHERE telefono IS NOT NULL');
@@ -99,7 +112,24 @@ async function reunir(src, dst, perfil, p, t) {
   const telsDestino = new Map();
   for (const x of telsD) { const k = tel10(x.telefono); if (k && !propios.has(Number(x.id))) telsDestino.set(k, x); }
 
-  const r = { pasan: [], noTrabaja: [], dudosos: [], deInactivos: [], repetidos: [] };
+  // Reparto por turnos: el que ya pasó se queda con el vendedor que le tocó
+  const dueno = new Map();
+  if (op.inactivos === 'repartir' && mapaLeads.size) {
+    const viejoDe = new Map([...await mapaDe(dst, p.origen, 'users')].map(([k, m]) => [m.destino_id, Number(k)]));
+    const [a] = await dst.query("SELECT m.origen_id o, l.assigned_to a FROM pase_mapa m JOIN leads l ON l.id = m.destino_id WHERE m.origen = ? AND m.tabla = 'leads'", [p.origen]);
+    for (const x of a) dueno.set(String(x.o), viejoDe.get(Number(x.a)));
+  }
+  const turnos = new Map();
+  const turno = (v, id) => {
+    const eq = equipoDe(v);
+    const ya = dueno.get(String(id));
+    if (!eq.length || eq.some((u) => u.id === ya)) return ya || null;
+    const k = eq[0].reportsTo; const n = turnos.get(k) || 0;
+    turnos.set(k, n + 1);
+    return eq[n % eq.length].id;
+  };
+
+  const r = { pasan: [], noTrabaja: [], dudosos: [], deInactivos: [], repetidos: [], sinEquipo: [] };
   for (const l of leads) {
     const v = porId.get(Number(l.assigned_to));
     const inactivo = !ids.has(v.id);
@@ -109,10 +139,12 @@ async function reunir(src, dst, perfil, p, t) {
     if (!ya) {
       if (m.como === 'dudosa' && !op.dudosas) { r.dudosos.push(x); continue; }
       if (m.como !== 'dudosa' && !trabaja(t.config, m.marca)) { r.noTrabaja.push(x); continue; }
-      if (inactivo) { r.deInactivos.push(x); if (op.inactivos !== 'supervisor') continue; }
+      if (inactivo) { r.deInactivos.push(x); if (op.inactivos === 'no') continue; }
+      if (inactivo && op.inactivos === 'repartir' && !equipoDe(v).length) { r.sinEquipo.push(x); continue; }
       const k = tel10(l.telefono);
       if (k && telsDestino.has(k)) { r.repetidos.push(x); if (op.repetidos === 'saltear') continue; }
     }
+    if (inactivo && op.inactivos === 'repartir') { x.asignar = turno(v, x.id); x.estado = 'rellamado'; if (!x.asignar) { r.sinEquipo.push(x); continue; } }
     if (m.como === 'dudosa') x.marcaReal = null;
     r.pasan.push(x);
   }
@@ -187,7 +219,8 @@ async function analizar(p, { guardar = true } = {}) {
           marca_deducida: d.pasan.filter((l) => ['modelo', 'vendedor'].includes(l.como) && limpio(l.marca) !== l.marcaReal).length,
         },
         no_pasan: { marca: { n: d.noTrabaja.length, detalle: porVendedorMarca(d.noTrabaja) }, dudosos: { n: d.dudosos.length, detalle: porVendedorMarca(d.dudosos) } },
-        sin_vendedor_activo: { n: d.deInactivos.length, pasan: d.op.inactivos === 'supervisor', detalle: agrupar(d.deInactivos, (l) => l.vendedor.name).map((x) => ({ vendedor: x.k, n: x.n })) },
+        sin_vendedor_activo: { n: d.deInactivos.length, pasan: d.op.inactivos !== 'no', como: d.op.inactivos, sin_equipo: d.sinEquipo.length,
+          reparto: d.op.inactivos === 'repartir' ? agrupar(d.pasan.filter((l) => !d.ids.has(l.vendedor.id)), (l) => nombreDe(p, d.porId.get(l.asignar))).map((x) => ({ vendedor: x.k, n: x.n })) : [], detalle: agrupar(d.deInactivos, (l) => l.vendedor.name).map((x) => ({ vendedor: x.k, n: x.n })) },
         telefonos_repetidos: { n: d.repetidos.length, pasan: d.op.repetidos === 'pasar' },
         opciones: d.op, problemas: [...new Set(problemas)], avisos: [...new Set(avisos)],
       };
@@ -266,7 +299,7 @@ async function copiar(src, dst, perfil, p, t) {
     if (!rol.has(u.rol_id)) throw err(`${t.nombre} no tiene el rol de ${u.name} (${u.role})`, 409);
     const [id] = await insertar(dst, ctx, 'users', [{ id: u.id, datos: {
       name: nombreDe(p, u), email: u.email, password: u.password, role: rolesSvc.legacyDe(rol.get(u.rol_id)), role_id: u.rol_id, reportsTo: null, active: 1,
-      lead_percentage: u.lead_percentage ?? 0, created_at: u.created_at, telefono: u.telefono ?? null, pausado_reparto: perfil.recibeLeads && Number(u.recibe_leads) === 0 ? 1 : 0,
+      lead_percentage: u.lead_percentage ?? 0, created_at: u.created_at, telefono: u.telefono ?? null, bloqueado: d.op.bloqueados ? 1 : 0, pausado_reparto: perfil.recibeLeads && Number(u.recibe_leads) === 0 ? 1 : 0,
     } }]);
     mapaU.set(String(u.id), { destino_id: id });
     nuevosU.push({ u, id });

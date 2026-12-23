@@ -37,12 +37,12 @@ async function destinos() {
   for (const t of await registry.listAll()) {
     if (t.estado !== 'activo' || t.producto === 'atiendex') continue;
     if (process.env.TENANTS_SOLO_PREFIJO && !t.slug.startsWith(process.env.TENANTS_SOLO_PREFIJO)) continue;
-    let usuarios = []; let error = null;
+    let usuarios = []; let roles = []; let error = null;
     try {
       const c = await origen.conectar(registry.dbUrlOf(t));
-      try { [usuarios] = await c.query("SELECT u.id, u.name, u.email, r.nombre AS rol FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.active = 1 AND u.email NOT LIKE '%@sistema.local' ORDER BY r.orden, u.name"); } finally { await c.end(); }
+      try { [usuarios] = await c.query("SELECT u.id, u.name, u.email, r.nombre AS rol FROM users u LEFT JOIN roles r ON r.id = u.role_id WHERE u.active = 1 AND u.email NOT LIKE '%@sistema.local' ORDER BY r.orden, u.name"); [roles] = await c.query('SELECT id, nombre FROM roles WHERE activo = 1 AND id <> 1 ORDER BY orden'); } finally { await c.end(); }
     } catch (e) { error = e.code || 'no responde'; }
-    out.push({ slug: t.slug, nombre: t.nombre, marcas: [...(t.config.marcas || []), ...Object.keys(t.config.marcas_categorias || {})], usuarios, error });
+    out.push({ slug: t.slug, nombre: t.nombre, marcas: [...(t.config.marcas || []), ...Object.keys(t.config.marcas_categorias || {})], usuarios, roles, error });
   }
   return out;
 }
@@ -58,6 +58,7 @@ function validar(b, previo = {}) {
   const o = x.opciones || {};
   if (o.desde && (!FECHA.test(o.desde) || Number.isNaN(Date.parse(o.desde)))) throw err('Fecha inválida');
   if (o.estados != null && (!Array.isArray(o.estados) || o.estados.length > 60 || o.estados.some((e) => typeof e !== 'string' || e.length > 60))) throw err('Estados inválidos');
+  if (o.roles != null && (typeof o.roles !== 'object' || Object.values(o.roles).some((v) => !Number.isInteger(Number(v)) || Number(v) < 1))) throw err('Rol inválido');
   const d = x.depende_de || { tipo: 'dueno' };
   if (!['dueno', 'destino', 'origen'].includes(d.tipo) || (d.tipo !== 'dueno' && !(Number(d.id) > 0))) throw err('Elegí de quién va a depender');
   if (d.tipo === 'origen') origen.perfil(d.origen || x.origen);
@@ -66,7 +67,7 @@ function validar(b, previo = {}) {
   return {
     origen: x.origen, cabeza_id: Number(x.cabeza_id), nombre: String(x.nombre || `Equipo #${x.cabeza_id}`).slice(0, 200), destino_slug: x.destino_slug,
     depende_de: d.tipo === 'dueno' ? { tipo: 'dueno' } : { tipo: d.tipo, id: Number(d.id), ...(d.tipo === 'origen' ? { origen: d.origen || x.origen } : {}), nombre: d.nombre ? String(d.nombre).slice(0, 100) : undefined },
-    usuarios, nombres, opciones: pase.opcionesDe({ opciones: o }), nota: x.nota ? String(x.nota).slice(0, 500) : null,
+    usuarios, nombres, opciones: pase.opcionesDe({ opciones: o, usuarios }), nota: x.nota ? String(x.nota).slice(0, 500) : null,
   };
 }
 const J = JSON.stringify;
@@ -83,7 +84,7 @@ const confirmar = (req, slug) => {
   if (String(req.body?.confirmacion || '').trim().toLowerCase() !== slug) throw err(`Para confirmar, escribí el nombre del CRM de destino: ${slug}`);
 };
 
-router.get('/pase/origenes', h(async (_req, res) => res.json({ ok: true, origenes: await origen.listar(), destinos: await destinos(), desde: origen.haceMeses(), cerrados: origen.CERRADOS })));
+router.get('/pase/origenes', h(async (_req, res) => res.json({ ok: true, origenes: await origen.listar(), destinos: await destinos(), desde: origen.haceMeses(), cerrados: origen.CERRADOS, en_trabajo: origen.EN_TRABAJO })));
 
 router.get('/pase/origenes/:clave/equipos', h(async (req, res) => {
   const desde = req.query.desde ? String(req.query.desde) : origen.haceMeses();

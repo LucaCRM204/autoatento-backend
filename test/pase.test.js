@@ -10,6 +10,7 @@ const jwt = require('jsonwebtoken');
 
 let srv; let E;
 describe('pase de equipos', () => {
+  const ABIERTOS = ['nuevo', 'contactado', 'interesado', 'negociacion', 'rellamado'];
   let V; let N1; let N2; let sa; let ids; let ownerNuevo;
   const llamar = (m, ruta) => request(srv.base)[m](`/api/superadmin/pase${ruta}`).set('Authorization', `Bearer ${sa}`);
   const enV = (sql, p) => E.enBase(V, sql, p);
@@ -20,7 +21,7 @@ describe('pase de equipos', () => {
   };
   const uno = async (id) => (await llamar('get', '')).body.pases.find((x) => x.id === id);
   const cargar = async (o) => {
-    const r = await llamar('post', '').send({ origen: 'goldplan', opciones: { desde: '2020-01-01' }, depende_de: { tipo: 'dueno' }, ...o });
+    const r = await llamar('post', '').send({ origen: 'goldplan', opciones: { desde: '2020-01-01', estados: ABIERTOS }, depende_de: { tipo: 'dueno' }, ...o });
     assert.equal(r.status, 201, JSON.stringify(r.body));
     return r.body.pase.id;
   };
@@ -90,7 +91,7 @@ describe('pase de equipos', () => {
     const e = r.body.equipos.find((x) => x.cabeza_id === ids.sup);
     assert.deepEqual(e.usuarios.map((u) => u.name), ['Sup Uno', 'Ana', 'Beto', 'Caro']);
     assert.equal(e.gerente, 'GER VW');
-    assert.equal(e.leads, 7);
+    assert.equal(e.leads, 6); // el rellamado no cuenta: por defecto pasan nuevo, contactado, interesado y negociación
     assert.deepEqual(e.inactivos.map((x) => [x.name, x.leads]), [['Ido', 1]]);
     const o = await llamar('get', '/origenes');
     assert.equal(o.body.origenes.find((x) => x.clave === 'alra').conectado, false);
@@ -116,7 +117,7 @@ describe('pase de equipos', () => {
     assert.deepEqual(v.leads.por_marca.map((x) => x.k).sort(), ['baic', 'fiat', 'peugeot']);
     assert.deepEqual(v.no_pasan.marca.detalle, [{ vendedor: 'Ana', marca: 'vw', n: 1 }]);
     assert.equal(v.no_pasan.dudosos.n, 1);
-    assert.deepEqual(v.sin_vendedor_activo, { n: 1, pasan: false, detalle: [{ vendedor: 'Ido', n: 1 }] });
+    assert.deepEqual(v.sin_vendedor_activo, { n: 1, pasan: false, como: 'no', sin_equipo: 0, reparto: [], detalle: [{ vendedor: 'Ido', n: 1 }] });
     assert.equal(v.depende_de.pendiente, true);
     const w = await vista(pB);
     assert.deepEqual(w.leads.por_marca, [{ k: 'motos', n: 2 }]);
@@ -236,6 +237,32 @@ describe('pase de equipos', () => {
     assert.equal((await vista(id)).leads.total, 0);
     assert.equal((await llamar('delete', `/${id}`)).status, 200);
     assert.equal((await llamar('delete', `/${pA}`)).status, 409);
+  });
+
+  it('leads de inactivos por turnos como rellamado, rol cambiado, usuarios bloqueados y estados por defecto', async () => {
+    const mas = async (n) => { for (let i = 0; i < n; i++) await enV("INSERT INTO leads (nombre, marca, modelo, estado, fuente, notas, assigned_to, created_at) VALUES (?, 'fiat', 'Cronos', 'interesado', 'facebook', 'nota vieja', ?, '2026-11-05 10:00:00')", [`Inac ${Date.now()}${i}`, ids.ido]); };
+    await mas(4);
+    const id = await cargar({ cabeza_id: ids.sup, nombre: 'turnos', destino_slug: N2.slug, usuarios: [ids.sup, ids.a, ids.b], opciones: { desde: '2020-01-01', inactivos: 'repartir', bloqueados: true, roles: { [ids.sup]: 2 } } });
+    const v = await vista(id);
+    assert.equal(v.usuarios.find((u) => u.id === ids.sup).rol_id, 2);
+    assert.ok(!v.leads.por_estado.some((x) => ['perdido', 'vendido', 'numero_invalido'].includes(x.k)));
+    assert.deepEqual(v.sin_vendedor_activo.reparto.map((x) => x.n).sort(), [2, 3]);
+    let p = await correr(id, N2);
+    assert.equal(p.estado, 'pasado', JSON.stringify(p.resultado));
+    const deInac = () => E.enBase(N2, "SELECT l.id, l.estado, l.fuente, l.notas, u.name FROM leads l JOIN users u ON u.id = l.assigned_to WHERE l.nombre LIKE 'Inac%' OR l.nombre = 'De inactivo' ORDER BY l.id");
+    const antes = await deInac();
+    assert.equal(antes.length, 5);
+    assert.ok(antes.every((l) => l.estado === 'rellamado')); assert.ok(antes.slice(1).every((l) => l.fuente === 'facebook' && l.notas === 'nota vieja'));
+    const us = await E.enBase(N2, "SELECT email, role_id, bloqueado FROM users WHERE email IN ('Sup.Uno', 'Ana', 'Beto') ORDER BY id");
+    assert.deepEqual(us.map((u) => [u.role_id, u.bloqueado]), [[2, 1], [5, 1], [5, 1]]);
+    // Repetir: cada lead sigue con quien le tocó y el nuevo entra en la rueda
+    await mas(1);
+    p = await correr(id, N2);
+    assert.equal(p.estado, 'pasado', JSON.stringify(p.resultado));
+    assert.deepEqual((await deInac()).slice(0, 5), antes);
+    assert.equal(p.resultado.leads.creados, 1);
+    assert.equal((await llamar('post', `/${id}/deshacer`).send({ confirmacion: N2.slug })).status, 200);
+    assert.equal((await llamar('delete', `/${id}`)).status, 200);
   });
 
   it('Excel: baja con todos los equipos, se lee completo y marca lo que no entiende', async () => {

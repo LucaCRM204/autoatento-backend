@@ -9,7 +9,7 @@ const { err } = require('./origen');
 
 const COLS = [
   { key: 'crm', header: 'CRM', width: 22 }, { key: 'gerente', header: 'Gerente', width: 26 }, { key: 'supervisor', header: 'Supervisor', width: 28 },
-  { key: 'activos', header: 'Usuarios activos', width: 11 }, { key: 'leads', header: 'Leads en trabajo (3 meses)', width: 14 },
+  { key: 'activos', header: 'Usuarios activos', width: 11 }, { key: 'leads', header: 'Leads en trabajo (2 meses)', width: 14 },
   { key: 'pasa', header: '¿Pasa?', width: 10 }, { key: 'destino', header: 'CRM de destino', width: 18 }, { key: 'depende', header: 'Depende de', width: 26 },
   { key: 'quienes', header: 'Quiénes', width: 60 }, { key: 'marcas', header: 'Marcas de esos leads', width: 34 }, { key: 'nombre_nuevo', header: 'Nombre en el CRM nuevo', width: 32 },
   { key: 'nota', header: 'Observaciones', width: 60 }, { key: 'codigo', header: 'Código (no tocar)', width: 20 },
