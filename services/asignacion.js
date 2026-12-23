@@ -22,6 +22,7 @@ const dist = require('./distribucion.service');
 const acceso = require('./acceso');
 
 const roles = require('./roles');
+const marcasVendedor = require('./marcasVendedor');
 
 /** Equipo de Distribución desde el que se reparte todo lo que entra, o null. */
 async function equipoRaiz() {
@@ -52,6 +53,7 @@ async function vendedoresDisponibles() {
     `SELECT u.id, u.name, COALESCE(u.lead_percentage, 0) AS pct
        FROM users u
       WHERE ${roles.SQL_RECIBE('u')} AND u.active = 1
+        AND COALESCE(u.pausado_reparto, 0) = 0
         AND NOT EXISTS (SELECT 1 FROM distribucion_pesos d WHERE d.user_id = u.id AND d.activo = 1 AND d.pausado = 1)
       ORDER BY u.id`);
   const fuera = dist.excluidos ? dist.excluidos() : new Set();
@@ -90,18 +92,23 @@ async function menosReciente(ids) {
  * Elige el vendedor para un lead nuevo. Devuelve { userId, motivo }
  * (userId null si no hay ningún vendedor disponible).
  */
-async function elegirVendedor({ fuente = null, leadId = null } = {}) {
+async function elegirVendedor({ fuente = null, leadId = null, marca = null } = {}) {
   const raiz = await equipoRaiz();
   if (raiz) {
     try {
-      const r = await dist.siguienteVendedor(raiz, leadId, fuente);
+      const r = await dist.siguienteVendedor(raiz, leadId, fuente, { marca });
       if (r.gestionado && r.userId) return { userId: Number(r.userId), motivo: 'reparto por porcentaje (Distribución)' };
     } catch (e) {
       console.error('[asignacion] reparto del equipo raíz:', e.message);
     }
   }
-  const vendedores = await vendedoresDisponibles();
+  let vendedores = await vendedoresDisponibles();
   if (!vendedores.length) return { userId: null, motivo: 'sin vendedores disponibles' };
+  // Marcas por vendedor: solo los que reciben esa marca; si no queda nadie, todos
+  if (marca) {
+    const ok = new Set((await marcasVendedor.filtrar(vendedores.map((v) => Number(v.id)), marca)).map(Number));
+    if (ok.size) vendedores = vendedores.filter((v) => ok.has(Number(v.id)));
+  }
   if (vendedores.some((v) => Number(v.pct) > 0)) {
     const v = await porDeficit(vendedores.filter((x) => Number(x.pct) > 0));
     return { userId: Number(v.id), motivo: 'reparto por porcentaje' };

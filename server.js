@@ -131,11 +131,17 @@ app.use('/api/presupuestos', requireModulo('presupuestos'), require('./routes/pr
 // Scoring de ventas (venta -> autorización -> scoring -> pagos), por permisos del rol
 app.use('/api/scoring', ventas, requireModulo('scoring'), authenticateToken, require('./routes/scoring'));
 app.use('/api/webhooks', require('./routes/webhooks')); // whatsapp-bot y zapier-formularios (emiten sockets internamente)
+// Entradas de leads configurables (cada una con su clave y su destino): /api/t/<cuenta>/webhooks/<entrada>
+const entradasLeads = require('./routes/entradas');
+app.use('/api/webhooks', ventas, entradasLeads.intake);
+app.use('/api/entradas', ventas, entradasLeads.admin);
 app.use('/api/activity', activityRouter);
 // metas y users no tenían auth: ahora piden token (el front ya lo manda)
 app.use('/api/metas', requireModulo('metas'), authenticateToken, requirePermiso('metas', 'ver'), metasRouter(pool));
 app.use('/api/ranking', requireModulo('ranking'), authenticateToken, require('./routes/ranking'));
 app.use('/api/distribution', require('./routes/distribution'));
+// Pausar leads de un vendedor y marcas por vendedor
+app.use('/api/reparto', ventas, authenticateToken, require('./routes/repartoVendedores'));
 app.use('/api/notas', authenticateToken, permisoPorMetodo('seguimiento'), require('./routes/notas'));
 app.use('/api/recordatorios', authenticateToken, permisoPorMetodo('seguimiento'), require('./routes/recordatorios'));
 app.use('/api/cotizaciones', authenticateToken, permisoPorMetodo('presupuestos'), require('./routes/cotizaciones'));

@@ -571,7 +571,7 @@ async function idsHabilitados(scope, conn = pool) {
     `SELECT d.user_id
        FROM distribucion_pesos d
        JOIN users u ON u.id = d.user_id
-      WHERE d.scope = ? AND d.activo = 1 AND d.pausado = 0 AND u.active = 1`,
+      WHERE d.scope = ? AND d.activo = 1 AND d.pausado = 0 AND u.active = 1 AND COALESCE(u.pausado_reparto, 0) = 0`,
     [scope]
   );
   const fuera = excluidos();
@@ -590,7 +590,7 @@ async function idsHabilitados(scope, conn = pool) {
  * En modo cascada baja nivel por nivel: elige supervisor por porcentaje,
  * después vendedor por porcentaje dentro de ese supervisor.
  */
-async function siguienteVendedor(equipoId, leadId = null, fuente = null) {
+async function siguienteVendedor(equipoId, leadId = null, fuente = null, { marca = null } = {}) {
   const cfg = await getConfigEquipo(equipoId);
   if (!cfg) return { gestionado: false, userId: null };
 
@@ -606,7 +606,12 @@ async function siguienteVendedor(equipoId, leadId = null, fuente = null) {
 
     for (let nivel = 0; nivel < PROFUNDIDAD_MAX; nivel++) {
       const scope = scopeDe(nodo);
-      const ids = await idsHabilitados(scope, conn);
+      let ids = await idsHabilitados(scope, conn);
+      // Marcas por vendedor: si nadie de este nivel recibe la marca, se reparte sin filtro (el lead no se pierde)
+      if (marca) {
+        const conMarca = await require('./marcasVendedor').filtrar(ids, marca);
+        if (conMarca.length) ids = conMarca;
+      }
 
       elegido = await elegirEnScope(conn, scope, ids);
       if (!elegido) break;

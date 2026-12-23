@@ -407,7 +407,7 @@ router.post('/', authenticateToken, requirePermiso('leads', 'crear'), async (req
       } else {
         // Mismo reparto que los leads que entran solos (services/asignacion.js)
         try {
-          const r = await require('../services/asignacion').elegirVendedor({ fuente });
+          const r = await require('../services/asignacion').elegirVendedor({ fuente, marca: req.body?.marca || null });
           finalAssignedTo = r.userId;
           console.log(`📊 Alta manual sin vendedor -> ${finalAssignedTo ?? 'sin asignar'} (${r.motivo})`);
         } catch (assignError) {

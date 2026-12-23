@@ -132,7 +132,7 @@ function local(tz, minutos) {
  * corrida) en todas las tablas que se verifican: leads, notas, alertas,
  * recordatorios, tareas, wa_messages, agent_actions.
  */
-async function crearTenant(sufijo, { modulos = {}, tz = 'America/Argentina/Buenos_Aires', rubro = null } = {}) {
+async function crearTenant(sufijo, { modulos = {}, tz = 'America/Argentina/Buenos_Aires', rubro = null, config = {} } = {}) {
   const slug = `${PREFIJO}${sufijo}`;
   const marca = `Marca${sufijo.toUpperCase()}${RUN}`;
   const c = await servidor();
@@ -148,7 +148,7 @@ async function crearTenant(sufijo, { modulos = {}, tz = 'America/Argentina/Bueno
     dominios: [`crm.${slug}.test`], // dominio propio simulado (<slug>.localhost resuelve solo)
     modulos,
     branding: { nombre: `Concesionaria ${marca}` },
-    config: { timezone: tz, marcas: ['fiat'], marca_default: 'fiat', wa_bot_url: 'http://127.0.0.1:9/bot', lead_api_keys: keys },
+    config: { timezone: tz, marcas: ['fiat'], marca_default: 'fiat', wa_bot_url: 'http://127.0.0.1:9/bot', lead_api_keys: keys, ...config },
     owner: { email: 'owner@test.local', password: PASSWORD, name: `Owner ${marca}` },
   });
 

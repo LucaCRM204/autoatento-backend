@@ -62,8 +62,9 @@ const esAtiendex = (t) => !!t?.modulos?.agenda && !t?.modulos?.crm_ventas;
 // El reparto general (porcentajes, pausas, equipos) está en services/asignacion.js.
 // Si no hay vendedores, el lead lo recibe el dueño: nunca se pierde.
 
-async function asignarVendedor(leadId, fuente) {
-  const r = await asignacion.elegirConRespaldo({ fuente, leadId });
+const asignarVendedorGeneral = (...a) => asignarVendedor(...a);
+async function asignarVendedor(leadId, fuente, marca = null) {
+  const r = await asignacion.elegirConRespaldo({ fuente, leadId, marca });
   console.log(`[${fuente}] Lead #${leadId || '?'} -> usuario ${r.userId ?? 'ninguno'} (${r.motivo})`);
   return r.userId;
 }
@@ -73,11 +74,12 @@ async function asignarVendedor(leadId, fuente) {
  * Asignación de un lead del bot según de quién es el número de WhatsApp.
  * Devuelve { userId, motivo } o { userId: null }.
  */
-async function asignarLeadBot(ownerId) {
+async function asignarLeadBot(ownerId, marca = null) {
+  const asignarVendedor = (leadId, fuente) => asignarVendedorGeneral(leadId, fuente, marca);
   const id = parseInt(ownerId, 10);
   if (!id) return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (sin dueño)' };
 
-  const [[owner]] = await pool.execute(`SELECT u.id, u.name, u.active, (${require('../services/roles').SQL_RECIBE('u')}) AS recibe FROM users u WHERE u.id = ?`, [id]);
+  const [[owner]] = await pool.execute(`SELECT u.id, u.name, u.active, COALESCE(u.pausado_reparto, 0) AS pausado, (${require('../services/roles').SQL_RECIBE('u')}) AS recibe FROM users u WHERE u.id = ?`, [id]);
   if (!owner) {
     console.warn(`[whatsapp-bot] ownerId ${id} no existe — round-robin general`);
     return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (dueño inexistente)' };
@@ -85,14 +87,24 @@ async function asignarLeadBot(ownerId) {
 
   // Número de un vendedor: el lead es suyo (si está dado de baja, se reparte)
   if (Number(owner.recibe)) {
-    if (owner.active) return { userId: owner.id, motivo: `número propio de ${owner.name}` };
+    if (owner.active && !Number(owner.pausado)) return { userId: owner.id, motivo: `número propio de ${owner.name}` };
+    if (owner.active) {
+      // Vendedor con los leads pausados: se reparte en el equipo de su jefe directo
+      const [[jefe]] = await pool.execute('SELECT reportsTo FROM users WHERE id = ?', [owner.id]);
+      if (jefe?.reportsTo) {
+        const disp = new Set((await asignacion.vendedoresDisponibles()).map((v) => Number(v.id)));
+        const eq = (await dist.getVendedoresDeEquipo(jefe.reportsTo)).filter((v) => disp.has(Number(v.id)));
+        if (eq.length) return { userId: await asignacion.menosReciente(eq.map((v) => v.id)), motivo: `${owner.name} tiene los leads pausados: reparto en su equipo` };
+      }
+      return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (vendedor pausado)' };
+    }
     console.warn(`[whatsapp-bot] ${owner.name} (${owner.id}) está inactivo — round-robin general`);
     return { userId: await asignarVendedor(null, 'whatsapp-bot'), motivo: 'round-robin general (vendedor inactivo)' };
   }
 
   // Número de gerencia/supervisión: se reparte en su equipo
   try {
-    const r = await dist.siguienteVendedor(owner.id, null, 'whatsapp-bot');
+    const r = await dist.siguienteVendedor(owner.id, null, 'whatsapp-bot', { marca });
     if (r.gestionado && r.userId) return { userId: r.userId, motivo: `distribución ponderada del equipo de ${owner.name}` };
   } catch (e) {
     console.error(`[whatsapp-bot] distribución ${owner.id}:`, e.message);
@@ -168,7 +180,7 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
       });
     }
 
-    const { userId: assigned_to, motivo } = await asignarLeadBot(ownerId);
+    const { userId: assigned_to, motivo } = await asignarLeadBot(ownerId, marca);
     if (!assigned_to) {
       return res.status(503).json({ error: 'La cuenta no tiene usuarios activos para recibir el lead' });
     }
@@ -248,7 +260,7 @@ router.post('/zapier-formularios', intakeAuth, async (req, res) => {
       [extra.fuente, telefono]);
     if (dup.length) return res.json({ ok: true, duplicado: true, lead: dup[0], leadId: dup[0].id, fuente: 'zapier-formularios' });
 
-    const assigned_to = await asignarVendedor(null, 'zapier-formularios');
+    const assigned_to = await asignarVendedor(null, 'zapier-formularios', req.body?.marca);
     if (!assigned_to) {
       return res.status(503).json({ error: 'La cuenta no tiene usuarios activos para recibir el lead' });
     }
@@ -346,7 +358,7 @@ router.post('/sheets', intakeAuth, async (req, res) => {
       return res.json({ ok: true, duplicado: true, leadId: dup[0].id, fuente });
     }
 
-    const assigned_to = await asignarVendedor(null, `sheets:${fuente}`);
+    const assigned_to = await asignarVendedor(null, `sheets:${fuente}`, req.body?.marca);
     if (!assigned_to) {
       return res.status(503).json({ error: 'La cuenta no tiene usuarios activos para recibir el lead' });
     }

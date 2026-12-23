@@ -45,6 +45,7 @@ const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([
 const CONFIG_KEYS = [
   'timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url',
   'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
+  'marcas_categorias', // { chinos: ['chery', 'baic'], motos: ['cfmoto'] } para marcas por vendedor
   'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos', 'meta',
   'bot_horario', 'wa_estado', 'conversaciones_mes', 'casa_bot', 'profesionales_max',
   'llamador', // Llamador IA: proveedor, números, voces, tope y modo prueba (services/llamador/cuenta.js)
@@ -259,6 +260,12 @@ function validarValorConfig(k, v) {
       if (!Array.isArray(v) || !v.length) fail('marcas tiene que ser una lista con al menos una marca');
       for (const m of v) {
         if (typeof m !== 'string' || !/^[a-z0-9][a-z0-9 -]{0,29}$/.test(m)) fail(`Marca inválida: ${m} (minúsculas, máx. 30)`);
+      }
+      break;
+    case 'marcas_categorias':
+      if (!v || typeof v !== 'object' || Array.isArray(v)) fail('marcas_categorias: { categoría: [marcas] }');
+      for (const [k, l] of Object.entries(v)) {
+        if (!/^[a-z0-9][a-z0-9 -]{0,29}$/.test(k) || !Array.isArray(l) || l.some((m) => typeof m !== 'string' || m.length > 30)) fail(`marcas_categorias: categoría inválida ${k}`);
       }
       break;
     case 'marca_default':
