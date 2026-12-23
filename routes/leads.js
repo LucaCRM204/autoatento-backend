@@ -106,7 +106,8 @@ router.get('/', authenticateToken, requirePermiso('leads', 'ver'), async (req, r
       [rows] = await pool.query(`SELECT l.* FROM leads l WHERE ${f.where} ORDER BY ${f.orden}`, f.params);
     }
     const notas = await contarNotas(rows.map((r) => r.id), userId);
-    const leads = rows.map((r) => ({ ...mapLead(r), notas_count: 0, notas_sin_leer: 0, ...(notas.get(Number(r.id)) || {}) }));
+    const sinAtender = await leadsQuery.sinAtender(rows);
+    const leads = rows.map((r) => ({ ...mapLead(r), sin_atender: sinAtender.has(Number(r.id)) ? 1 : 0, notas_count: 0, notas_sin_leer: 0, ...(notas.get(Number(r.id)) || {}) }));
     if (!paginado) return res.json({ ok: true, leads });
     res.json({ ok: true, leads, total, pagina, por_pagina: porPagina, paginas: Math.max(1, Math.ceil(total / porPagina)) });
   } catch (error) {

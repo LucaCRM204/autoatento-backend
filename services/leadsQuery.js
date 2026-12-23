@@ -10,12 +10,14 @@
  *   vendedor     id de usuario, o "sin" para los sin asignar
  *   equipo       id de un líder: leads de todo su equipo
  *   para_atender 1 = derivados por el bot a una persona
+ *   sin_atender  1 = en etapa Nuevo y sin contacto de una persona (ver SIN_ATENDER_SQL)
  *   desde/hasta  AAAA-MM-DD (inclusive) sobre fecha_tipo
  *   fecha_tipo   created (alta, por defecto) | status_change (último cambio de etapa)
  *   orden        recientes (default) | antiguos | nombre | cambio
  */
 const pool = require('../db');
 const acceso = require('./acceso');
+const { AGENT_EMAIL } = require('../agent/schema');
 const { medianocheUtc, tenantTimezone } = require('../tenancy/time');
 
 const FECHA_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -25,6 +27,23 @@ const ORDENES = {
   nombre: 'l.nombre ASC, l.id ASC',
   cambio: 'COALESCE(l.last_status_change, l.created_at) DESC, l.id DESC',
 };
+
+/**
+ * Lead sin atender: sigue en "nuevo" y ninguna persona le dejó una nota, lo llamó
+ * ni le escribió por WhatsApp. Lo que hacen el bot y el Agente IA no cuenta.
+ */
+const SIN_ATENDER_SQL = `l.estado = 'nuevo'
+  AND NOT EXISTS (SELECT 1 FROM notas_internas n JOIN users nu ON nu.id = n.user_id WHERE n.lead_id = l.id AND nu.email <> '${AGENT_EMAIL}')
+  AND NOT EXISTS (SELECT 1 FROM call_logs c WHERE c.lead_id = l.id)
+  AND NOT EXISTS (SELECT 1 FROM wa_messages w WHERE w.lead_id = l.id AND w.direction = 'out' AND w.sent_by = 'vendedor')`;
+
+/** De estos leads (filas), los ids que están sin atender. */
+async function sinAtender(rows) {
+  const ids = rows.filter((r) => r.estado === 'nuevo').map((r) => r.id);
+  if (!ids.length) return new Set();
+  const [r] = await pool.query(`SELECT l.id FROM leads l WHERE l.id IN (?) AND ${SIN_ATENDER_SQL}`, [ids]);
+  return new Set(r.map((x) => Number(x.id)));
+}
 
 function errorFiltro(msg) {
   const e = new Error(msg);
@@ -70,6 +89,7 @@ async function construir(user, q = {}) {
     params.push(...ids);
   }
   if (String(q.para_atender) === '1') where.push('l.atender_humano = 1');
+  if (String(q.sin_atender) === '1') where.push(`(${SIN_ATENDER_SQL})`);
 
   // Las fechas son días del tenant (su zona horaria), no de UTC: "hasta" es inclusive.
   const col = q.fecha_tipo === 'status_change' ? 'COALESCE(l.last_status_change, l.created_at)' : 'l.created_at';
@@ -88,4 +108,4 @@ async function construir(user, q = {}) {
   return { where: where.join(' AND '), params, orden: ORDENES[q.orden] || ORDENES.recientes };
 }
 
-module.exports = { construir, ORDENES };
+module.exports = { construir, sinAtender, ORDENES };
