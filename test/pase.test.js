@@ -70,7 +70,7 @@ describe('pase de equipos', () => {
     await enV("INSERT INTO lead_history (lead_id, action, field_name, old_value, new_value, user_id, user_name, created_at) VALUES (?, 'cambio', 'Equipo', ?, ?, ?, 'Ana', '2026-11-03 09:01:00')", [ids.l1, String(ids.ger), String(ids.sup), ids.a]);
     await enV("INSERT INTO recordatorios (lead_id, fecha, hora, descripcion, created_by) VALUES (?, '2027-01-10', '10:00:00', 'Llamar', ?)", [ids.l1, V.ids.owner]);
     await enV("INSERT INTO wa_messages (session_id, lead_id, phone, direction, message) VALUES (?, ?, '5491155551111', 'in', 'hola'), ('sup_999999', NULL, '5491155551111', 'out', 'suelto'), ('x', NULL, '5491199999999', 'in', 'de otro')", [`user_${ids.a}`, ids.l1]);
-    await enV("INSERT INTO wa_conversations (phone, session_id, nombre) VALUES ('5491155551111', ?, 'Cliente'), ('5491199999999', 'x', 'Otro')", [`user_${ids.a}`]);
+    await enV("INSERT INTO wa_conversations (phone, session_id, nombre, data) VALUES ('5491155551111', ?, 'Cliente', ?), ('5491199999999', 'x', 'Otro', NULL)", [`user_${ids.a}`, JSON.stringify({ crmLeadId: ids.l1, leadId: 987654, mensajes: [{ dir: 'in', text: 'hola' }] })]);
 
     const { levantarServer } = require('../scripts/lib/test-server');
     srv = await levantarServer({ TENANTS_SOLO_PREFIJO: E.PREFIJO, TENANT_CACHE_TTL_MS: '300', AGENT_DISABLED: '1', RESEND_API_KEY: '' });
@@ -155,6 +155,9 @@ describe('pase de equipos', () => {
     const [{ id: ana }] = await E.enBase(N1, "SELECT id FROM users WHERE email = 'Ana'");
     assert.deepEqual(wa.map((m) => [m.session_id, m.lead_id, m.message]), [[`user_${ana}`, l.id, 'hola'], ['goldplan:sup_999999', l.id, 'suelto']]);
     assert.equal(await contar(N1, 'wa_conversations'), 1);
+    // La charla apunta al lead de acá, no al número que tenía en el CRM viejo
+    const [{ data }] = await E.enBase(N1, 'SELECT data FROM wa_conversations');
+    assert.deepEqual(data, { crmLeadId: l.id, leadId: l.id, mensajes: [{ dir: 'in', text: 'hola' }] });
     assert.deepEqual(await foto(), antes); // el viejo, intacto
   });
 

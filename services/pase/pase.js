@@ -454,6 +454,15 @@ async function copiar(src, dst, perfil, p, t) {
     for (const g of trozos(idsS, 1000)) await llevar((await src.query('SELECT * FROM wa_messages WHERE id IN (?) ORDER BY id', [g]))[0]);
     esperado.wa_messages = esp; res.filas.wa_messages = n;
   }
+  // El bot guarda en la charla el id del lead que creó: con el id viejo cambiaría los datos de otro cliente
+  const charla = (x) => {
+    let d = x.data;
+    if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return null; } }
+    if (!d || typeof d !== 'object') return null;
+    const mio = porTel.get(tel10(x.phone))?.id;
+    for (const k of ['crmLeadId', 'leadId']) if (d[k]) d = { ...d, [k]: mapaL.get(String(d[k])) || mapaL.get(String(mio)) || null };
+    return JSON.stringify(d);
+  };
   if (await origen.hayTabla(src, 'wa_conversations')) {
     const [ph] = await src.query('SELECT phone FROM wa_conversations');
     const mias = ph.map((x) => x.phone).filter((x) => porTel.has(tel10(x)));
@@ -467,7 +476,7 @@ async function copiar(src, dst, perfil, p, t) {
       if (!f.length) continue;
       const usar = cols.filter((c) => f[0][c] !== undefined);
       await dst.query(`INSERT INTO wa_conversations (${usar.map(q).join(', ')}) VALUES ?`,
-        [f.map((x) => usar.map((c) => (c === 'session_id' ? sesion(x[c]) : x[c] !== null && typeof x[c] === 'object' ? JSON.stringify(x[c]) : x[c])))]);
+        [f.map((x) => usar.map((c) => (c === 'session_id' ? sesion(x[c]) : c === 'data' ? charla(x) : x[c] !== null && typeof x[c] === 'object' ? JSON.stringify(x[c]) : x[c])))]);
       await dst.query("DELETE FROM pase_mapa WHERE origen = ? AND tabla = 'wa_conversations' AND origen_id IN (?)", [p.origen, f.map((x) => x.phone)]);
       await anotar(dst, ctx, 'wa_conversations', f.map((x) => ({ origen_id: x.phone, destino_clave: x.phone })));
       n += f.length;
