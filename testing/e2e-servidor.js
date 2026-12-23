@@ -73,6 +73,14 @@ async function main() {
     await runWithTenant(await registry.getById(atx.id), () => require('../services/agenda/demo').sembrar('barberia'));
   }
 
+  // Pase de equipos: un CRM viejo de prueba (hace de GoldPlan) y un CRM nuevo con solo el dueño
+  const [viejo, nuevo] = [await E.crearTenant('viejo'), await E.crearTenant('pase')];
+  for (const t of ['agent_actions', 'wa_messages', 'tareas_asignadas', 'recordatorios', 'alertas', 'notas_internas', 'leads']) await E.enBase(nuevo, `DELETE FROM ${t}`);
+  await E.enBase(nuevo, 'DELETE FROM users WHERE role_id <> 1');
+  await E.enBase(viejo, "UPDATE users SET name = CASE email WHEN 'super@test.local' THEN 'SUP VIEJO' WHEN 'vend1@test.local' THEN 'Vera Viejo' WHEN 'vend2@test.local' THEN 'Vito Viejo' ELSE name END");
+  await E.enBase(viejo, "INSERT INTO leads (nombre, telefono, modelo, marca, estado, assigned_to) SELECT 'Quiere Amarok', '1160000001', 'Amarok', 'vw', 'contactado', id FROM users WHERE email = 'vend2@test.local'");
+  await require('../services/pase/origen').guardar('goldplan', viejo.dbUrl);
+
   // Base vacía para el alta de un tenant desde el panel ("usar una base existente")
   const slugAlta = `${E.PREFIJO}alta`;
   const baseAlta = E.schemaDe('alta');
@@ -142,6 +150,7 @@ async function main() {
     wa: { slug: wa.slug, id: wa.id, bot: bot.url },
     atx: { slug: atx.slug, id: atx.id },
     atxAlta: { slug: atxAlta.slug, id: atxAlta.id },
+    pase: { slug: nuevo.slug, nombre: `Test ${nuevo.marca}` },
   }));
 }
 

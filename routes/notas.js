@@ -27,7 +27,7 @@ router.get('/leads/:leadId/notas', authenticateToken, acceso.requireLeadAccess()
     const { leadId } = req.params;
 
     const [notas] = await pool.execute(
-      `SELECT ni.*, u.name as usuario
+      `SELECT ni.*, IF(u.id IS NULL OR u.email LIKE '%@sistema.local', ni.usuario, u.name) as usuario
        FROM notas_internas ni
        LEFT JOIN users u ON ni.user_id = u.id
        WHERE ni.lead_id = ?
@@ -67,7 +67,7 @@ router.post('/leads/:leadId/notas', authenticateToken, acceso.requireLeadAccess(
     );
 
     const [nuevaNota] = await pool.execute(
-      `SELECT ni.*, u.name as usuario
+      `SELECT ni.*, IF(u.id IS NULL OR u.email LIKE '%@sistema.local', ni.usuario, u.name) as usuario
        FROM notas_internas ni
        LEFT JOIN users u ON ni.user_id = u.id
        WHERE ni.id = ?`,

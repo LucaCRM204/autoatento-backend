@@ -23,7 +23,8 @@ const JEFE_SCORING = {
   },
 };
 
-const MARCAS_GOLDPLAN = ['vw', 'fiat', 'peugeot', 'renault'];
+// Desde el 2026-12-23: solo autos chinos, Fiat y Peugeot (Volkswagen va a ALRA y motos a su propio CRM)
+const MARCAS_GOLDPLAN = ['fiat', 'peugeot'];
 
 const PERFILES = {
   fiat: {
@@ -59,7 +60,7 @@ const PERFILES = {
   goldplan: {
     nombre: 'GoldPlan', slug: 'goldplan',
     rolesOrigen: { ...ROLES_BASE, jefe_scoring: 100 }, rolesPropios: [JEFE_SCORING], scoring: true, recibeLeads: true,
-    marca: { default: 'vw' },
+    marca: { default: 'vw' }, deducirMarca: 'vw', // sus envíos guardaban "vw" si no venía la marca
     // Las rutas de back/routes/webhooks.js de GoldPlan, una por una (crms/goldplan.md §7.2)
     entradas: [
       { slug: 'lacomer', nombre: 'Bot / ruleta (lacomer)', fuente: 'lacomer', destino_tipo: 'reparto', permite_asignado: 1 },
@@ -99,11 +100,19 @@ const PERFILES = {
       { slug: 'sheets-fastleads-ricci', nombre: 'Sheets Fast Leads Ricci', fuente: 'Fast Leads', destino_tipo: 'equipo', destino_usuario_id: 576, respaldo_usuario_id: 576, dedupe_dias: 30 },
     ],
     config: {
-      marcas: MARCAS_GOLDPLAN, marca_default: 'vw', rubro: 'concesionaria', timezone: 'America/Argentina/Buenos_Aires',
-      marcas_categorias: { chinos: ['chery', 'baic', 'arcfox', 'jac', 'haval', 'gwm', 'great wall', 'byd', 'jetour', 'dfsk', 'changan', 'geely', 'dongfeng'], motos: ['cfmoto', 'cf moto', 'cf-moto'] },
+      marcas: MARCAS_GOLDPLAN, marca_default: 'fiat', rubro: 'concesionaria', timezone: 'America/Argentina/Buenos_Aires',
+      marcas_categorias: { chinos: ['chery', 'baic', 'arcfox', 'jac', 'haval', 'gwm', 'great wall', 'byd', 'jetour', 'dfsk', 'changan', 'geely', 'dongfeng'] },
       dist_excluidos: [13, 198, 380, 136],
     },
     modulos: { crm_ventas: true, whatsapp_bot: true, chat_whatsapp: true, presupuestos: true, metas: true, ranking: true, asignar_tareas: true, scoring: true, multi_marca: true },
+  },
+  motos: {
+    nombre: 'Motos', slug: 'motos', soloDestino: true, // CRM nuevo: no hay uno viejo de donde leer
+    rolesOrigen: { ...ROLES_BASE, jefe_scoring: 100 }, rolesPropios: [JEFE_SCORING], scoring: true, recibeLeads: true,
+    marca: { default: 'motos' },
+    entradas: [],
+    config: { marcas: ['motos'], marca_default: 'motos', rubro: 'concesionaria', timezone: 'America/Argentina/Buenos_Aires' },
+    modulos: { crm_ventas: true, whatsapp_bot: true, chat_whatsapp: true, presupuestos: true, metas: true, ranking: true, asignar_tareas: true, scoring: true },
   },
   alra: {
     nombre: 'ALRA', slug: 'alra',

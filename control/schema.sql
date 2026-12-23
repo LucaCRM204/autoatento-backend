@@ -286,3 +286,41 @@ CREATE TABLE IF NOT EXISTS llamador_consumo (
   updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (tenant_id, mes)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ============================================
+-- Pase de equipos de los CRMs viejos (panel superadmin > Pase de equipos)
+--   origenes_crm  conexión a cada CRM viejo, cifrada con TENANT_DB_KEY como la de los tenants.
+--                 Se abre siempre en una transacción de solo lectura (services/pase/origen.js).
+--   pases         cada equipo a pasar: de dónde, a dónde, de quién depende y con qué filtros.
+-- Para volver atrás: DROP TABLE pases; DROP TABLE origenes_crm;
+-- ============================================
+CREATE TABLE IF NOT EXISTS origenes_crm (
+  clave VARCHAR(40) NOT NULL PRIMARY KEY,
+  db_url_cifrada TEXT NOT NULL,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS pases (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  origen VARCHAR(40) NOT NULL,
+  cabeza_id INT NOT NULL,                -- quién encabeza el equipo en el CRM viejo
+  nombre VARCHAR(200) NOT NULL,
+  destino_slug VARCHAR(60) NOT NULL,
+  depende_de JSON NOT NULL,              -- {tipo:'dueno'} | {tipo:'destino', id} | {tipo:'origen', origen, id}
+  usuarios JSON NOT NULL,                -- ids del CRM viejo que pasan
+  nombres JSON NULL,                     -- { "507": "Sebastián Bavoleo" }: nombre a mostrar (el usuario para entrar no cambia)
+  opciones JSON NOT NULL,                -- { desde, estados, dudosas, inactivos, repetidos }
+  nota VARCHAR(500) NULL,
+  estado ENUM('borrador','corriendo','pasado','error','deshecho') NOT NULL DEFAULT 'borrador',
+  progreso VARCHAR(200) NULL,
+  latido DATETIME NULL,
+  vista JSON NULL,
+  vista_at DATETIME NULL,
+  resultado JSON NULL,
+  pasado_at DATETIME NULL,
+  creado_por VARCHAR(120) NULL,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_pases_destino (destino_slug, estado),
+  INDEX idx_pases_origen (origen, cabeza_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

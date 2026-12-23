@@ -34,6 +34,7 @@
  *   GET   /uso?mes=YYYY-MM[&recalcular=1]   uso de todos los tenants (facturación)
  *   GET   /auditoria?tenant_id=&limit=
  *   IA (cupos, paquetes extra, avisos, reporte de costos): ver superadmin/ia.js
+ *   Pase de equipos de los CRMs viejos: ver superadmin/pase.js
  * Todo lo que cambia algo queda en audit_log.
  */
 const express = require('express');
@@ -547,5 +548,6 @@ router.use(require('./errores'));
 router.use(require('./sistema'));
 router.use(require('./casa'));
 router.use(require('./llamador'));
+router.use(require('./pase'));
 
 module.exports = router;
