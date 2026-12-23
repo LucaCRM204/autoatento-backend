@@ -27,6 +27,7 @@ const pool = require('../db');
 const roles = require('../services/roles');
 const acceso = require('../services/acceso');
 const { emitTenant, emitTenantUser } = require('../tenancy/realtime');
+const { rebindTenant } = require('../tenancy/middleware');
 
 const ESTADOS = {
   PENDIENTE_SUPERVISOR: 'pendiente_supervisor', INGRESADA: 'ingresada', ASIGNADA: 'asignada', EN_PROCESO: 'en_proceso',
@@ -60,7 +61,8 @@ const upload = multer({
   fileFilter: (req, file, cb) => (MIMES.includes(file.mimetype) ? cb(null, true) : cb(Object.assign(new Error('Solo PDF o imágenes (JPG, PNG, WEBP)'), { status: 400 }))),
 });
 const subir = (req, res, next) => upload.single('pdf')(req, res, (err) => {
-  if (!err) return next();
+  // multer pierde el contexto del CRM cuando el archivo llega en partes: se vuelve a entrar
+  if (!err) return rebindTenant(req, res, next);
   const msg = err.code === 'LIMIT_FILE_SIZE' ? 'El archivo pesa más de 10 MB: escanealo con menor resolución' : err.message;
   return res.status(400).json({ ok: false, error: msg });
 });
@@ -78,8 +80,8 @@ async function crearAlerta(ventaId, userId, tipo, mensaje) {
     if (userId) emitTenantUser(userId, 'scoring:alerta', { tipo, ventaId: Number(ventaId), mensaje });
   } catch (e) { console.error('[scoring] alerta:', e.message); }
 }
-async function crearNota(ventaId, userId, tipo, anterior, nuevo, mensaje) {
-  await pool.query(
+async function crearNota(ventaId, userId, tipo, anterior, nuevo, mensaje, db = pool) {
+  await db.query(
     'INSERT INTO scoring_notas (venta_id, user_id, tipo, estado_anterior, estado_nuevo, mensaje) VALUES (?, ?, ?, ?, ?, ?)',
     [ventaId, userId ?? null, tipo, anterior, nuevo, mensaje ? String(mensaje).slice(0, 5000) : null]);
 }
@@ -106,9 +108,9 @@ async function rechazarLead(leadId, etapa, motivo, user) {
   await acceso.emitLead('lead:updated', nuevo);
 }
 
-async function guardarArchivo(file, userId, ventaId = null) {
+async function guardarArchivo(file, userId, ventaId = null, db = pool) {
   const token = crypto.randomBytes(16).toString('hex');
-  await pool.query(
+  await db.query(
     'INSERT INTO scoring_archivos (venta_id, token, nombre, mime, tamano, datos, subido_por) VALUES (?, ?, ?, ?, ?, ?, ?)',
     [ventaId, token, String(file.originalname || 'archivo').slice(0, 200), file.mimetype, file.size, file.buffer, userId]);
   return `/api/scoring/archivo/${token}`;
@@ -347,17 +349,29 @@ router.post('/', subir, async (req, res) => {
       const [[yo]] = await pool.query('SELECT reportsTo FROM users WHERE id = ?', [u.id]);
       supervisorId = yo?.reportsTo || null;
     }
-    const [r] = await pool.query(
-      `INSERT INTO ventas_scoring (lead_id, vendedor_id, supervisor_id, estado, fecha_venta, notas_vendedor, tipo_venta)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [lead.id, vendedorId, supervisorId, ESTADOS.PENDIENTE_SUPERVISOR, fecha_venta,
-        notas_vendedor ? String(notas_vendedor).slice(0, 5000) : null, tipo_venta ? String(tipo_venta).slice(0, 60) : null]);
-    const ventaId = r.insertId;
-    if (req.file) {
-      const url = await guardarArchivo(req.file, u.id, ventaId);
-      await pool.query('UPDATE ventas_scoring SET pdf_url = ? WHERE id = ?', [url, ventaId]);
+    // Venta, archivo y nota van juntos: si algo falla no queda una venta a medias que bloquee el reintento
+    let ventaId;
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [r] = await conn.query(
+        `INSERT INTO ventas_scoring (lead_id, vendedor_id, supervisor_id, estado, fecha_venta, notas_vendedor, tipo_venta)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [lead.id, vendedorId, supervisorId, ESTADOS.PENDIENTE_SUPERVISOR, fecha_venta,
+          notas_vendedor ? String(notas_vendedor).slice(0, 5000) : null, tipo_venta ? String(tipo_venta).slice(0, 60) : null]);
+      ventaId = r.insertId;
+      if (req.file) {
+        const url = await guardarArchivo(req.file, u.id, ventaId, conn);
+        await conn.query('UPDATE ventas_scoring SET pdf_url = ? WHERE id = ?', [url, ventaId]);
+      }
+      await crearNota(ventaId, u.id, 'creacion', null, ESTADOS.PENDIENTE_SUPERVISOR, `Venta cargada por ${u.name}`, conn);
+      await conn.commit();
+    } catch (e) {
+      await conn.rollback().catch(() => {});
+      throw e;
+    } finally {
+      conn.release();
     }
-    await crearNota(ventaId, u.id, 'creacion', null, ESTADOS.PENDIENTE_SUPERVISOR, `Venta cargada por ${u.name}`);
     if (supervisorId) await crearAlerta(ventaId, supervisorId, 'nueva_venta', `Nueva venta para autorizar: ${lead.nombre}`);
     avisar(ventaId, { estado: ESTADOS.PENDIENTE_SUPERVISOR });
     res.status(201).json({ ok: true, ventaId, mensaje: 'Venta cargada. Queda esperando la autorización del supervisor.' });

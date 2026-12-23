@@ -105,6 +105,36 @@ describe('scoring de ventas', () => {
     assert.ok(al.body.alertas.some((a) => a.venta_id === ventaId && a.tipo === 'nueva_venta'));
   });
 
+  it('un PDF grande por una conexión lenta (llega en partes) se carga y se vuelve a subir', async () => {
+    const { insertId: lead } = await E.enBase(A, "INSERT INTO leads (nombre, telefono, modelo, estado, fuente, assigned_to) VALUES ('Conexión lenta', '1144440099', 'Cronos', 'contactado', 'community', ?)", [A.ids.v1]);
+    const archivo = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(3 * 1024 * 1024, 0x20)]);
+    const lento = (ruta, campos) => new Promise((resolve, reject) => {
+      const b = 'limite-de-prueba';
+      const cuerpo = Buffer.concat([
+        ...Object.entries(campos).map(([k, v]) => Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="${k}"\r\n\r\n${v}\r\n`)),
+        Buffer.from(`--${b}\r\nContent-Disposition: form-data; name="pdf"; filename="v.pdf"\r\nContent-Type: application/pdf\r\n\r\n`), archivo, Buffer.from(`\r\n--${b}--\r\n`)]);
+      const req = require('node:http').request(srv.base + ruta, { method: 'POST', headers: {
+        'X-Tenant': A.slug, ...auth(tok[`${A.slug}:v1`]), 'Content-Type': `multipart/form-data; boundary=${b}`, 'Content-Length': cuerpo.length } }, (res) => {
+        let d = ''; res.on('data', (x) => { d += x; }); res.on('end', () => resolve({ status: res.statusCode, texto: d }));
+      });
+      req.on('error', reject);
+      const paso = Math.ceil(cuerpo.length / 6);
+      (async () => {
+        for (let i = 0; i < cuerpo.length; i += paso) { req.write(cuerpo.subarray(i, i + paso)); await new Promise((r) => setTimeout(r, 80)); }
+        req.end();
+      })();
+    });
+    const r = await lento('/api/scoring', { lead_id: lead, fecha_venta: '2026-12-10', tipo_venta: 'plan' });
+    assert.equal(r.status, 201, r.texto);
+    const { ventaId } = JSON.parse(r.texto);
+    const re = await lento(`/api/scoring/${ventaId}/resubir-pdf`, {});
+    assert.equal(re.status, 200, re.texto);
+    const arch = await E.enBase(A, 'SELECT tamano, LENGTH(datos) AS n FROM scoring_archivos WHERE venta_id = ?', [ventaId]);
+    assert.deepEqual(arch.map((x) => [Number(x.tamano), Number(x.n)]), [[archivo.length, archivo.length], [archivo.length, archivo.length]]);
+    assert.equal((await ow('delete', `/api/scoring/${ventaId}`)).status, 200);
+    await E.enBase(A, 'DELETE FROM leads WHERE id = ?', [lead]);
+  });
+
   it('autorizar pide scoring.aprobar y ser de su equipo; el vendedor no puede', async () => {
     assert.equal((await v1('post', `/api/scoring/${ventaId}/autorizar`).send({ pv: '1', medio_pago: 'efectivo' })).status, 403);
     assert.equal((await sup('post', `/api/scoring/${ventaId}/autorizar`).send({ pv: '' })).status, 400);
