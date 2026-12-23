@@ -162,6 +162,12 @@ describe('pase de equipos', () => {
     const [l] = await E.enBase(N1, "SELECT id FROM leads WHERE nombre = 'Cronos'");
     const r = await request(srv.base).get(`/api/notas/leads/${l.id}/notas`).set('X-Tenant', N1.slug).set('Authorization', `Bearer ${t.body.token}`);
     assert.deepEqual(r.body.notas.map((n) => n.usuario).sort(), ['Ana', 'Dueño viejo']);
+    // Quien entra con un nombre (no un email) se puede editar y conserva su usuario
+    const [ger] = await E.enBase(N1, "SELECT id, reportsTo FROM users WHERE email = 'GER.VW'");
+    const ed = (b) => request(srv.base).put(`/api/users/${ger.id}`).set('X-Tenant', N1.slug).set('Authorization', `Bearer ${t.body.token}`).send(b);
+    assert.equal((await ed({ name: 'Nombre Real', email: 'GER.VW', role_id: 3, reportsTo: ger.reportsTo, active: 1 })).status, 200);
+    assert.equal((await ed({ email: 'otro nombre' })).status, 400);
+    assert.equal((await E.enBase(N1, 'SELECT email FROM users WHERE id = ?', [ger.id]))[0].email, 'GER.VW');
   });
 
   it('repetir no duplica: trae lo nuevo, actualiza lo que nadie tocó y respeta lo trabajado acá', async () => {

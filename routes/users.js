@@ -281,7 +281,9 @@ router.put('/:id', responder(async (req, res) => {
   const id = Number(req.params.id);
   const actual = await fila(id);
   if (!actual) throw err(404, 'Usuario inexistente');
-  const b = req.body || {};
+  const b = { ...(req.body || {}) };
+  // Los usuarios que vinieron de un CRM viejo entran con un nombre, no con un email: si no cambia, queda como está
+  if (b.email !== undefined && String(b.email ?? '').trim().toLowerCase() === String(actual.email).trim().toLowerCase()) delete b.email;
   validarDatos(b, { nuevo: false });
 
   const propio = id === Number(req.user.id);

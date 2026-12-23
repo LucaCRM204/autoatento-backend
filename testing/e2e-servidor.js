@@ -79,6 +79,7 @@ async function main() {
   await E.enBase(nuevo, 'DELETE FROM users WHERE role_id <> 1');
   await E.enBase(viejo, "UPDATE users SET name = CASE email WHEN 'super@test.local' THEN 'SUP VIEJO' WHEN 'vend1@test.local' THEN 'Vera Viejo' WHEN 'vend2@test.local' THEN 'Vito Viejo' ELSE name END");
   await E.enBase(viejo, "INSERT INTO leads (nombre, telefono, modelo, marca, estado, assigned_to) SELECT 'Quiere Amarok', '1160000001', 'Amarok', 'vw', 'contactado', id FROM users WHERE email = 'vend2@test.local'");
+  await E.enBase(viejo, "UPDATE users SET email = 'VERA VIEJO' WHERE email = 'vend1@test.local'"); // entran con un nombre, como en los CRMs viejos
   await require('../services/pase/origen').guardar('goldplan', viejo.dbUrl);
 
   // Base vacía para el alta de un tenant desde el panel ("usar una base existente")

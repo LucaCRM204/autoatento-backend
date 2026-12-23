@@ -55,6 +55,8 @@ function remitente() {
  * Devuelve { ok, via } y nunca tira: un email que no sale no rompe el flujo.
  */
 async function enviar(msg) {
+  // Usuarios de los CRMs viejos que entran con un nombre: no hay a dónde mandarles un email
+  if (!/@/.test(String(msg.para || ''))) return { ok: false, motivo: 'sin_email', link: msg.link };
   const html = plantilla(msg);
   const text = textoPlano(msg);
   if (process.env.MAIL_TRANSPORT === 'memoria') {
