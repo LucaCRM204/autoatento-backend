@@ -156,8 +156,11 @@ router.get('/leads/:leadId', authenticateToken, requirePermiso('whatsapp', 'ver'
         ORDER BY id DESC LIMIT 300`,
       k.length >= 8 ? [lead.id, `%${k}`] : [lead.id]);
     const { conv } = await charlaDelLead(lead);
+    const bot = waBot();
     res.json({
       ok: true,
+      // Los bots propios de los CRMs migrados aceptan audios (/api/send-audio); el de la plataforma, no
+      puedeAudio: bot.tipo === 'propio' && !!bot.url,
       conversation: conv && {
         phone: conv.phone,
         nombre: conv.nombre,
@@ -246,6 +249,34 @@ router.post('/leads/:leadId/send-image', authenticateToken, requirePermiso('what
     return res.status(400).json({ ok: false, error: 'Mandá una imagen JPG, PNG o WEBP' });
   }
   await enviarPorBot(req, res, { texto: String(caption || '').slice(0, 1000), imagen: { base64, mimetype } });
+});
+
+// POST audio (base64) — solo por los bots propios de cada concesionaria (mismo contrato que usaban sus CRMs)
+const MIME_AUDIO = /^audio\/(webm|ogg|mpeg|mp4|aac|x-m4a|wav)(;.*)?$/;
+router.post('/leads/:leadId/send-audio', authenticateToken, requirePermiso('whatsapp', 'crear'), async (req, res) => {
+  const { base64, mimetype } = req.body || {};
+  if (!base64 || !MIME_AUDIO.test(mimetype || '')) return res.status(400).json({ ok: false, error: 'Mandá un audio' });
+  const buf = Buffer.from(String(base64), 'base64');
+  if (!buf.length || buf.length > 10 * 1024 * 1024) return res.status(400).json({ ok: false, error: 'El audio tiene que pesar menos de 10 MB' });
+  const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
+  if (error) return responderError(res, error);
+  const bot = waBot();
+  if (bot.tipo !== 'propio' || !bot.url) return res.status(409).json({ ok: false, error: 'Este número de WhatsApp no permite mandar audios desde el CRM' });
+  const { phone, session } = await charlaDelLead(lead);
+  const sessionId = session || (lead.assigned_to ? `user_${lead.assigned_to}` : '');
+  if (!sessionId) return res.status(409).json({ ok: false, error: 'El lead no tiene vendedor asignado' });
+  try {
+    const qs = new URLSearchParams({ phone: phone || telefonoWhatsApp(lead.telefono), sessionId });
+    await axios.post(`${bot.url}/api/send-audio?${qs}`, buf, {
+      headers: { 'Content-Type': String(mimetype).split(';')[0], 'x-agent-key': bot.key },
+      timeout: 60000, maxBodyLength: 12 * 1024 * 1024,
+    });
+    res.json({ ok: true });
+  } catch (e) {
+    const msg = e.response?.data?.error || 'El bot de WhatsApp no respondió';
+    console.error('[whatsapp] audio:', msg);
+    res.status(502).json({ ok: false, error: msg });
+  }
 });
 
 // POST tomar la charla (el bot se calla) o devolvérsela al bot

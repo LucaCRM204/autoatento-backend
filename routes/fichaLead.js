@@ -6,6 +6,7 @@
  *                                       (?desde&hasta&canal=google-ads|sin)
  *   GET /api/leads/:id/ficha            todo lo del lead en una sola respuesta
  *   GET /api/leads/:id/origen/imagen    copia propia de la imagen del anuncio
+ *   POST /api/leads/:id/llamadas        registrar una llamada (duración, resultado, notas)
  *
  * Va montado ANTES del router de leads (si no, "/reporte-publicidad" lo
  * tomaría GET /:id). Mismos permisos que el resto: cada uno ve los leads de
@@ -13,7 +14,7 @@
  */
 const router = require('express').Router();
 const pool = require('../db');
-const { authenticateToken } = require('../middleware/auth');
+const { authenticateToken, requirePermiso } = require('../middleware/auth');
 const acceso = require('../services/acceso');
 const origen = require('../services/origen');
 const { crmTenant } = require('../tenancy/settings');
@@ -24,6 +25,10 @@ const corto = (s, n = 160) => {
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 };
 const clave = (tel) => String(tel || '').replace(/\D/g, '').slice(-10);
+const RESULTADOS_LLAMADA = {
+  contactado: 'Contactado', no_atiende: 'No atiende', interesado: 'Interesado',
+  no_interesado: 'No interesado', callback: 'Volver a llamar', buzon: 'Buzón de voz',
+};
 const fechaIso = (d) => (d instanceof Date ? d.toISOString() : d ? new Date(d).toISOString() : null);
 
 // ─────────────────────────────────────────────
@@ -90,7 +95,7 @@ router.get('/:id/ficha', authenticateToken, async (req, res) => {
 
     // Todo en paralelo: es una sola pantalla y cada consulta es independiente
     const k = clave(lead.telefono);
-    const [[[vend]], [[creador]], [historial], [notas], [recordatorios], [mensajes], datosOrigen] = await Promise.all([
+    const [[[vend]], [[creador]], [historial], [notas], [recordatorios], [mensajes], datosOrigen, [llamadas]] = await Promise.all([
       lead.assigned_to ? pool.execute('SELECT id, name, role, active FROM users WHERE id = ?', [lead.assigned_to]) : [[null]],
       lead.created_by ? pool.execute('SELECT name FROM users WHERE id = ?', [lead.created_by]) : [[null]],
       pool.execute(
@@ -107,6 +112,10 @@ router.get('/:id/ficha', authenticateToken, async (req, res) => {
            FROM wa_messages WHERE lead_id = ? ${k.length >= 8 ? 'OR phone LIKE ?' : ''}
           ORDER BY id DESC LIMIT 500`, k.length >= 8 ? [lead.id, `%${k}`] : [lead.id]),
       origen.deLead(lead),
+      pool.execute(
+        `SELECT c.id, c.duracion_segundos, c.resultado, c.notas, c.created_at, u.name AS usuario
+           FROM call_logs c LEFT JOIN users u ON u.id = c.user_id
+          WHERE c.lead_id = ? ORDER BY c.id DESC LIMIT 100`, [lead.id]),
     ]);
     mensajes.reverse();
 
@@ -130,6 +139,11 @@ router.get('/:id/ficha', authenticateToken, async (req, res) => {
     for (const n of notas) eventos.push({ tipo: 'nota', cuando: fechaIso(n.timestamp), quien: n.usuario, texto: corto(n.texto, 400) });
     for (const r of recordatorios) {
       eventos.push({ tipo: 'recordatorio', cuando: fechaIso(r.created_at), quien: r.creado_por, texto: `Recordatorio para el ${r.fecha.split('-').reverse().join('/')} ${r.hora}: ${corto(r.descripcion, 200)}${r.completado ? ' (hecho)' : ''}` });
+    }
+    for (const c of llamadas) {
+      const dur = Number(c.duracion_segundos) || 0;
+      const durTxt = dur ? ` (${Math.floor(dur / 60)}:${String(dur % 60).padStart(2, '0')})` : '';
+      eventos.push({ tipo: 'llamada', cuando: fechaIso(c.created_at), quien: c.usuario, texto: `Llamada: ${RESULTADOS_LLAMADA[c.resultado] || c.resultado}${durTxt}${c.notas ? ` — ${corto(c.notas, 200)}` : ''}` });
     }
     const QUIEN_MSG = { bot: 'Bot', vendedor: 'Vendedor', agente: 'Agente IA', cliente: 'Cliente' };
     for (const m of mensajes) {
@@ -159,11 +173,34 @@ router.get('/:id/ficha', authenticateToken, async (req, res) => {
       eventos,
       notas,
       recordatorios: recordatorios.map((r) => ({ ...r, completado: !!r.completado })),
+      llamadas,
+      resultados_llamada: RESULTADOS_LLAMADA,
       mensajes: require('../services/waBot').conLinks(req, mensajes),
     });
   } catch (e) {
     console.error('[ficha]', e);
     res.status(500).json({ ok: false, error: 'No se pudo cargar la ficha del lead' });
+  }
+});
+
+// Registrar una llamada al lead (lo que en los CRMs viejos era el panel de llamadas)
+router.post('/:id/llamadas', authenticateToken, requirePermiso('leads', 'editar'), async (req, res) => {
+  try {
+    const lead = await acceso.leadAccesible(req, res, req.params.id);
+    if (!lead) return;
+    const resultado = String(req.body?.resultado || '');
+    if (!RESULTADOS_LLAMADA[resultado]) return res.status(400).json({ ok: false, error: 'Elegí cómo salió la llamada' });
+    const dur = Math.max(0, Math.min(6 * 3600, parseInt(req.body?.duracion_segundos, 10) || 0));
+    const notas = String(req.body?.notas || '').trim().slice(0, 2000) || null;
+    const [r] = await pool.execute(
+      'INSERT INTO call_logs (lead_id, user_id, telefono, duracion_segundos, resultado, notas) VALUES (?, ?, ?, ?, ?, ?)',
+      [lead.id, req.user.id, String(lead.telefono || '').replace(/\D/g, '').slice(0, 60) || null, dur, resultado, notas]);
+    await pool.execute('UPDATE leads SET updated_at = NOW() WHERE id = ?', [lead.id]).catch(() => {});
+    acceso.emitLead('lead:updated', lead).catch(() => {});
+    res.status(201).json({ ok: true, id: r.insertId });
+  } catch (e) {
+    console.error('[llamadas]', e);
+    res.status(500).json({ ok: false, error: 'No se pudo guardar la llamada' });
   }
 });
 
