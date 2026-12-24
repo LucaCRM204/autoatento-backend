@@ -11,7 +11,7 @@ const err = (m, status = 400) => Object.assign(new Error(m), { status });
 /** Estados que no son "en trabajo" (por defecto no pasan). */
 const CERRADOS = ['perdido', 'numero_invalido', 'vendido', 'rechazado_supervisor', 'rechazado_scoring'];
 const EN_TRABAJO = ['nuevo', 'contactado', 'interesado', 'negociacion'];
-/** Los únicos estados que pasan por defecto (filtro definitivo del 2026-12-23), de leads de los últimos MESES meses. */
+/** Los únicos estados que pasan por defecto, de los últimos MESES meses: por fecha de entrada, y los vendidos por fecha de VENTA. */
 const PASAN = [...EN_TRABAJO, 'vendido'];
 const MESES = 2;
 const LIDERES = [3, 4];
@@ -93,6 +93,33 @@ async function usuarios(c, p) {
   }));
 }
 
+/**
+ * Fecha de venta de los leads vendidos: la del scoring; si no, cuándo pasó a vendido según el historial;
+ * si no, el último cambio de estado. leads: filas con id, last_status_change, updated_at y created_at -> Map id -> fecha
+ */
+async function fechasDeVenta(c, leads) {
+  const out = new Map(leads.map((l) => [Number(l.id), l.last_status_change || l.updated_at || l.created_at]));
+  const conScoring = await hayTabla(c, 'ventas_scoring');
+  const ids = [...out.keys()];
+  for (let i = 0; i < ids.length; i += 1000) {
+    const g = ids.slice(i, i + 1000);
+    const [h] = await c.query("SELECT lead_id, MAX(created_at) f FROM lead_history WHERE lead_id IN (?) AND field_name = 'Estado' AND new_value = 'vendido' GROUP BY lead_id", [g]);
+    for (const x of h) out.set(Number(x.lead_id), String(x.f).slice(0, 19));
+    if (!conScoring) continue;
+    const [s] = await c.query('SELECT lead_id, MAX(fecha_venta) f FROM ventas_scoring WHERE lead_id IN (?) AND fecha_venta IS NOT NULL GROUP BY lead_id', [g]);
+    for (const x of s) out.set(Number(x.lead_id), `${String(x.f).slice(0, 10)} 12:00:00`); // al mediodía: el mismo día en cualquier huso
+  }
+  return out;
+}
+
+/** Leads vendidos desde `desde` (por fecha de venta, sin importar cuándo entraron) -> Map id -> { a: vendedor, fecha } */
+async function vendidosDesde(c, desde, duenos = null) {
+  if (duenos && !duenos.length) return new Map();
+  const [r] = await c.query(`SELECT id, assigned_to a, last_status_change, updated_at, created_at FROM leads WHERE estado = 'vendido' AND assigned_to IS NOT NULL${duenos ? ' AND assigned_to IN (?)' : ''}`, duenos ? [duenos] : []);
+  const f = await fechasDeVenta(c, r);
+  return new Map(r.filter((l) => String(f.get(Number(l.id))) >= desde).map((l) => [Number(l.id), { a: Number(l.a), fecha: f.get(Number(l.id)) }]));
+}
+
 /** Fecha por defecto: hace 2 meses (YYYY-MM-DD). */
 function haceMeses(n = MESES, hoy = new Date()) {
   const d = new Date(Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth() - n, 1));
@@ -114,11 +141,11 @@ async function equipos(c, p, { desde = haceMeses() } = {}) {
     `SELECT assigned_to a, estado e, ${conMarca ? 'marca' : 'NULL AS marca'}, modelo, COUNT(*) n FROM leads WHERE created_at >= ? AND assigned_to IS NOT NULL GROUP BY 1, 2, 3, 4`, [desde]);
   const { real } = require('./marcas');
   const cuenta = new Map();
+  const de = (id) => { if (!cuenta.has(id)) cuenta.set(id, { trabajo: 0, vendidos: 0, marcas: {} }); return cuenta.get(id); };
+  for (const { a } of (await vendidosDesde(c, desde)).values()) de(a).vendidos++;
   for (const r of ls) {
     const id = Number(r.a);
-    if (!cuenta.has(id)) cuenta.set(id, { trabajo: 0, vendidos: 0, marcas: {} });
-    const x = cuenta.get(id); const n = Number(r.n);
-    if (r.e === 'vendido') x.vendidos += n;
+    const x = de(id); const n = Number(r.n);
     if (!EN_TRABAJO.includes(r.e || 'nuevo')) continue;
     x.trabajo += n;
     const m = real(r, { perfil: p, marcasVendedor: por.get(id)?.marcas });
@@ -167,4 +194,4 @@ async function equipos(c, p, { desde = haceMeses() } = {}) {
   }).sort((a, b) => String(a.gerente).localeCompare(b.gerente) || (a.supervisor ? 1 : 0) - (b.supervisor ? 1 : 0) || a.nombre.localeCompare(b.nombre));
 }
 
-module.exports = { conectar, perfil, guardar, listar, leer, usuarios, equipos, haceMeses, hayTabla, CERRADOS, EN_TRABAJO, PASAN, MESES, err };
+module.exports = { conectar, perfil, guardar, listar, leer, usuarios, equipos, fechasDeVenta, vendidosDesde, haceMeses, hayTabla, CERRADOS, EN_TRABAJO, PASAN, MESES, err };

@@ -294,6 +294,34 @@ describe('pase de equipos', () => {
     }
   });
 
+  it('los vendidos se cuentan por fecha de venta; quien no pasa puede entregar sus leads; scoring corre primero', async () => {
+    const lead = async (nombre, estado, quien, creado, vendido) => {
+      const { insertId } = await enV("INSERT INTO leads (nombre, marca, modelo, estado, assigned_to, created_at, last_status_change) VALUES (?, 'fiat', 'Toro', ?, ?, ?, ?)", [nombre, estado, quien, creado, vendido || creado]);
+      if (vendido) await enV("INSERT INTO lead_history (lead_id, action, field_name, old_value, new_value, user_id, user_name, created_at) VALUES (?, 'cambio', 'Estado', 'nuevo', 'vendido', ?, 'x', ?)", [insertId, quien, vendido]);
+      return insertId;
+    };
+    const { insertId: cuenta } = await enV("INSERT INTO users (name, email, password, role, reportsTo, active) VALUES ('Datos viejos', 'datos', 'x', 'vendedor', ?, 1)", [ids.ger]);
+    await lead('FV viejo vendido ahora', 'vendido', ids.a, '2025-02-01 10:00:00', '2026-12-10 10:00:00');
+    await lead('FV viejo vendido antes', 'vendido', ids.a, '2025-02-01 10:00:00', '2025-03-10 10:00:00');
+    await lead('FV viejo en curso', 'interesado', ids.a, '2025-02-01 10:00:00');
+    await lead('FV entrega', 'interesado', cuenta, '2026-12-10 10:00:00'); await lead('FV entrega vieja', 'interesado', cuenta, '2025-02-01 10:00:00');
+    const id = await cargar({ cabeza_id: ids.sup, nombre: 'ventas', destino_slug: N2.slug, usuarios: [ids.sup, ids.a, ids.b], opciones: { desde: '2026-12-01', inactivos: 'repartir', entregan: [cuenta] } });
+    const sc = await cargar({ cabeza_id: ids.ger, nombre: 'primero', destino_slug: N2.slug, usuarios: [ids.ger], opciones: { desde: '2026-12-01', primero: true } });
+    const r = await llamar('post', `/destino/${N2.slug}/ejecutar`).send({ confirmacion: N2.slug });
+    assert.equal(r.body.pases[0], sc, JSON.stringify(r.body));
+    const p = await E.esperar(async () => { const x = await uno(id); return ['pasado', 'error'].includes(x.estado) ? x : null; }, { cada: 100, ms: 20000 });
+    assert.equal(p.estado, 'pasado', JSON.stringify(p.resultado));
+    const l = await E.enBase(N2, "SELECT l.nombre, l.estado, u.email, DATE_FORMAT(l.vendido_at, '%Y-%m-%d') d FROM leads l JOIN users u ON u.id = l.assigned_to WHERE l.nombre LIKE 'FV %' ORDER BY l.nombre");
+    assert.deepEqual(l.map((x) => [x.nombre, x.estado, x.d]), [['FV entrega', 'rellamado', null], ['FV viejo vendido ahora', 'vendido', '2026-12-10']]);
+    assert.ok(['Ana', 'Beto'].includes(l[0].email)); assert.equal(await contar(N2, 'users', "email = 'datos'"), 0);
+    // El equipo muestra las ventas con el mismo criterio
+    const eq = (await llamar('get', '/origenes/goldplan/equipos?desde=2026-12-01')).body.equipos.find((x) => x.cabeza_id === ids.sup);
+    assert.equal(eq.usuarios.find((u) => u.id === ids.a).vendidos, 1);
+    for (const x of [id, sc]) { assert.equal((await llamar('post', `/${x}/deshacer`).send({ confirmacion: N2.slug, forzar: true })).status, 200); assert.equal((await llamar('delete', `/${x}`)).status, 200); }
+    assert.equal((await llamar('post', `/${pB}/deshacer`).send({ confirmacion: N2.slug, forzar: true })).status, 200);
+    await enV("DELETE FROM leads WHERE nombre LIKE 'FV %'"); await enV('UPDATE users SET active = 0 WHERE id = ?', [cuenta]);
+  });
+
   it('Excel: baja con todos los equipos, se lee completo y marca lo que no entiende', async () => {
     const ExcelJS = require('exceljs');
     const baja = await llamar('get', '/excel').buffer(true).parse((res, cb) => { const b = []; res.on('data', (x) => b.push(x)); res.on('end', () => cb(null, Buffer.concat(b))); });
