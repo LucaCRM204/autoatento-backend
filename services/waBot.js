@@ -69,6 +69,20 @@ async function guardarMedia({ phone, tipo, mime, nombre, base64 }) {
   return `wa-media:${token}`;
 }
 
+/** Saca un adjunto que no llegó a mandarse. */
+const borrarMedia = (mediaUrl) => pool.execute('DELETE FROM wa_media WHERE token = ?', [String(mediaUrl).replace('wa-media:', '')]).catch(() => {});
+
+/** Manda un adjunto guardado: solo lo que el navegador puede mostrar sin riesgo va "en línea"; el resto se descarga. */
+function responderMedia(res, m) {
+  const mime = String(m.mime || '').split(';')[0].trim().toLowerCase();
+  const seguro = /^(image\/(jpeg|png|webp|gif)|audio\/[\w.+-]+|video\/[\w.+-]+|application\/pdf)$/.test(mime);
+  res.set('Content-Type', seguro ? mime : 'application/octet-stream');
+  res.set('Content-Disposition', `${seguro ? 'inline' : 'attachment'}; filename="${String(m.nombre || 'archivo').replace(/[^\w.\- ]/g, '_')}"`);
+  res.set('Cache-Control', 'private, no-store');
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.send(m.datos);
+}
+
 /** Base pública de la API (para armar links que se abren desde el navegador). */
 function baseApi(req) {
   const env = String(process.env.PUBLIC_API_URL || '').replace(/\/$/, '');
@@ -76,22 +90,22 @@ function baseApi(req) {
   return `${req.protocol}://${req.get('host')}/api`;
 }
 
-/** 'wa-media:<token>' -> link absoluto (el token es el permiso: 160 bits al azar). */
-function linkMedia(req, mediaUrl, slug = currentTenant()?.slug) {
-  // Los bots propios guardan sus archivos ellos y anotan la ruta (/media/...)
-  if (/^\/media\/[\w.-]+$/.test(String(mediaUrl || ''))) {
-    const b = waBot();
-    return b.tipo === 'propio' && b.url ? `${b.url}${mediaUrl}` : mediaUrl;
-  }
+/**
+ * Dónde pide el CRM un adjunto, CON la sesión del usuario (no hay links públicos). `base` es la ruta que
+ * controla el acceso: /whatsapp/leads/<id> o /agenda/mensajes/<tel>.
+ *   'wa-media:<token>' -> <base>/media/<token>      '/media/x.jpg' (bot propio viejo) -> <base>/media-bot/x.jpg
+ */
+function linkMedia(base, mediaUrl) {
   const m = /^wa-media:([a-f0-9]{40})$/.exec(String(mediaUrl || ''));
-  if (!m) return mediaUrl;
-  return `${baseApi(req)}/t/${slug}/whatsapp/media/${m[1]}`;
+  if (m) return `${base}/media/${m[1]}`;
+  const viejo = /^\/media\/([\w.-]+)$/.exec(String(mediaUrl || ''));
+  return viejo ? `${base}/media-bot/${viejo[1]}` : null;
 }
 
 /** Id del usuario dueño del número a partir de la sesión del bot (user_22, sup_507, ger_21); null si es de otro CRM. */
 const usuarioDeSesion = (s) => Number(/^(?:user|sup|ger)_(\d+)$/.exec(String(s || ''))?.[1]) || null;
 
-const conLinks = (req, mensajes) => mensajes.map((m) => (m.media_url ? { ...m, media_url: linkMedia(req, m.media_url) } : m));
+const conLinks = (leadId, mensajes) => mensajes.map((m) => (m.media_url ? { ...m, media_url: linkMedia(`/whatsapp/leads/${leadId}`, m.media_url) } : m));
 
 // ---------- charlas ----------
 
@@ -123,6 +137,16 @@ async function pausar(telefono, motivo) {
   await asegurarConversacion(telefono);
   await pool.execute(`UPDATE wa_conversations SET vendor_takeover = ?, pausa_motivo = ?, ${MARCAR_PAUSA} WHERE phone = ?`,
     [motivo ? 1 : 0, motivo || null, motivo ? ahoraIso() : null, digits(telefono)]);
+}
+
+/**
+ * Vuelve a activar el bot en una charla. Los bots de Fiat y Peugeot dejan de atender cuando entregan el lead:
+ * la marca `reactivado` les dice que atiendan de nuevo.
+ */
+async function reactivar(telefono) {
+  await pausar(telefono, null);
+  await pool.execute(
+    "UPDATE wa_conversations SET step = 'conversando', data = JSON_SET(COALESCE(data, JSON_OBJECT()), '$.reactivado', CAST('true' AS JSON)) WHERE phone = ? AND step = 'lead_enviado'", [digits(telefono)]);
 }
 
 /** Pausa la charla del teléfono que coincida (por los últimos 10 dígitos), si existe. */
@@ -231,7 +255,7 @@ async function marcarBaja(telefono) {
 }
 
 module.exports = {
-  SESION, usaBotPymeatenta, llamarBot, estadoConexion, guardarMedia, linkMedia, conLinks, usuarioDeSesion, baseApi,
-  leadDe, conversacion, asegurarConversacion, pausar, pausarPorClave, guardarMensaje, historial, estadoCharla, escribioAlguna, marcarBaja,
+  SESION, usaBotPymeatenta, llamarBot, estadoConexion, guardarMedia, borrarMedia, responderMedia, linkMedia, conLinks, usuarioDeSesion, baseApi,
+  leadDe, conversacion, asegurarConversacion, pausar, reactivar, pausarPorClave, guardarMensaje, historial, estadoCharla, escribioAlguna, marcarBaja,
   reanudarSiCorresponde, datosDe,
 };

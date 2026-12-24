@@ -2029,15 +2029,18 @@ describe('Bot de WhatsApp de Sando Call (pymeatenta-bot)', () => {
     assert.equal(chat.status, 200, txt(chat));
     assert.equal(chat.body.messages.length, 2);
     const conAudio = chat.body.messages.find((m) => m.media_type === 'audio');
-    assert.match(conAudio.media_url, new RegExp(`^http://127\\.0\\.0\\.1:\\d+/api/t/${W.slug}/whatsapp/media/[a-f0-9]{40}$`));
-    const bajado = await fetch(conAudio.media_url);
+    assert.match(conAudio.media_url, new RegExp(`^/whatsapp/leads/${W.leadBot}/media/[a-f0-9]{40}$`));
+    const url = `${srv.base}/api/t/${W.slug}${conAudio.media_url}`;
+    assert.equal((await fetch(url)).status, 401, 'sin sesión no se ve');
+    const conSesion = { headers: { Authorization: comoW(api().get('/api')).get('Authorization') } };
+    const bajado = await fetch(url, conSesion);
     assert.equal(bajado.status, 200);
     assert.equal(bajado.headers.get('content-type'), 'audio/ogg');
-    assert.equal(bajado.headers.get('cross-origin-resource-policy'), 'cross-origin');
+    assert.equal(bajado.headers.get('cache-control'), 'private, no-store');
     assert.equal(Buffer.from(await bajado.arrayBuffer()).toString(), audio.toString());
-    assert.equal((await fetch(conAudio.media_url.replace(/[a-f0-9]{40}$/, 'a'.repeat(40)))).status, 404);
+    assert.equal((await fetch(url.replace(/[a-f0-9]{40}$/, 'a'.repeat(40)), conSesion)).status, 404);
     const ficha = await comoW(api().get(`/api/leads/${W.leadBot}/ficha`));
-    assert.ok(ficha.body.mensajes.some((m) => /^http/.test(m.media_url || '')), 'la ficha también trae el link');
+    assert.ok(ficha.body.mensajes.some((m) => /^\/whatsapp\/leads\//.test(m.media_url || '')), 'la ficha también trae el link');
   });
 
   it('wa-lead actualiza la temperatura del lead (no lo crea)', async () => {

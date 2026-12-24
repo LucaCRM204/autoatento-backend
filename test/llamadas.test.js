@@ -21,12 +21,12 @@ describe('llamadas y audios desde la ficha', () => {
   let ow; let v1; let v2;
 
   before(async () => {
-    // Bot falso: guarda lo que le llega a /api/send-audio
+    // Bot falso: guarda lo que le llega a /api/agent/send
     bot = http.createServer((req, res) => {
       const partes = [];
       req.on('data', (c) => partes.push(c));
       req.on('end', () => {
-        recibidos.push({ url: req.url, tipo: req.headers['content-type'], bytes: Buffer.concat(partes).length });
+        recibidos.push({ url: req.url, body: JSON.parse(Buffer.concat(partes).toString() || '{}') });
         res.setHeader('Content-Type', 'application/json');
         res.end('{"ok":true}');
       });
@@ -35,6 +35,7 @@ describe('llamadas y audios desde la ficha', () => {
     E = require('../testing/entorno');
     await E.preparar();
     A = await E.crearTenant('llam', { config: { wa_bot_url: `http://127.0.0.1:${bot.address().port}` } });
+    await require('../tenancy/provision').actualizarTenant(A.id, { config: { wa_bot_key: 'k'.repeat(30) } });
     const { levantarServer } = require('../scripts/lib/test-server');
     srv = await levantarServer({ TENANTS_SOLO_PREFIJO: E.PREFIJO, TENANT_CACHE_TTL_MS: '500', AGENT_DISABLED: '1', RESEND_API_KEY: '' });
     for (const [k, email] of [['ow', 'owner@test.local'], ['v1', 'vend1@test.local'], ['v2', 'vend2@test.local']]) {
@@ -66,16 +67,21 @@ describe('llamadas y audios desde la ficha', () => {
     assert.ok([403, 404].includes(ajeno.status), `status ${ajeno.status}`);
   });
 
-  it('manda el audio al bot propio con el teléfono y la sesión del vendedor', async () => {
+  it('el audio grabado se convierte en nota de voz y se manda por el bot propio', async () => {
     const charla = await v1('get', `/api/whatsapp/leads/${A.ids.lead}`);
     assert.equal(charla.body.puedeAudio, true);
-    const audio = Buffer.alloc(2048, 7).toString('base64');
+    // Un segundo de audio de verdad, como lo graba Chrome
+    const audio = require('child_process').execFileSync(require('ffmpeg-static'), ['-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'libopus', '-f', 'webm', 'pipe:1']).toString('base64');
     const r = await v1('post', `/api/whatsapp/leads/${A.ids.lead}/send-audio`).send({ base64: audio, mimetype: 'audio/webm;codecs=opus' });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const ult = recibidos.at(-1);
-    assert.match(ult.url, /^\/api\/send-audio\?phone=\d+&sessionId=user_\d+$/);
-    assert.equal(ult.tipo, 'audio/webm');
-    assert.equal(ult.bytes, 2048);
+    assert.equal(ult.url, '/api/agent/send');
+    assert.equal(ult.body.sentBy, 'vendedor');
+    const [m] = await E.enBase(A, 'SELECT * FROM wa_media WHERE token = ?', [ult.body.media.replace('wa-media:', '')]);
+    assert.equal(m.mime, 'audio/ogg; codecs=opus');
+    assert.equal(m.datos.subarray(0, 4).toString(), 'OggS');
+    assert.ok(m.datos.includes('OpusHead'));
+    assert.equal((await v1('post', `/api/whatsapp/leads/${A.ids.lead}/send-audio`).send({ base64: Buffer.alloc(2048, 7).toString('base64'), mimetype: 'audio/webm' })).status, 400, 'algo que no es un audio');
     assert.equal((await v1('post', `/api/whatsapp/leads/${A.ids.lead}/send-audio`).send({ base64: audio, mimetype: 'text/plain' })).status, 400);
     const ajeno = await v2('post', `/api/whatsapp/leads/${A.ids.lead}/send-audio`).send({ base64: audio, mimetype: 'audio/ogg' });
     assert.ok([403, 404].includes(ajeno.status), `status ${ajeno.status}`);

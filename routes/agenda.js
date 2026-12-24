@@ -268,8 +268,13 @@ router.get('/mensajes/:tel', h(async (req, res) => {
     ok: true, telefono: tel, nombre: cliente?.nombre || c?.nombre || null, cliente_id: cliente?.id || null,
     bot_activo: c ? !c.vendor_takeover : true, pausa_motivo: c?.pausa_motivo || null, baja: !!c?.baja,
     proximos: cliente ? await turnos.proximosDeCliente(cliente.id) : [],
-    mensajes: msgs.reverse().map((m) => ({ id: m.id, direccion: m.direction, enviado_por: m.sent_by, texto: m.message, media: m.media_type ? { tipo: m.media_type, url: waBot.linkMedia(req, m.media_url) } : null, at: m.created_at })),
+    mensajes: msgs.reverse().map((m) => ({ id: m.id, direccion: m.direction, enviado_por: m.sent_by, texto: m.message, media: m.media_type ? { tipo: m.media_type, url: waBot.linkMedia(`/agenda/mensajes/${tel}`, m.media_url) } : null, at: m.created_at })),
   });
+}));
+router.get('/mensajes/:tel/media/:token', h(async (req, res) => {
+  const [[m]] = await pool.execute('SELECT mime, nombre, datos FROM wa_media WHERE token = ? AND phone = ?', [String(req.params.token), telParam(req)]);
+  if (!m) return res.status(404).json({ ok: false, error: 'No se encontró el archivo' });
+  waBot.responderMedia(res, m);
 }));
 router.post('/mensajes/:tel/enviar', h(async (req, res) => {
   const tel = telParam(req);

@@ -418,7 +418,7 @@ TOOLS.push({
     if (rec[0].n) fail('Ya se le mandó un seguimiento en las últimas 48 h');
 
     try {
-      await axios.post(`${bot.url}/api/agent/send`, { userId, phone, texto },
+      await axios.post(`${bot.url}/api/agent/send`, { userId, phone, texto, sesion: session_id },
         { headers: { 'x-agent-key': bot.key }, timeout: 20000 });
     } catch (e) {
       fail(`El bot no pudo mandarlo: ${e.response?.data?.error || e.message}`);

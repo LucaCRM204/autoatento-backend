@@ -18,6 +18,7 @@ const { authenticateToken, requirePermiso } = require('../middleware/auth');
 
 const { waBot } = require('../tenancy/settings');
 const wa = require('../services/waBot');
+const lineas = require('../services/waLineas');
 
 const router = express.Router();
 
@@ -122,25 +123,42 @@ router.get('/estado', authenticateToken, async (req, res) => {
 });
 
 /**
- * GET /api/t/<slug>/whatsapp/media/:token — foto, audio o documento de un chat.
- * Sin login: el token (160 bits al azar) es el permiso, como los links de WhatsApp.
+ * Foto, audio, video o archivo de la charla de un lead. Con login y solo para quien ve ESE lead:
+ * el archivo tiene que ser del teléfono del lead o de un mensaje suyo.
  */
-router.get('/media/:token', async (req, res) => {
+async function esDelLead(lead, phone, mediaUrl) {
+  const k = clave(lead.telefono);
+  if (k.length >= 8 && clave(phone) === k) return true;
+  const [r] = await pool.execute('SELECT 1 FROM wa_messages WHERE lead_id = ? AND media_url = ? LIMIT 1', [lead.id, mediaUrl]);
+  return r.length > 0;
+}
+router.get('/leads/:leadId/media/:token', authenticateToken, requirePermiso('whatsapp', 'ver'), async (req, res) => {
   try {
-    if (!/^[a-f0-9]{40}$/.test(req.params.token)) return res.status(404).end();
-    const [[m]] = await pool.execute('SELECT mime, nombre, datos FROM wa_media WHERE token = ?', [req.params.token]);
-    if (!m) return res.status(404).end();
-    res.set('Content-Type', m.mime);
-    res.set('Cache-Control', 'private, max-age=86400');
-    res.set('Cross-Origin-Resource-Policy', 'cross-origin');
-    res.set('X-Content-Type-Options', 'nosniff');
-    if (!/^(image|audio|video)\//.test(m.mime)) {
-      res.set('Content-Disposition', `attachment; filename="${String(m.nombre || 'archivo').replace(/[^\w.\- ]/g, '_')}"`);
-    }
-    res.send(m.datos);
+    const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
+    if (error) return responderError(res, error);
+    const { token } = req.params;
+    const [[m]] = /^[a-f0-9]{40}$/.test(token) ? await pool.execute('SELECT phone, mime, nombre, datos FROM wa_media WHERE token = ?', [token]) : [[]];
+    if (!m || !(await esDelLead(lead, m.phone, `wa-media:${token}`))) return res.status(404).json({ ok: false, error: 'No se encontró el archivo' });
+    wa.responderMedia(res, m);
   } catch (e) {
     console.error('[whatsapp] media:', e.message);
-    res.status(500).end();
+    res.status(500).json({ ok: false, error: 'No se pudo abrir el archivo' });
+  }
+});
+// Archivos que un bot propio guardó en su carpeta antes de pasar: se los pide el CRM con su clave
+router.get('/leads/:leadId/media-bot/:archivo', authenticateToken, requirePermiso('whatsapp', 'ver'), async (req, res) => {
+  try {
+    const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
+    if (error) return responderError(res, error);
+    const { archivo } = req.params; const bot = waBot();
+    const [[m]] = /^[\w-]+\.\w+$/.test(archivo) && bot.tipo === 'propio'
+      ? await pool.execute('SELECT phone, media_type FROM wa_messages WHERE media_url = ? LIMIT 1', [`/media/${archivo}`]) : [[]];
+    if (!m || !(await esDelLead(lead, m.phone, `/media/${archivo}`))) return res.status(404).json({ ok: false, error: 'No se encontró el archivo' });
+    const r = await axios.get(`${bot.url}/media/${archivo}`, { headers: { 'x-agent-key': bot.key }, responseType: 'arraybuffer', timeout: 20000, maxContentLength: 20 * 1024 * 1024 });
+    wa.responderMedia(res, { mime: r.headers['content-type'], nombre: archivo, datos: Buffer.from(r.data) });
+  } catch (e) {
+    console.error('[whatsapp] media del bot:', e.message);
+    res.status(502).json({ ok: false, error: 'No se pudo abrir el archivo' });
   }
 });
 
@@ -155,12 +173,13 @@ router.get('/leads/:leadId', authenticateToken, requirePermiso('whatsapp', 'ver'
         WHERE lead_id = ? ${k.length >= 8 ? 'OR phone LIKE ?' : ''}
         ORDER BY id DESC LIMIT 300`,
       k.length >= 8 ? [lead.id, `%${k}`] : [lead.id]);
-    const { conv } = await charlaDelLead(lead);
-    const bot = waBot();
+    const { conv, session } = await charlaDelLead(lead);
+    const linea = await lineas.lineaDe(session);
     res.json({
       ok: true,
-      // Los bots propios de los CRMs migrados aceptan audios (/api/send-audio); el de la plataforma, no
-      puedeAudio: bot.tipo === 'propio' && !!bot.url,
+      // Los bots propios mandan notas de voz; el de la plataforma, no
+      puedeAudio: ['propio', 'prueba'].includes(linea.tipo),
+      linea: { tipo: linea.tipo, conectada: linea.conectada, aviso: linea.aviso },
       conversation: conv && {
         phone: conv.phone,
         nombre: conv.nombre,
@@ -169,10 +188,12 @@ router.get('/leads/:leadId', authenticateToken, requirePermiso('whatsapp', 'ver'
         origen: conv.origen,
         vendorTakeover: !!conv.vendor_takeover,
         leadSent: !!conv.lead_sent,
+        // Ya se lo pasó a un asesor: el bot no contesta más, aunque nadie lo haya pausado a mano
+        derivado: conv.step === 'lead_enviado',
         pausaMotivo: conv.pausa_motivo || null,
         baja: !!conv.baja,
       },
-      messages: wa.conLinks(req, rows.reverse()),
+      messages: wa.conLinks(lead.id, rows.reverse()),
     });
   } catch (e) {
     console.error('[whatsapp] GET charla:', e);
@@ -180,31 +201,33 @@ router.get('/leads/:leadId', authenticateToken, requirePermiso('whatsapp', 'ver'
   }
 });
 
+/** extra: { texto, media: { tipo: 'image' | 'audio', mime, base64 } }. Sale por la línea en la que escribió el cliente. */
 async function enviarPorBot(req, res, extra) {
   const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
   if (error) return responderError(res, error);
-  const bot = waBot();
-  if (bot.tipo === 'pymeatenta') return enviarPorBotPymeatenta(req, res, lead, extra);
-  if (!bot.url || !bot.key) return res.status(500).json({ ok: false, error: 'El bot de WhatsApp no está configurado para esta cuenta (wa_bot_url / wa_bot_key)' });
+  const { phone, session, conv } = await charlaDelLead(lead);
+  const linea = await lineas.lineaDe(session);
+  if (linea.tipo === 'plataforma') return enviarPorBotPymeatenta(req, res, lead, extra);
+  if (!linea.tipo) return res.status(409).json({ ok: false, error: 'Esta cuenta no tiene un WhatsApp conectado' });
+  if (conv?.baja) return res.status(409).json({ ok: false, error: 'Este cliente pidió que no le escriban más por WhatsApp' });
 
-  const { phone, session } = await charlaDelLead(lead);
-  // Si ya chatearon, se responde desde el mismo número; si no, desde el del vendedor asignado
+  // Si ya chatearon, se responde por la misma línea; si no, por la del vendedor asignado
   const userId = wa.usuarioDeSesion(session) || lead.assigned_to;
   if (!userId) return res.status(409).json({ ok: false, error: 'El lead no tiene vendedor asignado' });
-
+  const destino = phone || telefonoWhatsApp(lead.telefono);
+  let media = null;
   try {
-    await axios.post(`${bot.url}/api/agent/send`, {
-      userId,
-      phone: phone || telefonoWhatsApp(lead.telefono),
-      leadId: lead.id,
-      sentBy: 'vendedor',
-      ...extra,
-    }, { headers: { 'x-agent-key': bot.key }, timeout: 30000, maxBodyLength: 20 * 1024 * 1024 });
+    if (extra.media) {
+      media = await wa.guardarMedia({ phone: destino, ...extra.media });
+      if (!media) return res.status(400).json({ ok: false, error: 'El archivo está vacío o pesa demasiado' });
+    }
+    await lineas.mandar(linea, { userId, phone: destino, leadId: lead.id, sesion: linea.linea, sentBy: 'vendedor', texto: extra.texto || '', media });
+    await wa.pausarPorClave(destino, 'vendedor'); // una persona tomó la charla: el bot se calla
     res.json({ ok: true });
   } catch (e) {
-    const msg = e.response?.data?.error || 'El bot de WhatsApp no respondió';
-    console.error('[whatsapp] enviar:', msg);
-    res.status(e.response?.status === 409 ? 409 : 502).json({ ok: false, error: msg });
+    if (media && e.status !== 502) await wa.borrarMedia(media);
+    console.error('[whatsapp] enviar:', e.message);
+    res.status(e.status || 500).json({ ok: false, error: e.status ? e.message : 'No se pudo enviar el mensaje' });
   }
 }
 
@@ -214,6 +237,8 @@ async function enviarPorBot(req, res, extra) {
  * Al escribir el vendedor, el bot se calla en esa charla.
  */
 async function enviarPorBotPymeatenta(req, res, lead, extra) {
+  if (extra.media?.tipo === 'audio') return res.status(409).json({ ok: false, error: 'Este número de WhatsApp no permite mandar audios desde el CRM' });
+  const imagen = extra.media ? { base64: extra.media.base64, mimetype: extra.media.mime } : null;
   const { phone, conv } = await charlaDelLead(lead);
   const destino = phone || telefonoWhatsApp(lead.telefono);
   if (conv?.baja) return res.status(409).json({ ok: false, error: 'Este cliente pidió que no le escriban más por WhatsApp' });
@@ -221,10 +246,10 @@ async function enviarPorBotPymeatenta(req, res, lead, extra) {
     return res.status(409).json({ ok: false, error: 'Este cliente todavía no escribió a tu WhatsApp. Para cuidar el número, el primer mensaje lo tiene que mandar él.' });
   }
   try {
-    const r = await wa.llamarBot('post', '/enviar', { telefono: destino, texto: extra.texto || '', imagen: extra.imagen || null }, { timeout: 30000 });
+    const r = await wa.llamarBot('post', '/enviar', { telefono: destino, texto: extra.texto || '', imagen }, { timeout: 30000 });
     await wa.guardarMensaje({
       telefono: destino, direccion: 'out', enviadoPor: 'vendedor', texto: extra.texto || null, waId: r.wa_id,
-      media: extra.imagen ? { tipo: 'image', mime: extra.imagen.mimetype, base64: extra.imagen.base64 } : null,
+      media: extra.media || null,
     });
     await wa.pausar(destino, 'vendedor');
     res.json({ ok: true });
@@ -248,35 +273,24 @@ router.post('/leads/:leadId/send-image', authenticateToken, requirePermiso('what
   if (!base64 || !/^image\/(jpeg|png|webp)$/.test(mimetype || '')) {
     return res.status(400).json({ ok: false, error: 'Mandá una imagen JPG, PNG o WEBP' });
   }
-  await enviarPorBot(req, res, { texto: String(caption || '').slice(0, 1000), imagen: { base64, mimetype } });
+  await enviarPorBot(req, res, { texto: String(caption || '').slice(0, 1000), media: { tipo: 'image', mime: mimetype, base64 } });
 });
 
-// POST audio (base64) — solo por los bots propios de cada concesionaria (mismo contrato que usaban sus CRMs)
+// POST audio (base64) — grabado en el navegador; al cliente le llega como nota de voz
 const MIME_AUDIO = /^audio\/(webm|ogg|mpeg|mp4|aac|x-m4a|wav)(;.*)?$/;
 router.post('/leads/:leadId/send-audio', authenticateToken, requirePermiso('whatsapp', 'crear'), async (req, res) => {
   const { base64, mimetype } = req.body || {};
   if (!base64 || !MIME_AUDIO.test(mimetype || '')) return res.status(400).json({ ok: false, error: 'Mandá un audio' });
   const buf = Buffer.from(String(base64), 'base64');
   if (!buf.length || buf.length > 10 * 1024 * 1024) return res.status(400).json({ ok: false, error: 'El audio tiene que pesar menos de 10 MB' });
-  const { lead, error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
+  const { error } = await leadAccesible(req, parseInt(req.params.leadId, 10));
   if (error) return responderError(res, error);
-  const bot = waBot();
-  if (bot.tipo !== 'propio' || !bot.url) return res.status(409).json({ ok: false, error: 'Este número de WhatsApp no permite mandar audios desde el CRM' });
-  const { phone, session } = await charlaDelLead(lead);
-  const sessionId = (wa.usuarioDeSesion(session) && session) || (lead.assigned_to ? `user_${lead.assigned_to}` : '');
-  if (!sessionId) return res.status(409).json({ ok: false, error: 'El lead no tiene vendedor asignado' });
-  try {
-    const qs = new URLSearchParams({ phone: phone || telefonoWhatsApp(lead.telefono), sessionId });
-    await axios.post(`${bot.url}/api/send-audio?${qs}`, buf, {
-      headers: { 'Content-Type': String(mimetype).split(';')[0], 'x-agent-key': bot.key },
-      timeout: 60000, maxBodyLength: 12 * 1024 * 1024,
-    });
-    res.json({ ok: true });
-  } catch (e) {
-    const msg = e.response?.data?.error || 'El bot de WhatsApp no respondió';
-    console.error('[whatsapp] audio:', msg);
-    res.status(502).json({ ok: false, error: msg });
+  let voz;
+  try { voz = await require('../services/audioVoz').aNotaDeVoz(buf); } catch (e) {
+    console.error('[whatsapp] audio:', e.message);
+    return res.status(400).json({ ok: false, error: 'No se pudo leer el audio. Grabalo de nuevo.' });
   }
+  await enviarPorBot(req, res, { media: { tipo: 'audio', mime: 'audio/ogg; codecs=opus', base64: voz.toString('base64') } });
 });
 
 // POST tomar la charla (el bot se calla) o devolvérsela al bot
@@ -288,7 +302,7 @@ router.post('/leads/:leadId/takeover', authenticateToken, requirePermiso('whatsa
     if (!conv) return res.status(404).json({ ok: false, error: 'Este lead no tiene charla con el bot' });
     const activo = req.body?.vendedor !== false;
     if (!activo && conv.baja) return res.status(409).json({ ok: false, error: 'Este cliente pidió que no le escriban más: el bot no lo va a atender' });
-    await wa.pausar(conv.phone, activo ? 'vendedor' : null);
+    await (activo ? wa.pausar(conv.phone, 'vendedor') : wa.reactivar(conv.phone));
     res.json({ ok: true, vendorTakeover: activo });
   } catch (e) {
     console.error('[whatsapp] takeover:', e);
