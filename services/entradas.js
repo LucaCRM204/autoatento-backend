@@ -43,9 +43,9 @@ function claveValida(entrada, clave) {
   return !!clave && iguales(sha(clave), entrada.clave_hash);
 }
 
-// Detección de marca por el modelo (solo devuelve marcas que la cuenta tiene)
+// Detección de marca por el modelo (por defecto, solo marcas que la cuenta tiene)
 const MODELOS = {
-  vw: ['gol', 'polo', 'virtus', 't-cross', 'tcross', 'nivus', 'amarok', 'taos', 'vento', 'saveiro', 'tiguan', 'up!', 'fox', 'suran', 'volkswagen', 'vw'],
+  vw: ['gol', 'polo', 'virtus', 't-cross', 'tcross', 'nivus', 'amarok', 'taos', 'vento', 'saveiro', 'tiguan', 'up!', 'fox', 'suran', 'tera', 'volkswagen', 'vw'],
   fiat: ['cronos', 'argo', 'mobi', 'pulse', 'fastback', 'toro', 'strada', 'fiorino', 'titano', 'uno', 'ducato', '600', 'fiat'],
   peugeot: ['208', '2008', '3008', '5008', 'partner', 'expert', '308', '408', 'boxer', 'peugeot'],
   renault: ['kwid', 'sandero', 'logan', 'duster', 'oroch', 'kangoo', 'alaskan', 'stepway', 'koleos', 'kardian', 'arkana', 'renault'],
@@ -54,18 +54,19 @@ const MODELOS = {
   chinos: ['chery', 'tiggo', 'baic', 'arcfox', 'jac', 'haval', 'gwm', 'byd', 'jetour', 'dfsk', 'changan', 'geely', 'dongfeng'],
   motos: ['cfmoto', 'cf moto'],
 };
-function detectarMarca(modelo) {
+function detectarMarca(modelo, { ajenas = false } = {}) {
   const m = marcasVendedor.limpio(modelo);
   if (!m) return null;
   const propias = new Set([...marcasTenant(), ...marcasVendedor.marcas().map((x) => x.id)]);
   for (const [marca, claves] of Object.entries(MODELOS)) {
-    if (!propias.has(marca)) continue;
+    if (!ajenas && !propias.has(marca)) continue;
     if (claves.some((k) => new RegExp(`(^|[^a-z0-9])${k.replace(/[.*+?^${}()|[\]\\!]/g, '\\$&')}([^a-z0-9]|$)`).test(m))) return marca;
   }
   return null;
 }
 
-/** Marca del lead: la del envío (si la cuenta la tiene o es de una categoría) > la de la entrada > por el modelo > la default. */
+/** Marca del lead: la del envío (si la cuenta la tiene o es de una categoría) > la de la entrada > por el modelo > la default.
+ * Si el modelo es de una marca que la cuenta no trabaja, queda esa marca: nunca un Polo cargado como Fiat. */
 function marcaDelLead(entrada, body) {
   const pedida = marcasVendedor.limpio(body.marca);
   if (pedida) {
@@ -73,7 +74,7 @@ function marcaDelLead(entrada, body) {
     if (marcasVendedor.normalizar(pedida)) return marcasVendedor.normalizar(pedida);
   }
   if (entrada.marca) return entrada.marca;
-  return detectarMarca(body.modelo) || resolverMarca(body.marca);
+  return detectarMarca(body.modelo) || detectarMarca(body.modelo, { ajenas: true }) || resolverMarca(body.marca);
 }
 
 /** Usuarios que hoy pueden recibir (activos, no pausados, no excluidos, rol que recibe). */

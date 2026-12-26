@@ -156,6 +156,8 @@ describe('reparto por vendedor y entradas de leads', () => {
     const r = await entrar(A, 'sheets-equipo', claves['sheets-equipo'], { nombre: 'Eq 1', telefono: t, modelo: 'Amarok V6' });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.equal(r.body.marca, 'vw', 'marca detectada por el modelo');
+    const aj = await entrar(A, 'sheets-equipo', claves['sheets-equipo'], { nombre: 'Ajena', telefono: otroTel(), modelo: 'Renault Kwid' });
+    assert.equal(aj.body.marca, 'renault', 'marca que la cuenta no trabaja: queda la real, no la default');
     assert.notEqual(r.body.assignedTo, A.ids.v2, 'vend2 no recibe VW (vend1 sí, vend3 recibe todas)');
     const d = await entrar(A, 'sheets-equipo', claves['sheets-equipo'], { nombre: 'Eq 1 bis', telefono: `+54 9 ${t}` });
     assert.equal(d.body.duplicado, true);
