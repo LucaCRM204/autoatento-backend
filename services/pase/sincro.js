@@ -3,11 +3,12 @@
  *   sincronizar(slug)  trae al nuevo lo que hicieron en el viejo quienes ya pasaron: leads, notas, estados, reasignaciones y scoring.
  *                      Lo que también se tocó en el nuevo no se pisa: vale el nuevo y queda anotado.
  *   rescatar(slug)     leads que siguen entrando al viejo para alguien que ya pasó: se cargan en el nuevo y se avisa al vendedor.
+ *                      Los de una marca que ese CRM no trabaja no se cargan: quedan en `fuera`.
  *   aCerrar(clave)     a quiénes se les cierra el ingreso al viejo (y a quiénes no, y por qué).
  * Los viejos se leen en solo lectura. Todo lo agregado queda en pase_mapa con pase_id 2000 o más.
  */
 const origen = require('./origen');
-const { real, trabaja } = require('./marcas');
+const { real, trabaja, porModelo } = require('./marcas');
 const { tenantDestino, abrirDestino, int: I } = require('./pase');
 const { runWithTenant } = require('../../tenancy/context');
 
@@ -65,6 +66,8 @@ async function reunir(src, dst, perfil, p, t, us, corte, fuera) {
     const x = { ...l, id, vendedor: v, marcaReal: m.como === 'dudosa' ? null : m.marca, como: m.como, asignar: dueno };
     if (l.estado === 'vendido') { x.vendido_at = ventas.get(id); x.vendido_por = I.nombreDe(p, v); }
     if (ya) {
+      if (!trabaja(t.config, x.marcaReal)) x.marcaReal = null; // conserva la marca que tiene en el nuevo
+      if (U.has(dueno) && !U.get(dueno).active) x.asignar = viejoDe.get(Number(actuales.get(ya.destino_id)?.assigned_to)) ?? dueno; // no vuelve a un inactivo
       if (!U.has(dueno)) { // en el viejo quedó en manos de alguien que no pasó: sigue con quien lo tiene en el nuevo
         const a = actuales.get(ya.destino_id);
         x.asignar = viejoDe.get(Number(a?.assigned_to)) ?? null;
@@ -168,7 +171,7 @@ async function sincronizar(slug, { ver = false, corte = CORTE[slug] } = {}) {
 }
 
 /** Leads que entraron al viejo para alguien que ya pasó. Devuelve los cargados. */
-async function rescatar(slug, desde = CORTE[slug]) {
+async function rescatar(slug, desde = CORTE[slug], fuera = null) {
   const t = await tenantDestino(slug);
   const dst = await abrirDestino(t);
   const q = async (s, p) => (await dst.query(s, p))[0];
@@ -183,9 +186,16 @@ async function rescatar(slug, desde = CORTE[slug]) {
         const [ya] = await q("SELECT 1 FROM pase_mapa WHERE origen = ? AND tabla = 'leads' AND origen_id = ?", [k, String(l.id)]);
         if (ya || (l.estado && l.estado !== 'nuevo')) continue; // lo trabajado en el viejo lo trae la sincronización
         const m = real(l, { perfil });
-        const marca = m.como === 'dudosa' ? t.config.marca_default : m.marca;
-        if (!trabaja(t.config, marca)) continue;
-        const u = U.get(Number(l.assigned_to)); const tel = I.tel10(l.telefono);
+        const u = U.get(Number(l.assigned_to));
+        let marca = m.como === 'dudosa' ? t.config.marca_default : m.marca;
+        if (!trabaja(t.config, marca)) {
+          // La marca era la que el CRM viejo pone sola (sin modelo): no se pierde, va sin marca a la misma persona
+          if (!(perfil.deducirMarca && marca === perfil.deducirMarca && !porModelo(l.modelo)) || [1, 2].includes(Number(u.role_id))) {
+            if (fuera) fuera.push({ origen: k, viejo: Number(l.id), nombre: l.nombre, modelo: l.modelo, marca, vendedor: u.name });
+            continue;
+          }
+          marca = null;
+        } const tel = I.tel10(l.telefono);
         const nota = `[CRM anterior] ${[l.modelo, l.fuente, l.notas].filter(Boolean).join(' | ')}`.slice(0, 1000);
         const r = await runWithTenant(t, async () => {
           const vuelve = require('../vuelve');

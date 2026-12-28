@@ -31,11 +31,12 @@ async function respaldar(slug) {
   } finally { await c.end().catch(() => {}); }
 }
 
+const cuenta = (r) => r.origenes.reduce((a, o) => ({ creados: a.creados + o.leads.creados, actualizados: a.actualizados + o.leads.actualizados, vale_el_nuevo: a.vale_el_nuevo + o.leads.cambiados_en_nuevo,
+  notas: a.notas + (o.filas.notas_internas || 0), scoring: a.scoring + (o.filas.ventas_scoring || 0) + (o.ventas || 0) }), { creados: 0, actualizados: 0, vale_el_nuevo: 0, notas: 0, scoring: 0 });
+
 /** 28/12 a las 20:00: trae lo hecho en los viejos y después cierra el ingreso de quienes pasaron. */
 async function sincronizarYCerrar(previo = {}) {
   const res = { crms: { ...previo.crms }, ingreso: { ...previo.ingreso } };
-  const cuenta = (r) => r.origenes.reduce((a, o) => ({ creados: a.creados + o.leads.creados, actualizados: a.actualizados + o.leads.actualizados, vale_el_nuevo: a.vale_el_nuevo + o.leads.cambiados_en_nuevo,
-    notas: a.notas + (o.filas.notas_internas || 0), scoring: a.scoring + (o.filas.ventas_scoring || 0) + (o.ventas || 0) }), { creados: 0, actualizados: 0, vale_el_nuevo: 0, notas: 0, scoring: 0 });
   for (const s of sincro.CRMS) {
     if (res.crms[s]?.ok) continue;
     try {
@@ -66,7 +67,23 @@ async function sincronizarYCerrar(previo = {}) {
   return res;
 }
 
-const TAREAS = [{ nombre: 'sincro_2812', a: Date.parse('2026-12-28T23:00:00Z'), titulo: 'Sincronización con los CRMs viejos y cierre de ingresos', fn: sincronizarYCerrar }];
+/** Las noches siguientes: quien ya tenía el CRM viejo abierto puede seguir hasta que venza su sesión (7 días). Solo sincroniza: no vuelve a cerrar a quien se le haya reabierto. */
+async function sincronizarNoche(previo, nombre, crms = sincro.CRMS) {
+  const res = { crms: { ...previo.crms } };
+  for (const s of crms) {
+    if (res.crms[s]?.ok) continue;
+    try {
+      const r = await sincro.sincronizar(s);
+      await estado.guardar(`${nombre}_${s}`, { origenes: r.origenes.map((o) => ({ ...o, registro: o.registro.slice(0, 150), fuera: o.fuera.slice(0, 80) })) });
+      res.crms[s] = { ok: true, ...cuenta(r) };
+    } catch (e) { res.crms[s] = { ok: false, error: limpio(e) }; }
+  }
+  return { ...res, ok: crms.every((s) => res.crms[s]?.ok) };
+}
+
+const NOCHES = ['2026-12-29', '2026-12-30', '2026-12-31', '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04']; // 20:00 de Argentina
+const TAREAS = [{ nombre: 'sincro_2812', a: Date.parse('2026-12-28T23:00:00Z'), titulo: 'Sincronización con los CRMs viejos y cierre de ingresos', fn: sincronizarYCerrar },
+  ...NOCHES.map((d) => ({ nombre: `sincro_${d}`, a: Date.parse(`${d}T23:00:00Z`), titulo: `Sincronización de la noche del ${d.slice(8)}/${d.slice(5, 7)}`, fn: sincronizarNoche }))];
 
 /** Corre lo que ya le llegó la hora. El candado evita que dos copias del servidor lo hagan a la vez durante un deploy. */
 async function tareas(ahora = Date.now(), lista = TAREAS) {
@@ -81,7 +98,7 @@ async function tareas(ahora = Date.now(), lista = TAREAS) {
         if (e.estado === 'hecha' || e.intentos >= 5 || (e.ultimo && ahora - e.ultimo < 5 * MIN)) continue;
         const base = { intentos: e.intentos + 1, ultimo: ahora };
         await estado.guardar(`tarea_${t.nombre}`, { ...base, estado: 'corriendo', resultado: e.resultado });
-        let r; try { r = await t.fn(e.resultado || {}); } catch (x) { r = { ...e.resultado, ok: false, error: limpio(x) }; }
+        let r; try { r = await t.fn(e.resultado || {}, t.nombre); } catch (x) { r = { ...e.resultado, ok: false, error: limpio(x) }; }
         await estado.guardar(`tarea_${t.nombre}`, { ...base, estado: r.ok ? 'hecha' : 'error', resultado: r });
         console.log(`[guardia] ${t.nombre}: ${r.ok ? 'hecha' : 'con errores'} ${JSON.stringify(r).slice(0, 1500)}`);
         if (r.ok || base.intentos >= 5) await avisos.crear({ tipo: 'guardia', nivel: r.ok ? 'info' : 'critico', titulo: `${t.titulo}: ${r.ok ? 'terminó bien' : 'quedó con errores'}`, detalle: r }).catch((x) => console.error('[guardia]', limpio(x)));
@@ -113,12 +130,15 @@ async function vuelta() {
   try {
     await tareas();
     const previo = await estado.leer('guardia');
-    const r = { rescatados: previo?.rescatados || 0, errores: {}, ultimos: previo?.ultimos || [] };
+    const r = { rescatados: previo?.rescatados || 0, errores: {}, ultimos: previo?.ultimos || [], fuera: {} };
     const desde = new Date(Date.now() - 3 * 24 * 60 * MIN).toISOString().slice(0, 19).replace('T', ' ');
     for (const s of sincro.CRMS) {
       try {
-        const x = await sincro.rescatar(s, desde > sincro.CORTE[s] ? desde : sincro.CORTE[s]);
+        const fuera = [];
+        const x = await sincro.rescatar(s, desde > sincro.CORTE[s] ? desde : sincro.CORTE[s], fuera);
         r.rescatados += x.length;
+        if (fuera.length) r.fuera[s] = fuera.slice(0, 30);
+        for (const l of fuera) await avisos.crear({ tipo: 'guardia', nivel: 'alerta', titulo: `Lead en el CRM viejo de una marca que ${s} no trabaja`, detalle: l, clave: `fuera-${s}-${l.origen}-${l.viejo}` }).catch(() => {});
         for (const l of x) { r.ultimos = [{ crm: s, ...l, cuando: new Date().toISOString() }, ...r.ultimos].slice(0, 30); console.log(`[guardia] ${s}: lead ${l.origen} #${l.viejo} -> #${l.id}`); }
       } catch (e) { r.errores[s] = limpio(e); }
     }
@@ -140,4 +160,4 @@ function iniciar() {
   console.log('[guardia] activa');
 }
 
-module.exports = { iniciar, vuelta, tareas, primeros, sincronizarYCerrar };
+module.exports = { iniciar, vuelta, tareas, primeros, sincronizarYCerrar, sincronizarNoche, TAREAS };
