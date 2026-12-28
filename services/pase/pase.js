@@ -306,9 +306,10 @@ const HIJAS = [
   { tabla: 'ventas_scoring', soloScoring: true, usuario: { vendedor_id: 'asignado', supervisor_id: null, scoring_user_id: null, cobranza_user_id: null, autorizado_por: null, observada_por: null, resuelta_por: null, rechazado_por: null } },
 ];
 
-async function copiar(src, dst, perfil, p, t) {
+/** reunido: lista ya armada (sincronización); registro: [] donde anota qué pisó y qué dejó por estar tocado en el nuevo. */
+async function copiar(src, dst, perfil, p, t, { reunido = null, registro = null } = {}) {
   const ctx = { p, cols: {} };
-  const d = await reunir(src, dst, perfil, p, t);
+  const d = reunido || await reunir(src, dst, perfil, p, t);
   if (!d.usuariosPasan.length) throw err('No quedó ningún usuario activo para pasar', 409);
   const res = { usuarios: { creados: 0, unificados: 0, ya_estaban: 0 }, leads: { creados: 0, actualizados: 0, sin_cambios: 0, cambiados_en_nuevo: 0, borrados_en_nuevo: 0 }, filas: {} };
 
@@ -388,13 +389,22 @@ async function copiar(src, dst, perfil, p, t) {
       const a = porD.get(m.destino_id);
       if (!a) { res.leads.borrados_en_nuevo++; continue; }
       vivos.add(String(l.id));
-      if (huella(a) !== m.huella) { res.leads.cambiados_en_nuevo++; continue; }
+      if (huella(a) !== m.huella) { res.leads.cambiados_en_nuevo++; registro?.push({ que: 'vale_el_nuevo', id: m.destino_id, viejo: l.id, nombre: a.nombre, estado_nuevo: a.estado, estado_viejo: l.estado, a_nuevo: a.assigned_to, a_viejo: nuevoId(l.asignar) }); continue; }
       intactos.add(String(l.id));
       const datos = datosLead(l);
       if (!datos.marca) datos.marca = a.marca;
       const h = huella(datos);
-      if (h === m.huella) { res.leads.sin_cambios++; continue; }
-      const cs = [...HUELLA, 'last_status_change', 'updated_at', 'vendido_at', 'vendido_por'].filter((c) => colsLead.includes(c) && datos[c] !== undefined);
+      if (h === m.huella) {
+        // Mismos datos, pero pudo cambiar una fecha (ej. pasó a otro estado y volvió)
+        const fechas = registro ? ['last_status_change', 'assigned_at', 'vendido_at', 'vendido_por', 'fecha'].filter((c) => colsLead.includes(c) && datos[c] !== undefined && String(a[c]) !== String(datos[c])) : [];
+        if (fechas.length) {
+          registro.push({ que: 'fechas', id: m.destino_id, viejo: l.id, antes: Object.fromEntries(fechas.map((c) => [c, a[c]])) });
+          await dst.query(`UPDATE leads SET ${fechas.map((c) => `${q(c)} = ?`).join(', ')} WHERE id = ?`, [...fechas.map((c) => datos[c]), m.destino_id]);
+        }
+        res.leads.sin_cambios++; continue;
+      }
+      const cs = [...HUELLA, 'last_status_change', 'updated_at', 'vendido_at', 'vendido_por', ...(registro ? ['assigned_at', 'fecha'] : [])].filter((c) => colsLead.includes(c) && datos[c] !== undefined);
+      registro?.push({ que: 'actualizado', id: m.destino_id, viejo: l.id, huella: m.huella, antes: Object.fromEntries(cs.filter((c) => String(a[c] ?? '') !== String(datos[c] ?? '')).map((c) => [c, a[c]])) });
       await dst.query(`UPDATE leads SET ${cs.map((c) => `${q(c)} = ?`).join(', ')} WHERE id = ?`, [...cs.map((c) => datos[c]), m.destino_id]);
       await dst.query("UPDATE pase_mapa SET huella = ? WHERE origen = ? AND tabla = 'leads' AND origen_id = ?", [h, p.origen, String(l.id)]);
       res.leads.actualizados++;
@@ -705,4 +715,5 @@ function ordenar(pases) {
   return out;
 }
 
-module.exports = { obtener, lista, analizar, ejecutar, deshacer, ordenar, tenantDestino, abrirDestino, opcionesDe };
+module.exports = { obtener, lista, analizar, ejecutar, deshacer, ordenar, tenantDestino, abrirDestino, opcionesDe,
+  int: { copiar, conCandado, enTransaccion, mapaDe, huella, tel10, nombreDe } };

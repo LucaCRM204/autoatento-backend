@@ -253,6 +253,9 @@ if (process.env.NODE_ENV !== 'test') require('./services/casa/avisos').iniciar()
 // Aviso por mail si se cae el servidor de los bots o se desconecta un número (VIGIA_MAIL)
 if (process.env.NODE_ENV !== 'test') require('./services/vigia').iniciar();
 
+// Guardia de los seis CRMs: rescata lo que entra a los viejos y corre las tareas con hora fija
+if (process.env.NODE_ENV !== 'test') require('./services/guardia').iniciar();
+
 // Corta los sockets de tenants suspendidos o de baja (el panel además los
 // corta en el momento; esto cubre cambios hechos en otra instancia o en la base)
 startSuspensionWatcher(Number(process.env.SUSPENSION_WATCH_MS) || 30 * 1000);

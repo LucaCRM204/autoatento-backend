@@ -70,6 +70,25 @@ async function leer(clave, fn) {
   }
 }
 
+/**
+ * Lo único que se escribe en un CRM viejo: cerrarle o devolverle el ingreso a alguien que ya pasó.
+ * La clave guardada queda con un prefijo que la vuelve inválida; al abrir se le saca y vuelve a servir la misma.
+ * No toca active (eso cambiaría el reparto) ni ningún lead.
+ */
+const CERRADO = '!pasado!';
+async function ingreso(clave, ids, abrir = false) {
+  perfil(clave);
+  if (!ids.length) return 0;
+  const [[row]] = await getControlPool().execute('SELECT db_url_cifrada FROM origenes_crm WHERE clave = ?', [clave]);
+  const c = await conectar(decrypt(row.db_url_cifrada));
+  try {
+    const [r] = abrir
+      ? await c.query('UPDATE users SET password = SUBSTRING(password, ?) WHERE id IN (?) AND password LIKE ?', [CERRADO.length + 1, ids, `${CERRADO}%`])
+      : await c.query('UPDATE users SET password = CONCAT(?, password) WHERE id IN (?) AND password NOT LIKE ?', [CERRADO, ids, `${CERRADO}%`]);
+    return r.affectedRows;
+  } finally { await c.end().catch(() => c.destroy()); }
+}
+
 const rolDe = (p, u) => p.rolesOrigen[String(u.role || '').toLowerCase()] ?? 5;
 
 async function hayTabla(c, t) {
@@ -194,4 +213,4 @@ async function equipos(c, p, { desde = haceMeses() } = {}) {
   }).sort((a, b) => String(a.gerente).localeCompare(b.gerente) || (a.supervisor ? 1 : 0) - (b.supervisor ? 1 : 0) || a.nombre.localeCompare(b.nombre));
 }
 
-module.exports = { conectar, perfil, guardar, listar, leer, usuarios, equipos, fechasDeVenta, vendidosDesde, haceMeses, hayTabla, CERRADOS, EN_TRABAJO, PASAN, MESES, err };
+module.exports = { ingreso, CERRADO, conectar, perfil, guardar, listar, leer, usuarios, equipos, fechasDeVenta, vendidosDesde, haceMeses, hayTabla, CERRADOS, EN_TRABAJO, PASAN, MESES, err };
