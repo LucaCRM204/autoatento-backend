@@ -196,7 +196,8 @@ describe('Atiendex: agenda de turnos y recepcionista', () => {
     const l = (await ag('get', '/feriados?anio=2026')).body.feriados.map((x) => x.fecha);
     for (const f of ['2026-02-16', '2026-02-17', '2026-06-15', '2026-11-23', '2026-12-08']) assert.ok(l.includes(f), `${f} es feriado en 2026`);
     // Día que el negocio cierra
-    const D2 = T.sumarDias(D, 1);
+    let D2 = T.sumarDias(D, 1);
+    while (feriados.nacional(D2)) D2 = T.sumarDias(D2, 1);
     await ag('put', '/ajustes/feriados').send({ cerrados: [D2] });
     assert.equal((await ag('get', `/disponibles?servicio_id=${servCorte.id}&desde=${D2}&dias=1`)).body.disponibles.length, 0);
     await ag('put', '/ajustes/feriados').send({ cerrados: [] });

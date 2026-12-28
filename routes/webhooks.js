@@ -56,6 +56,7 @@ const avisos = require('../services/avisos');
 const provision = require('../tenancy/provision');
 const casa = require('../services/casa/config');
 const prueba = require('../services/prueba');
+const vuelve = require('../services/vuelve');
 const router = express.Router();
 /** Cuenta solo Atiendex (agenda sin el embudo de ventas del CRM). */
 const esAtiendex = (t) => !!t?.modulos?.agenda && !t?.modulos?.crm_ventas;
@@ -169,7 +170,10 @@ function extrasLead(body, canal) {
 // POST /api/webhooks/whatsapp-bot
 // Leads que entran por el bot de WhatsApp
 // ========================================
-router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
+router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, (req, res) => (
+  vuelve.dias() ? vuelve.enFila(req.body?.telefono, () => leadDelBot(req, res)) : leadDelBot(req, res)));
+
+async function leadDelBot(req, res) {
   try {
     const { nombre, telefono, modelo, notas, formaPago, ownerId, marca } = req.body;
 
@@ -179,6 +183,11 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
         error: 'Nombre y telefono son requeridos',
         received: { nombre, telefono }
       });
+    }
+
+    if (vuelve.dias()) {
+      const v = await vuelve.volvio({ telefono, nota: [modelo, String(notas || '').slice(0, 1000)].filter(Boolean).join(' | ') || 'por WhatsApp' });
+      if (v.mismo) return res.json({ ok: true, duplicado: true, lead: v.lead, leadId: v.lead.id, assignedTo: v.lead.assigned_to, motivo: 'volvió: sigue con su vendedor', fuente: 'whatsapp-bot' });
     }
 
     const { userId: assigned_to, motivo } = await asignarLeadBot(ownerId, marca);
@@ -231,6 +240,18 @@ router.post('/whatsapp-bot', requireModulo('whatsapp_bot'), intakeAuth, async (r
   } catch (error) {
     console.error('[whatsapp-bot] Error:', error);
     res.status(500).json({ error: 'Error al procesar lead' });
+  }
+}
+
+// POST /api/webhooks/wa-aviso { telefono, mensaje, atiende, pausa }: escribió un cliente (bots propios de Fiat y Peugeot).
+router.post('/wa-aviso', requireModulo('whatsapp_bot'), intakeAuth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!vuelve.dias() || !b.telefono) return res.json({ ok: true });
+    res.json(await require('./entradas').avisoMensaje(b, b.telefono));
+  } catch (e) {
+    console.error('[webhooks] wa-aviso:', e.message);
+    res.status(500).json({ ok: false, error: 'No se pudo registrar el aviso' });
   }
 });
 

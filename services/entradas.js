@@ -194,4 +194,4 @@ async function log(entradaId, leadId, resultado, detalle, ip, miembroId = null) 
     [entradaId, leadId, miembroId, resultado, detalle ? String(detalle).slice(0, 255) : null, ip ? String(ip).slice(0, 45) : null]).catch((e) => console.error('[entradas] log:', e.message));
 }
 
-module.exports = { sha, nuevaClave, claveDelPedido, claveValida, detectarMarca, marcaDelLead, elegirDestino, log };
+module.exports = { sha, nuevaClave, claveDelPedido, claveValida, detectarMarca, marcaDelLead, elegirDestino, enEquipo, log };

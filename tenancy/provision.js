@@ -44,7 +44,7 @@ const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([
 /** Claves de config que se aceptan (las de SECRET_KEYS se guardan cifradas). */
 const CONFIG_KEYS = [
   'timezone', 'pais', 'prefijo_telefonico', 'moneda', 'wa_bot_url',
-  'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
+  'vuelve_dias', 'sheet_fuentes', 'dist_excluidos', 'agent_provider', 'agent_model', 'marcas', 'marca_default',
   'marcas_categorias', // { chinos: ['chery', 'baic'], motos: ['cfmoto'] } para marcas por vendedor
   'rubro', 'crm', 'ia_tope_usd', 'ia_activa', 'ia_respuestas_mes', 'info_negocio', 'leads_publicos', 'meta',
   'bot_horario', 'wa_estado', 'conversaciones_mes', 'casa_bot', 'profesionales_max',
@@ -286,6 +286,9 @@ function validarValorConfig(k, v) {
     case 'ia_activa':
     case 'leads_publicos':
       if (typeof v !== 'boolean') fail(`${k} tiene que ser true o false`);
+      break;
+    case 'vuelve_dias':
+      if (!Number.isInteger(v) || v < 0 || v > 365) fail('vuelve_dias: días en los que quien vuelve a escribir sigue con su vendedor (0 = apagado)');
       break;
     case 'conversaciones_mes':
       if (!Number.isInteger(v) || v < 0 || v > 1e7) fail('conversaciones_mes: un número entero (vacío = sin límite)');

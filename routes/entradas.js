@@ -26,6 +26,7 @@ const acceso = require('../services/acceso');
 const { esVendido } = require('../services/vendido');
 const asignacion = require('../services/asignacion');
 const prueba = require('../services/prueba');
+const vuelve = require('../services/vuelve');
 const { crmTenant } = require('../tenancy/settings');
 const { currentTenant } = require('../tenancy/context');
 const { authenticateToken, requirePermiso } = require('../middleware/auth');
@@ -77,7 +78,12 @@ async function autenticar(req, res) {
 const EXTRAS = ['email', 'correo', 'telefono2', 'localidad', 'provincia', 'campana', 'mensaje', 'tipo_entrega', 'tipo_anticipo', 'horario', 'captura_url', 'chat_url', 'destino', 'observaciones'];
 const ETIQUETA = { email: 'Mail', correo: 'Mail', telefono2: 'Teléfono 2', localidad: 'Localidad', provincia: 'Provincia', campana: 'Campaña', mensaje: 'Mensaje', tipo_entrega: 'Entrega', tipo_anticipo: 'Anticipo', horario: 'Horario', captura_url: 'Captura', chat_url: 'Chat', destino: 'Destino', observaciones: 'Observaciones' };
 
-intake.post('/:entrada([a-z0-9][a-z0-9-]{1,58})', async (req, res) => {
+intake.post('/:entrada([a-z0-9][a-z0-9-]{1,58})', (req, res) => {
+  const b = req.body || {};
+  return vuelve.dias() ? vuelve.enFila(b.telefono ?? b.phone, () => recibir(req, res)) : recibir(req, res);
+});
+
+async function recibir(req, res) {
   try {
     const e = await autenticar(req, res);
     if (!e) return;
@@ -89,7 +95,15 @@ intake.post('/:entrada([a-z0-9][a-z0-9-]{1,58})', async (req, res) => {
       return res.status(400).json({ ok: false, error: 'Nombre y telefono son requeridos' });
     }
 
-    if (Number(e.dedupe_dias) > 0) {
+    if (vuelve.dias()) {
+      // Volvió dentro del plazo: sigue con su vendedor (si está inactivo, otro de su equipo) y no se carga dos veces
+      const nota = [txt(b.modelo, 100), txt(b.notas, 500), `(${(e.permite_asignado && txt(b.fuente, 60)) || e.nombre})`].filter(Boolean).join(' | ');
+      const v = await vuelve.volvio({ telefono, nota });
+      if (v.mismo) {
+        await svc.log(e.id, v.lead.id, 'duplicado', `volvió antes de ${vuelve.dias()} días${v.reasignado ? ' (vendedor inactivo: pasó a otro del equipo)' : ''}`, req.ip);
+        return res.json({ ok: true, duplicado: true, leadId: v.lead.id, assignedTo: v.lead.assigned_to });
+      }
+    } else if (Number(e.dedupe_dias) > 0) {
       const clave = telefono.replace(/\D/g, '').slice(-10);
       const [dup] = await pool.query(
         `SELECT id, assigned_to FROM leads WHERE telefono LIKE ? AND created_at >= NOW() - INTERVAL ? DAY ORDER BY id DESC LIMIT 1`,
@@ -133,7 +147,13 @@ intake.post('/:entrada([a-z0-9][a-z0-9-]{1,58})', async (req, res) => {
     console.error('[entradas] recepción:', err);
     res.status(500).json({ ok: false, error: 'Error al procesar lead' });
   }
-});
+}
+
+/** Escribió alguien: suma no leído y avisa a su vendedor. nuevo = no hay lead vigente, el bot lo tiene que cargar. */
+async function avisoMensaje(b, telefono) {
+  const v = await vuelve.enFila(telefono, () => vuelve.volvio({ telefono, mensaje: txt(b.message ?? b.mensaje, 300), noLeido: true, atiende: b.atiende === true, pausa: b.pausa === true }));
+  return v.mismo ? { ok: true, leadId: v.lead.id, assignedTo: v.lead.assigned_to } : { ok: true, nuevo: true, viejo: v.viejo };
+}
 
 // Aviso de mensaje nuevo del bot (lo que en Pergamino era /api/wa-notification): suma no leídos al lead.
 // El chat de la ficha lee los mensajes de la base, así que esto solo marca el lead.
@@ -141,7 +161,10 @@ intake.post('/:entrada([a-z0-9][a-z0-9-]{1,58})/notificacion', async (req, res) 
   try {
     const e = await autenticar(req, res);
     if (!e) return;
-    const leadId = parseInt(req.body?.leadId ?? req.body?.lead_id, 10);
+    const b = req.body || {};
+    const telefono = b.telefono ?? b.phone;
+    if (vuelve.dias() && telefono) return res.json(await avisoMensaje(b, telefono));
+    const leadId = parseInt(b.leadId ?? b.lead_id, 10);
     if (leadId) {
       await pool.query('UPDATE leads SET wa_unread = wa_unread + 1 WHERE id = ?', [leadId]);
       const [[lead]] = await pool.query('SELECT * FROM leads WHERE id = ?', [leadId]);
@@ -317,4 +340,4 @@ admin.get('/:id(\\d+)/log', requirePermiso('configuracion', 'ver'), responder(as
   res.json({ envios: rows });
 }));
 
-module.exports = { intake, admin };
+module.exports = { intake, admin, avisoMensaje };
