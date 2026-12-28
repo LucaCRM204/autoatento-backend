@@ -171,7 +171,7 @@ async function sincronizar(slug, { ver = false, corte = CORTE[slug] } = {}) {
 }
 
 /** Leads que entraron al viejo para alguien que ya pasó. Devuelve los cargados. */
-async function rescatar(slug, desde = CORTE[slug], fuera = null) {
+async function rescatar(slug, desde = CORTE[slug], fuera = null, { saltar = null, marcas = null } = {}) {
   const t = await tenantDestino(slug);
   const dst = await abrirDestino(t);
   const q = async (s, p) => (await dst.query(s, p))[0];
@@ -184,18 +184,22 @@ async function rescatar(slug, desde = CORTE[slug], fuera = null) {
       const [leads, perfil] = await origen.leer(k, async (src, pf) => [(await src.query('SELECT * FROM leads WHERE created_at >= ? AND assigned_to IN (?)', [desde, [...U.keys()]]))[0], pf]);
       for (const l of leads) {
         const [ya] = await q("SELECT 1 FROM pase_mapa WHERE origen = ? AND tabla = 'leads' AND origen_id = ?", [k, String(l.id)]);
-        if (ya || (l.estado && l.estado !== 'nuevo')) continue; // lo trabajado en el viejo lo trae la sincronización
+        if (ya || (k === 'goldplan' && saltar?.has(Number(l.id))) || (l.estado && l.estado !== 'nuevo')) continue; // lo trabajado en el viejo lo trae la sincronización
         const m = real(l, { perfil });
         const u = U.get(Number(l.assigned_to));
         let marca = m.como === 'dudosa' ? t.config.marca_default : m.marca;
-        if (!trabaja(t.config, marca)) {
+        if (k === 'goldplan' && marcas?.has(Number(l.id))) { // pregunta por Volkswagen y por otra: queda acá con la otra
+          marca = marcas.get(Number(l.id));
+          if (marca && !trabaja(t.config, marca)) marca = null;
+        } else if (!trabaja(t.config, marca)) {
           // La marca era la que el CRM viejo pone sola (sin modelo): no se pierde, va sin marca a la misma persona
           if (!(perfil.deducirMarca && marca === perfil.deducirMarca && !porModelo(l.modelo)) || [1, 2].includes(Number(u.role_id))) {
             if (fuera) fuera.push({ origen: k, viejo: Number(l.id), nombre: l.nombre, modelo: l.modelo, marca, vendedor: u.name });
             continue;
           }
           marca = null;
-        } const tel = I.tel10(l.telefono);
+        }
+        const tel = I.tel10(l.telefono);
         const nota = `[CRM anterior] ${[l.modelo, l.fuente, l.notas].filter(Boolean).join(' | ')}`.slice(0, 1000);
         const r = await runWithTenant(t, async () => {
           const vuelve = require('../vuelve');

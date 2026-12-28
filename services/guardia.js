@@ -1,6 +1,7 @@
 /**
  * Guardia de los seis CRMs que pasaron el 26/12/2026. Corre en el servidor: no depende de ninguna PC ni sesión abierta.
  *   cada 5 min   leads que siguen entrando a los CRMs viejos para alguien que ya pasó: al nuevo, con aviso al vendedor
+ *   cada 5 min   quien pide Volkswagen por los números …1666 y …9096 va a ALRA (services/pase/vw.js)
  *   cada 5 min   primer lead real de cada CRM
  *   una vez      TAREAS: a su hora, con reintentos y sin repetirse aunque el servidor se reinicie
  * Resultados en ajustes (estado_guardia, estado_tarea_*, estado_sincro_*, estado_ingreso_*) y en Panel → Avisos.
@@ -13,6 +14,7 @@ const registry = require('../tenancy/registry');
 const { runWithTenant } = require('../tenancy/context');
 const origen = require('./pase/origen');
 const sincro = require('./pase/sincro');
+const vw = require('./pase/vw');
 
 const MIN = 60 * 1000;
 const limpio = (e) => String(e?.message || e).replace(/mysql:\S+/g, '***').slice(0, 300);
@@ -132,10 +134,16 @@ async function vuelta() {
     const previo = await estado.leer('guardia');
     const r = { rescatados: previo?.rescatados || 0, errores: {}, ultimos: previo?.ultimos || [], fuera: {} };
     const desde = new Date(Date.now() - 3 * 24 * 60 * MIN).toISOString().slice(0, 19).replace('T', ' ');
+    let a = {};
+    r.vw = previo?.vw || [];
+    try {
+      a = await vw.derivar(desde > sincro.CORTE.goldplan ? desde : sincro.CORTE.goldplan);
+      for (const l of a.derivados) { r.vw = [{ ...l, cuando: new Date().toISOString() }, ...r.vw].slice(0, 30); console.log(`[guardia] VW por el ${l.linea}: ${l.origen} #${l.viejo} -> ALRA #${l.id}`); }
+    } catch (e) { r.errores.vw = limpio(e); }
     for (const s of sincro.CRMS) {
       try {
         const fuera = [];
-        const x = await sincro.rescatar(s, desde > sincro.CORTE[s] ? desde : sincro.CORTE[s], fuera);
+        const x = await sincro.rescatar(s, desde > sincro.CORTE[s] ? desde : sincro.CORTE[s], fuera, { saltar: s === 'goldplan' ? a.saltar : null, marcas: s === 'goldplan' ? a.marcas : null });
         r.rescatados += x.length;
         if (fuera.length) r.fuera[s] = fuera.slice(0, 30);
         for (const l of fuera) await avisos.crear({ tipo: 'guardia', nivel: 'alerta', titulo: `Lead en el CRM viejo de una marca que ${s} no trabaja`, detalle: l, clave: `fuera-${s}-${l.origen}-${l.viejo}` }).catch(() => {});

@@ -53,4 +53,4 @@ function trabaja(config, marca) {
   return lista.includes(m) || Object.entries(cats).some(([k, l]) => limpio(k) === m || (Array.isArray(l) && l.map(limpio).includes(m)));
 }
 
-module.exports = { real, trabaja, porModelo };
+module.exports = { MODELOS, real, trabaja, porModelo };

@@ -100,6 +100,42 @@ describe('sincronización con el CRM viejo', () => {
     const l = await nuevo('sm'); assert.equal(l.marca, null); assert.equal(Number(l.assigned_to), await uN('ana'));
   });
 
+  it('lo que pide el cliente: no cuenta el usado que entrega', () => {
+    const { pedidas } = require('../services/pase/vw'); const p = (...m) => [...pedidas(m.map((t) => (t.startsWith('>') ? { entra: false, texto: t } : { entra: true, texto: t })))].sort().join();
+    assert.equal(p('Hola, quiero info de la Amarok'), 'vw'); assert.equal(p('Una T-Cross', '>¿Tenés un usado para entregar?', 'Fiat Palio'), 'vw');
+    assert.equal(p('Tera', 'Tengo un gol 2013 y un Fiat Uno'), 'vw'); assert.equal(p('Nivus', 'Peugeot 408 feline 2.0 2011 . 256.000 kilómetros'), 'vw');
+    assert.equal(p('Amarok 2008'), 'vw'); assert.equal(p('Taos o un Cronos'), 'fiat,vw'); assert.equal(p('Polo', 'y Corolla tenés?'), 'otra,vw');
+    assert.equal(p('Hola', '¿Dónde están?'), ''); assert.equal(p('Un 2008 0km'), 'peugeot'); assert.equal(p('Virtus 2026'), 'vw');
+  });
+
+  it('VW por los números de GoldPlan: a ALRA por turnos y con aviso; con otra marca o sin marca queda en GoldPlan', async () => {
+    const vw = require('../services/pase/vw'); const X = await E.crearTenant('salra', { config: { marcas: ['vw'], marca_default: 'vw', vuelve_dias: 30 } });
+    const x = (sql, pr) => E.enBase(X, sql, pr); const eq = [X.ids.v1, X.ids.v2].map(Number);
+    const [{ reportsTo: jefe }] = await x('SELECT reportsTo FROM users WHERE id = ?', [eq[0]]); await x('UPDATE users SET reportsTo = ? WHERE id IN (?)', [jefe, eq]);
+    const cfg = { ...vw.CFG, crm: N.slug, hacia: X.slug, equipo: jefe, viejas: { sup_1: '1666' }, nuevas: { sup_9: '1666' } };
+    const hace = (m) => new Date(Date.now() - m * 60e3).toISOString().slice(0, 19).replace('T', ' ');
+    const charla = async (f, linea, tel, min, ...t) => { for (const m of t) await f('INSERT INTO wa_messages (session_id, phone, direction, message, created_at) VALUES (?, ?, ?, ?, NOW() - INTERVAL ? MINUTE)', [linea, `549${tel}`, 'in', m, min]); };
+    const caso = async (k, tel, modelo, min, ...t) => { await lead(k, ids.ana, 'nuevo', 'vw', tel, hace(min)); await v('UPDATE leads SET modelo = ?, created_at = NOW() - INTERVAL ? MINUTE WHERE id = ?', [modelo, min, L[k]]); await charla(v, 'sup_1', tel, min, ...t); };
+    await caso('w1', '1155551001', 'Amarok', 12, 'Quiero una Amarok'); await caso('w2', '1155551002', 'No definido', 12, 'Info de la Taos'); await caso('w3', '1155551003', 'Nivus', 12, 'Nivus o un Cronos');
+    await caso('w4', '1155551004', 'No definido', 12, 'Hola'); await caso('w5', '1155551005', 'Tera', 1, 'Busco una Tera');
+    const vuelta = async () => { const a = await vw.derivar(corte, cfg); const fuera = []; await sincro.rescatar(N.slug, corte, fuera, a); return { a, fuera: fuera.map((y) => y.viejo) }; };
+    let r = await vuelta();
+    assert.deepEqual(r.a.derivados.map((y) => y.viejo).sort(), [L.w1, L.w2].sort()); assert.ok(!r.fuera.some((y) => [L.w1, L.w2, L.w3, L.w5].includes(y)));
+    const enX = await x("SELECT l.id, l.assigned_to a, l.notas, (SELECT COUNT(*) FROM alertas z WHERE z.lead_id = l.id AND z.user_id = l.assigned_to) al FROM leads l JOIN pase_mapa m ON m.tabla = 'leads' AND m.destino_id = l.id");
+    assert.equal(enX.length, 2); assert.equal(new Set(enX.map((y) => Number(y.a))).size, 2); assert.ok(enX.every((y) => eq.includes(Number(y.a)) && y.al >= 1 && /…1666/.test(y.notas)));
+    assert.equal(await nuevo('w1'), undefined); assert.equal((await nuevo('w3')).marca, 'fiat'); assert.equal((await nuevo('w4')).marca, null); assert.equal(await nuevo('w5'), undefined);
+    assert.equal((await vuelta()).a.derivados.length, 0); // no repite
+    // el que no había dicho marca la dice después: nadie lo tocó, pasa a ALRA y en GoldPlan queda anotado
+    await charla(v, 'sup_1', '1155551004', 6, 'Me interesa el Polo'); r = await vuelta();
+    assert.deepEqual(r.a.derivados.map((y) => y.viejo), [L.w4]); const g = await nuevo('w4'); assert.equal(g.estado, 'perdido'); assert.match(g.notas, /Pasó a ALRA/);
+    // con el número ya en el bot nuevo; el que tomó un vendedor no se mueve
+    const alta = async (tel) => (await n("INSERT INTO leads (nombre, telefono, modelo, estado, assigned_to, created_at) VALUES ('Nuevo', ?, 'Consultando...', 'nuevo', ?, NOW() - INTERVAL 12 MINUTE)", [`549${tel}`, await uN('ana')])).insertId;
+    const n1 = await alta('1155551006'); const n2 = await alta('1155551007'); await charla(n, 'sup_9', '1155551006', 12, 'Una Saveiro'); await charla(n, 'sup_9', '1155551007', 12, 'Una Saveiro');
+    await n("INSERT INTO notas_internas (lead_id, texto, usuario, user_id) VALUES (?, 'lo llamo', 'Ana', ?)", [n2, await uN('ana')]);
+    r = await vuelta(); assert.deepEqual(r.a.derivados.map((y) => [y.origen, y.viejo]), [['crm-goldplan', n1]]);
+    assert.deepEqual((await n('SELECT estado FROM leads WHERE id IN (?, ?) ORDER BY id', [n1, n2])).map((y) => y.estado), ['perdido', 'nuevo']);
+  });
+
   it('las noches: una por día a las 20 de Argentina hasta el 4/1, y no reabre ni cierra ingresos', async () => {
     const { TAREAS, sincronizarNoche } = require('../services/guardia');
     assert.equal(new Set(TAREAS.map((t) => t.nombre)).size, 8);
